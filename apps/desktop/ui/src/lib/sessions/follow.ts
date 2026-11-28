@@ -53,7 +53,7 @@ export function roomPosition(t: Timeline, now: number): number {
 /** The room's song number, or null. */
 export const songKey = (v: unknown): number | null => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : null);
 
-const isTimeline = (v: unknown): v is Timeline =>
+export const isTimeline = (v: unknown): v is Timeline =>
 	!!v && typeof v === 'object' && typeof (v as Timeline).positionMs === 'number' && Number.isFinite((v as Timeline).positionMs) && typeof (v as Timeline).playing === 'boolean';
 
 export class Follower {

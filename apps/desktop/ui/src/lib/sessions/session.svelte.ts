@@ -256,12 +256,13 @@ class SessionState {
 			open: (url) => new WebSocket(url) as unknown as SocketLike
 		});
 		this.room = room;
-		const bridge = new HostBridge(p, (m) => room.send(m));
+		const bridge = new HostBridge(p, (m) => room.send(m), Date.now, () => (room.synced ? room.roomNow() : null));
 		this.bridge = bridge;
 		this.unsubscribe = p.state.subscribe((st: PlayerState) =>
 			bridge.observe({
 				cur: st.current ? { qid: st.current.qid, item: st.current } : null,
 				playing: st.playing,
+				buffering: st.buffering,
 				durationMs: st.durationMs,
 				// The window holds the queue from `queueStart` on: what follows the song playing starts one after it.
 				upcoming: st.index >= 0 ? st.queue.slice(Math.max(0, st.index - st.queueStart + 1)) : [],
