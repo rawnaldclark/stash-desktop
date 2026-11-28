@@ -2,6 +2,7 @@
      whose pick it is and how the room feels about it, who's here, what they say, this listener's requests, and React / Leave.
      Song rows elsewhere say Request while tuned in, so a listener keeps browsing. -->
 <script lang="ts">
+	import ArtistJump from '../ui/ArtistJump.svelte';
 	import { onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { itemFromWire } from '../share/links';
@@ -89,7 +90,7 @@
 
 		{#if track}
 			<div class="ss-song">
-				<div><b dir="auto">{track.t}</b><i dir="auto">{track.a}</i></div>
+				<div><b dir="auto">{track.t}</b><i dir="auto"><ArtistJump name={track.a} /></i></div>
 				<button type="button" class="ss-heart" aria-pressed={liked} aria-label={liked ? 'Saved to Liked songs' : 'Save to Liked songs'} onclick={heart}><Icon name={liked ? 'favorite' : 'favorite_border'} /></button>
 			</div>
 			<div class="ss-pickline">

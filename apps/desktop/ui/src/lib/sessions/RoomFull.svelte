@@ -2,6 +2,7 @@
      big cover; the song, whose pick it is, how the room feels, what they say and who's here beside it. Below: what's up next
      (yours, when it is), Request (a search sheet: each song found asks the DJ), React, and the volume. Esc or the arrow goes back. -->
 <script lang="ts">
+	import ArtistJump from '../ui/ArtistJump.svelte';
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { app } from '../app';
@@ -122,7 +123,7 @@
 				<div class="ssf-side">
 					{#if track}
 						<div class="ss-song">
-							<div><b class="ssf-t" dir="auto">{track.t}</b><i class="ssf-a" dir="auto">{track.a}</i></div>
+							<div><b class="ssf-t" dir="auto">{track.t}</b><i class="ssf-a" dir="auto"><ArtistJump name={track.a} /></i></div>
 							<button type="button" class="ss-heart" aria-pressed={liked} aria-label={liked ? 'Saved to Liked songs' : 'Save to Liked songs'} onclick={heart}><Icon name={liked ? 'favorite' : 'favorite_border'} /></button>
 						</div>
 						<div class="ss-pickline">
