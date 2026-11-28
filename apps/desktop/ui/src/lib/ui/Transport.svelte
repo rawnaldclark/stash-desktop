@@ -10,7 +10,7 @@
 	const nextRepeat = () => player.setRepeat(s.repeat === 'off' ? 'all' : s.repeat === 'all' ? 'one' : 'off');
 	const playLabel = $derived(s.listening && s.listenHeld && !s.playing ? 'Back to live' : s.playing ? 'Pause' : 'Play');
 	/** Tuned in to a session: skipping (and the queue's order) is the DJ's. */
-	const djs = $derived(s.listening ? `${s.listening.host} is playing: skip and seek are theirs` : null);
+	const djs = $derived(s.listening ? `Only ${s.listening.host} can skip` : null);
 </script>
 
 <div class="tr tr-{kind}" role="group" aria-label="Playback">
