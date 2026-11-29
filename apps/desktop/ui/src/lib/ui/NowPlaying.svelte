@@ -1,5 +1,6 @@
 <!-- The big lyrics' left column: the cover, title, format and signal path, actions, progress and transport. The lyric column is the panel's. -->
 <script lang="ts">
+	import ArtistJump from './ArtistJump.svelte';
 	import { goto } from '$app/navigation';
 	import { albumHref, albumLink, artistLink, LIB_REF } from '../identity';
 	import Cover from './Cover.svelte';
@@ -46,7 +47,7 @@
 			<div class="fs-meta">
 				<h2 class="fs-title" dir="auto">{s.current.title}</h2>
 				<p class="fs-artist" dir="auto">
-					<Credit credit={s.current.artist} to={artistTo} search />{#if albumTo && s.current.album}<span class="sep"> · </span><a href={albumHref(albumTo)} title="Go to {s.current.album}">{s.current.album}</a>{/if}
+					{#if s.listening && !artistTo}<ArtistJump name={s.current.artist} />{:else}<Credit credit={s.current.artist} to={artistTo} search />{/if}{#if albumTo && s.current.album}<span class="sep"> · </span><a href={albumHref(albumTo)} title="Go to {s.current.album}">{s.current.album}</a>{/if}
 				</p>
 				{#if s.buffering}
 					<p class="fs-from" role="status">{asking ? `Asking ${asking} for the stream…` : 'Asking your add-ons for this song…'}</p>

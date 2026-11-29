@@ -1,5 +1,6 @@
 <!-- The frosted player bar (L, M). Song (with its format and signal path), transport + progress, panel toggles, volume, Now playing. -->
 <script lang="ts">
+	import ArtistJump from './ArtistJump.svelte';
 	import Cover from './Cover.svelte';
 	import Icon from './Icon.svelte';
 	import LikeButton from './LikeButton.svelte';
@@ -28,7 +29,7 @@
 	<div class="bar" role="group" aria-label="Player">
 		<div class="bar-l">
 			<a class="bar-cv" href="/now" aria-label="Open Now playing"><Cover artwork={s.current.artwork} seed={s.current.title} min={104} class="cv" eager /></a>
-			<span class="bar-t"><span class="bar-ti"><b dir="auto">{s.current.title}</b><i dir="auto">{s.current.artist}</i></span><SignalBadge kind="bar" /></span>
+			<span class="bar-t"><span class="bar-ti"><b dir="auto">{s.current.title}</b><i dir="auto">{#if s.listening}<ArtistJump name={s.current.artist} />{:else}{s.current.artist}{/if}</i></span>{#if ui.hosting && !s.listening}<a class="ss-bar-live" href="/sessions" title="You're live on {ui.hosting}">LIVE · You’re on {ui.hosting}</a>{:else if s.listening && s.listenHeld && !s.playing}<a class="ss-bar-live held" href="/sessions" title="Tuned in to {s.listening.station}">PAUSED · Play to go back to live</a>{:else if s.listening}<a class="ss-bar-live" href="/sessions" title="Tuned in to {s.listening.station}, with {s.listening.host}">LIVE · {s.listening.station}</a>{:else}<SignalBadge kind="bar" />{/if}</span>
 			<LikeButton item={s.current} class="bar-ib bar-like" />
 			<SaveButton item={s.current} class="bar-ib" />
 		</div>
