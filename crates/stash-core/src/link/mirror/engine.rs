@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::{Value, json};
 
 use super::clock::{Hlc, MAX_FUTURE_MS, from_the_future, hlc_recv, hlc_tick};
-use super::first::{account_likes_wait, combined_name, first_merge_counts};
+use super::first::{AdoptHere, AdoptThere, account_likes_wait, adopt_playlists, combined_name, first_merge_counts};
 use super::library::{LocalPlaylist, LocalVersion};
 use super::merge::{
     Liked, PlAction, PlMergeInput, PlRemote, PlVersion, PlayOp, PlayRec, PlaysBase, PlaysState, apply_likes, diff_likes, diff_plays,
@@ -30,7 +30,7 @@ use super::merge::{
 };
 use super::record::{BasePl, BasePlays, Choice, LikesAnswer, LikesQuestion, Record, Saved};
 use super::song::MSong;
-use super::view::{join_mark, since_filter, state_of, view_from_state};
+use super::view::{ViewPl, join_mark, since_filter, state_of, view_from_state};
 use super::wire::{
     Dir, Kind, KindConfig, MirrorConfig, MirrorOp, PlOp, WireError, config_doc, ops_doc, read_config, read_ops, read_state, state_doc,
 };
@@ -557,8 +557,29 @@ impl<'a, H: Host> Run<'a, H> {
             let playlists = self.lib(|l| l.mirror_playlists())?;
             let mut after_map: Vec<(String, i64)> = Vec::new();
             let mut after_names: Vec<(i64, String)> = Vec::new();
+            // "Same songs = one" (sync-v1 §7.4): a playlist the space already holds song for song becomes that one before any id
+            // is minted for it (no copy, no rename). Only where this computer takes the space's playlists in.
+            let adopt = if applies(next.playlists.dir) {
+                let adding: Vec<LocalPlaylist> = change
+                    .add
+                    .iter()
+                    .filter_map(|pid| playlists.iter().find(|p| p.id == *pid))
+                    .filter(|p| self.mapped_to(p.id).is_none())
+                    .cloned()
+                    .collect();
+                let offered: Vec<(String, ViewPl)> =
+                    next.ids.iter().filter_map(|id| view.playlists.get(id).map(|v| (id.clone(), v.clone()))).collect();
+                self.adoption(&adding, &offered)?
+            } else {
+                Vec::new()
+            };
+            let mut after_adopt: Vec<(i64, String, ViewPl)> = Vec::new();
             for pid in &change.add {
                 let Some(p) = playlists.iter().find(|p| p.id == *pid) else { continue };
+                if let Some(a) = adopt.iter().find(|(x, _, _)| *x == p.id) {
+                    after_adopt.push(a.clone());
+                    continue;
+                }
                 let mid = self.mapped_to(p.id).unwrap_or_else(|| (self.mint)());
                 if !next.ids.contains(&mid) {
                     // Two playlists with one name stay two: this computer's copy is renamed "Night drive (computer)".
@@ -605,6 +626,9 @@ impl<'a, H: Host> Run<'a, H> {
                         self.r.map.retain(|m, p| *p != pid || *m == mid);
                         self.r.map.insert(mid.clone(), pid);
                         self.r.mine.insert(mid);
+                    }
+                    for (pid, mid, v) in after_adopt {
+                        self.adopt_one(pid, &mid, &v)?;
                     }
                     let now = self.h.now();
                     for (pid, name) in after_names {
@@ -878,6 +902,7 @@ impl<'a, H: Host> Run<'a, H> {
             }
         }
         if self.joined_now(Kind::Playlists) && st.upto_seq > self.cfg.playlists.since && applies(self.cfg.playlists.dir) {
+            let mut arriving: Vec<(PlOp, String)> = Vec::new();
             for p in &st.playlists {
                 if !self.cfg.ids.contains(&p.id) || p.ro {
                     continue;
@@ -891,7 +916,13 @@ impl<'a, H: Host> Run<'a, H> {
                     follow: p.follow.clone(),
                     ro: p.ro,
                 };
-                self.apply_pl(&op, &p.hash, false)?;
+                arriving.push((op, p.hash.clone()));
+            }
+            let mut adopted = self.adopt_arriving(&arriving)?;
+            for (op, hash) in &arriving {
+                if !adopted.remove(&op.id) {
+                    self.apply_pl(op, hash, false)?;
+                }
             }
         }
         self.r.seen = st.upto_seq;
@@ -969,14 +1000,21 @@ impl<'a, H: Host> Run<'a, H> {
             }
         }
         if self.cfg.playlists.dir != Dir::Off && self.joined_now(Kind::Playlists) && applies(self.cfg.playlists.dir) {
+            let mut arriving: Vec<(PlOp, String)> = Vec::new();
             for o in ops {
                 let MirrorOp::Pl(p) = o else { continue };
                 // Read-only (a service's, synced on the phone) waits for phase A5 on this computer.
                 if !self.cfg.ids.contains(&p.id) || p.ro {
                     continue;
                 }
-                let hash = playlist_hash(&p.name, p.items.as_deref(), p.follow.as_ref());
-                self.apply_pl(p, &hash, from_phone)?;
+                arriving.push((p.clone(), playlist_hash(&p.name, p.items.as_deref(), p.follow.as_ref())));
+            }
+            // "Same songs = one" first; the version a playlist here became is not applied again (later ones of its id are).
+            let mut adopted = self.adopt_arriving(&arriving)?;
+            for (p, hash) in &arriving {
+                if !adopted.remove(&p.id) {
+                    self.apply_pl(p, hash, from_phone)?;
+                }
             }
         }
         Ok(())
@@ -1108,6 +1146,111 @@ impl<'a, H: Host> Run<'a, H> {
             self.rename_clash(&op.id, &op.name)?;
         }
         Ok(())
+    }
+
+    /// "Same songs = one" (sync-v1 §7.4): which of `here` (this computer's playlists with no mirror id, in the library's order)
+    /// become one of the space's chosen playlists `there` (in `playlists.ids` order), by [`adopt_playlists`]. Offered are only
+    /// versions this computer never agreed on: no playlist here mirrors it, no base, no delete of its own waiting, not let go
+    /// (so a playlist it held and lost is never filled again from a copy here). Only a playlist with the name and follow of an
+    /// offered one is read whole (the rule needs its songs; the others can't match). `(playlist id, mirror id, its version)`.
+    fn adoption(&mut self, here: &[LocalPlaylist], there: &[(String, ViewPl)]) -> R<Vec<(i64, String, ViewPl)>> {
+        let offered: Vec<&(String, ViewPl)> = there
+            .iter()
+            .filter(|(id, v)| {
+                v.items.is_some()
+                    && !v.ro
+                    && !self.r.map.contains_key(id)
+                    && !self.r.base_playlists.contains_key(id)
+                    && !self.r.everywhere.contains_key(id)
+                    && !self.r.let_go.contains(id)
+            })
+            .collect();
+        if here.is_empty() || offered.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wanted: HashSet<(String, Option<String>)> =
+            offered.iter().map(|(_, v)| (fold(&v.name), v.follow.as_ref().map(|f| f.id.clone()))).collect();
+        let mut cands: Vec<(i64, LocalVersion)> = Vec::new();
+        for p in here {
+            if self.mapped_to(p.id).is_some() || !wanted.contains(&(fold(&p.name), p.follow.as_ref().map(|f| f.id.clone()))) {
+                continue;
+            }
+            let id = p.id;
+            if let Some(v) = self.lib(|l| l.mirror_playlist(id))? {
+                cands.push((id, v));
+            }
+        }
+        let locals: Vec<AdoptHere<MSong>> = cands
+            .iter()
+            .map(|(_, v)| AdoptHere { name: &v.name, items: &v.items, follow: v.follow.as_ref().map(|f| f.id.as_str()), mirror_id: None, ro: false })
+            .collect();
+        let accounts: Vec<AdoptThere<MSong>> = offered
+            .iter()
+            .map(|(id, v)| AdoptThere { id, name: &v.name, items: v.items.as_deref(), follow: v.follow.as_ref().map(|f| f.id.as_str()), ro: v.ro })
+            .collect();
+        let to = adopt_playlists(&locals, &accounts);
+        let mut out = Vec::new();
+        for (mid, (pid, _)) in to.into_iter().zip(&cands) {
+            let Some(mid) = mid else { continue };
+            if let Some((_, v)) = offered.iter().find(|(id, _)| *id == mid) {
+                out.push((*pid, mid, v.clone()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Playlist `pid` becomes the space's playlist `mid` at version `v`: the space's name and songs (in its order) and the mirror
+    /// id in one library write first, and only then the mapping and `v` as the base. So the next diff finds it equal to its base
+    /// and sends nothing; a base moved while the old songs were still here would read the space's extra songs as removed here.
+    fn adopt_one(&mut self, pid: i64, mid: &str, v: &ViewPl) -> R<()> {
+        let Some(items) = v.items.clone() else { return Ok(()) };
+        let version = LocalVersion { name: v.name.clone(), items, follow: v.follow.clone(), updated_at: 0 };
+        let put = self.lib(|l| l.mirror_put_playlist(Some(pid), mid, &version))?;
+        self.r.map.retain(|m, p| *p != put || m == mid);
+        self.r.map.insert(mid.to_string(), put);
+        let base = BasePl { name: v.name.clone(), items: v.items.clone(), follow: v.follow.clone(), ro: false, at: v.at.clone(), hash: v.hash.clone() };
+        self.move_base(mid, base);
+        self.h.wrote();
+        Ok(())
+    }
+
+    /// "Same songs = one" as the space's playlists arrive (joined, pulled, read from a snapshot): each arriving one, the first
+    /// version of its id, is offered in `playlists.ids` order to this computer's playlists with no mirror id. The ids one became:
+    /// the space's version is here with it as the base, so that version is not applied again.
+    fn adopt_arriving(&mut self, arriving: &[(PlOp, String)]) -> R<HashSet<String>> {
+        let mut done = HashSet::new();
+        if arriving.is_empty() || !applies(self.cfg.playlists.dir) {
+            return Ok(done);
+        }
+        let mut first: BTreeMap<&str, &(PlOp, String)> = BTreeMap::new();
+        for a in arriving {
+            first.entry(a.0.id.as_str()).or_insert(a);
+        }
+        let offered: Vec<(String, ViewPl)> = self
+            .cfg
+            .ids
+            .iter()
+            .filter_map(|id| {
+                first.get(id.as_str()).map(|(op, hash)| {
+                    let v = ViewPl {
+                        name: op.name.clone(),
+                        items: op.items.clone(),
+                        follow: op.follow.clone(),
+                        ro: op.ro,
+                        at: op.at.clone(),
+                        hash: hash.clone(),
+                        seq: 0,
+                    };
+                    (id.clone(), v)
+                })
+            })
+            .collect();
+        let here: Vec<LocalPlaylist> = self.lib(|l| l.mirror_playlists())?.into_iter().filter(|p| self.mapped_to(p.id).is_none()).collect();
+        for (pid, mid, v) in self.adoption(&here, &offered)? {
+            self.adopt_one(pid, &mid, &v)?;
+            done.insert(mid);
+        }
+        Ok(done)
     }
 
     fn rename_clash(&mut self, theirs: &str, name: &str) -> R<()> {
@@ -1282,6 +1425,7 @@ impl<'a, H: Host> Run<'a, H> {
         self.r.base_playlists.clear();
         self.r.past_playlists.clear();
         let ids = self.cfg.ids.clone();
+        let mut arriving: Vec<(PlOp, String)> = Vec::new();
         for (id, vp) in view.playlists.iter() {
             // Read-only ones (a service's) wait for phase A5 here.
             if !ids.iter().any(|x| x == id) || self.r.let_go.contains(id) || vp.ro {
@@ -1297,7 +1441,14 @@ impl<'a, H: Host> Run<'a, H> {
                 ro: false,
             };
             if applies(kc.dir) {
-                self.apply_pl(&op, &vp.hash, false)?;
+                arriving.push((op, vp.hash.clone()));
+            }
+        }
+        // "Same songs = one" first: a playlist here that one of these holds song for song becomes it, not a second copy.
+        let mut adopted = self.adopt_arriving(&arriving)?;
+        for (op, hash) in &arriving {
+            if !adopted.remove(&op.id) {
+                self.apply_pl(op, hash, false)?;
             }
         }
         self.joined_kind(Kind::Playlists);

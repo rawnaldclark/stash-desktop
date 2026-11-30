@@ -593,3 +593,168 @@ fn a_log_read_in_pages_and_a_full_log_compacted_before_the_push_and_read_by_one_
     assert!(standin.calls("GET", &format!("/spaces/{sid}/snapshot/*")).len() > snaps);
     assert_eq!(liked(&b_dir), titles(&["S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7"]));
 }
+
+// ------------------------------------------------------------------------------------------------ same songs = one (sync-v1 §7.4)
+
+/// This computer's playlists by name, sorted.
+fn playlist_names(base: &str) -> Vec<String> {
+    let (_, rows) = get(base, "/api/playlists");
+    let mut names: Vec<String> = rows["rows"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect();
+    names.sort();
+    names
+}
+
+fn songs(xs: &[&str]) -> Option<Vec<String>> {
+    Some(xs.iter().map(|s| s.to_string()).collect())
+}
+
+/// The playlist ops `device` posted to the space's log after its first `after` posts (the stand-in's calls, so a compaction
+/// can't hide one), opened with the key `k`: `(name, songs)`.
+fn posted_playlists(standin: &Standin, sid: &str, k: &[u8], device: &str, after: usize) -> Vec<(String, Option<Vec<String>>)> {
+    let key = data_key(k, sid);
+    let mut out = Vec::new();
+    for c in standin.calls("POST", &format!("/spaces/{sid}/log")).into_iter().skip(after) {
+        let Ok(env) = serde_json::from_value::<Envelope>(c.body["env"].clone()) else { continue };
+        let Ok(doc) = open(&key, sid, place::LOG, &env) else { continue };
+        let (writer, ops) = read_ops(&doc, 0).unwrap();
+        if writer != device {
+            continue;
+        }
+        for o in ops {
+            if let MirrorOp::Pl(p) = o {
+                out.push((p.name, p.items.map(|i| i.into_iter().map(|s| s.title).collect())));
+            }
+        }
+    }
+    out
+}
+
+fn log_posts(standin: &Standin, sid: &str) -> usize {
+    standin.calls("POST", &format!("/spaces/{sid}/log")).len()
+}
+
+/// The device that joined the space last (a computer that just signed in).
+fn newest_device(standin: &Standin, sid: &str) -> String {
+    standin.space(sid).devices.last().expect("a device").id.clone()
+}
+
+#[test]
+fn signing_out_and_back_in_keeps_one_of_each_playlist_and_sends_nothing_for_them() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("same-out-a", &standin, "mirror_same_out", |d| {
+        seeded(d, &[], &[("Late Night", &["Alpha", "Beta", "Gamma"]), ("Gym", &["Delta"])], &[])
+    });
+    synced(&a);
+    let (b_dir, b) = signed_in("same-out-b", &standin, "mirror_same_out", |_| {});
+    synced(&b);
+    assert_eq!(playlist_names(&b), vec!["Gym", "Late Night"]);
+
+    // Signed out: the mirror forgets its state and every playlist's mirror id (deliberately); the playlists stay.
+    let (status, _) = post(&b, "/api/account/signout", json!({}));
+    assert_eq!(status, 200);
+    wait_until("the signed-out computer forgets the mirror", || {
+        let l = lib(&b_dir);
+        l.mirror_space().unwrap().is_none() && l.mirror_ids().unwrap().is_empty()
+    });
+    // Meanwhile this computer's copy loses a song and is put in another order: two of the account's three, Gamma first.
+    let late = playlist_id(&b, "Late Night");
+    post(&b, &format!("/api/playlists/{late}/remove"), json!({ "index": 1 }));
+    post(&b, &format!("/api/playlists/{late}/move"), json!({ "from": 1, "to": 0 }));
+    assert_eq!(playlist_named(&b_dir, "Late Night"), songs(&["Gamma", "Alpha"]));
+    synced(&a); // the rotation due since the sign-out
+
+    let after = log_posts(&standin, &sid);
+    let (status, view) = post(&b, "/api/account/signin", json!({ "name": "mirror_same_out", "password": PASSWORD }));
+    assert_eq!(status, 200, "{view}");
+    synced(&b);
+    synced(&b);
+    // One of each, the account's: no "(computer)" copy, the song taken off here is back, in the account's order.
+    assert_eq!(playlist_names(&b), vec!["Gym", "Late Night"]);
+    assert_eq!(playlist_named(&b_dir, "Late Night"), songs(&["Alpha", "Beta", "Gamma"]));
+    assert_eq!(playlist_named(&b_dir, "Gym"), songs(&["Delta"]));
+    // Nothing went for them, so never a removal of the song this computer lacked.
+    let (k, _) = space_key(&standin, "mirror_same_out");
+    let me = newest_device(&standin, &sid);
+    let sent = posted_playlists(&standin, &sid, &k, &me, after);
+    assert!(sent.is_empty(), "no playlist op from the computer that signed in again: {sent:?}");
+    synced(&a);
+    assert_eq!(playlist_names(&a), vec!["Gym", "Late Night"]);
+    assert_eq!(playlist_named(&a_dir, "Late Night"), songs(&["Alpha", "Beta", "Gamma"]));
+}
+
+#[test]
+fn two_computers_holding_the_same_playlists_before_they_join_end_with_one_of_each() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("same-two-a", &standin, "mirror_same_two", |d| {
+        seeded(d, &[], &[("Road trip", &["Alpha", "Gamma"]), ("Focus", &["Beta", "Delta", "Echo"])], &[])
+    });
+    synced(&a);
+    let after = log_posts(&standin, &sid);
+    // The second computer brought the same playlists in from the same phone: one alike, one short a song, in another order and
+    // written another way; and one of its own.
+    let (b_dir, b) = signed_in("same-two-b", &standin, "mirror_same_two", |d| {
+        seeded(d, &[], &[("Road trip", &["Alpha", "Gamma"]), ("focus", &["Echo", "Beta"]), ("Chill", &["Zeta"])], &[])
+    });
+    synced(&b);
+    synced(&a);
+    for base in [&a, &b] {
+        assert_eq!(playlist_names(base), vec!["Chill", "Focus", "Road trip"]);
+    }
+    assert_eq!(playlist_named(&b_dir, "Focus"), songs(&["Beta", "Delta", "Echo"]));
+    assert_eq!(playlist_named(&a_dir, "Chill"), songs(&["Zeta"]));
+    // Only the playlist of its own went from the second computer.
+    let (k, _) = space_key(&standin, "mirror_same_two");
+    let me = newest_device(&standin, &sid);
+    let sent = posted_playlists(&standin, &sid, &k, &me, after);
+    assert!(!sent.is_empty() && sent.iter().all(|(name, items)| name == "Chill" && *items == songs(&["Zeta"])), "{sent:?}");
+}
+
+#[test]
+fn a_playlist_with_a_song_the_account_s_lacks_stays_two() {
+    let standin = Standin::new();
+    let (a_dir, a, _) = made("same-extra-a", &standin, "mirror_same_extra", |d| seeded(d, &[], &[("Road trip", &["Alpha", "Gamma"])], &[]));
+    synced(&a);
+    let (b_dir, b) = signed_in("same-extra-b", &standin, "mirror_same_extra", |d| seeded(d, &[], &[("Road trip", &["Alpha", "Zeta"])], &[]));
+    synced(&b);
+    synced(&a);
+    for (dir, base) in [(&a_dir, &a), (&b_dir, &b)] {
+        assert_eq!(playlist_names(base), vec!["Road trip", "Road trip (computer)"]);
+        assert_eq!(playlist_named(dir, "Road trip"), songs(&["Alpha", "Gamma"]));
+        assert_eq!(playlist_named(dir, "Road trip (computer)"), songs(&["Alpha", "Zeta"]));
+    }
+}
+
+#[test]
+fn the_account_s_playlist_arriving_while_one_of_its_songs_waits_here_unsent_is_one() {
+    let standin = Standin::new();
+    let (_, a, sid) = made("same-arrive-a", &standin, "mirror_same_arrive", |d| seeded(d, &["Alpha", "Gamma"], &[], &[]));
+    synced(&a);
+    let (b_dir, b) = signed_in("same-arrive-b", &standin, "mirror_same_arrive", |_| {});
+    synced(&b);
+    // Both make "Road" between runs; the first computer's goes first and reaches the second in its pull, before it adds its own.
+    let track = |dir: &Path, t: &str| lib(dir).search(t, 1).unwrap()[0].id;
+    post(&a, "/api/playlists", json!({ "name": "Road" }));
+    let road_a = playlist_id(&a, "Road");
+    let (alpha, gamma) = (lib_track(&a, "Alpha"), lib_track(&a, "Gamma"));
+    post(&a, &format!("/api/playlists/{road_a}/add"), json!({ "ids": [alpha, gamma] }));
+    synced(&a);
+    post(&b, "/api/playlists", json!({ "name": "Road" }));
+    let road_b = playlist_id(&b, "Road");
+    post(&b, &format!("/api/playlists/{road_b}/add"), json!({ "ids": [track(&b_dir, "Gamma")] }));
+    let after = log_posts(&standin, &sid);
+    synced(&b);
+    assert_eq!(playlist_names(&b), vec!["Road"]);
+    assert_eq!(playlist_id(&b, "Road"), road_b, "the second computer's own playlist became the first's");
+    assert_eq!(playlist_named(&b_dir, "Road"), songs(&["Alpha", "Gamma"]));
+    let (k, _) = space_key(&standin, "mirror_same_arrive");
+    let sent = posted_playlists(&standin, &sid, &k, &newest_device(&standin, &sid), after);
+    assert!(sent.is_empty(), "{sent:?}");
+    synced(&a);
+    assert_eq!(playlist_names(&a), vec!["Road"]);
+}
+
+/// A song's row on a running core, found by its title.
+fn lib_track(base: &str, title: &str) -> i64 {
+    let (_, rows) = get(base, "/api/tracks?offset=0&limit=200");
+    rows["rows"].as_array().unwrap().iter().find(|t| t["title"] == title).unwrap()["id"].as_i64().unwrap()
+}
