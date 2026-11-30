@@ -571,3 +571,25 @@ fn a_sealed_file_that_does_not_open_here_is_signed_out_and_the_library_is_kept()
     assert!(aside.iter().any(|n| n.starts_with("stash-sync.unreadable-") && n.ends_with(".dat")), "set aside, not destroyed: {aside:?}");
     assert!(standin.world().calls.is_empty(), "nothing was asked of the service");
 }
+
+#[test]
+fn only_a_device_the_space_lists_is_signed_out_never_this_computer_nor_a_path() {
+    let t = three("remove-what");
+    let base = core(&t.dir, &t.standin, true, None, "http://127.0.0.1:9");
+    let (_, view) = post(&base, "/api/link/refresh", json!({}));
+    assert_eq!(names(&view), vec!["Test phone", "Stash on test", "Test browser"]);
+    // `me` is the service's word for the caller, and `..` would make another path: neither is a device's id.
+    for id in ["me", "..", "../devices/me", "", "d_bad/../me"] {
+        let (status, _) = post(&base, "/api/link/remove", json!({ "id": id }));
+        assert_eq!(status, 400, "{id}");
+    }
+    // A well-formed id the space doesn't list: nothing is asked of the service, and the list is shown as it is.
+    let (status, view) = post(&base, "/api/link/remove", json!({ "id": "d_NotInThisSpace0" }));
+    assert_eq!((status, view["problem"].clone()), (200, Value::Null), "{view}");
+    assert_eq!(names(&view), vec!["Test phone", "Stash on test", "Test browser"]);
+    assert!(t.standin.world().calls.iter().all(|c| c.method != "DELETE"), "{:?}", t.standin.log());
+    assert_eq!(view["linked"], true);
+    // The browser it lists is signed out.
+    let (_, view) = post(&base, "/api/link/remove", json!({ "id": t.web.id }));
+    assert_eq!(names(&view), vec!["Test phone", "Stash on test"]);
+}

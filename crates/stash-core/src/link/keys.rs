@@ -23,7 +23,8 @@ pub const LINK_BASE: &str = "https://stashfm.app/link";
 /// A device's name is cut to this many characters.
 pub const MAX_LABEL: usize = 60;
 
-fn is_device_id(s: &str) -> bool {
+/// A device id as the service and every label hold it: 8 to 64 of A–Z a–z 0–9 `-` `_` (never `me`, never a path).
+pub fn is_device_id(s: &str) -> bool {
     (8..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 

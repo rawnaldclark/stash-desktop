@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use stash_core::link::crypto::{CryptoError, Envelope, b64u, data_key, open, place, random_bytes, seal, token_hash, unb64};
 use stash_core::link::keys::{
-    KeyPair, Label, MAX_LABEL, label_doc, open_key_envelope, pair_code, pair_key, pair_label_key, plain_name, qr_link,
-    read_label, read_pair_answer, seal_key_envelope, sorted_ids,
+    KeyPair, Label, MAX_LABEL, is_device_id, label_doc, open_key_envelope, pair_code, pair_key, pair_label_key, plain_name,
+    qr_link, read_label, read_pair_answer, seal_key_envelope, sorted_ids,
 };
 pub(crate) use stash_core::link::transport::Refused;
 use stash_core::link::transport::{SyncAnswer, SyncClient, SyncError, SyncRequest, Transport, Unreached};
@@ -1388,12 +1388,17 @@ impl Link {
     }
 
     /// Signs another device out: it is cut off at once, then the key is rotated so it can't read what comes next (by this
-    /// computer when it may: otherwise another device finishes it).
+    /// computer when it may: otherwise another device finishes it). Only a device the space lists now, never this computer:
+    /// one that isn't listed (any more) is not asked for, and the list is shown as it is.
     fn remove(&self, id: &str) -> Result<()> {
         self.guarded(|| {
             let Some((device, space)) = self.linked() else { return Ok(()) };
-            if id == device.id {
+            if id == device.id || !is_device_id(id) {
                 return Ok(());
+            }
+            let listed = self.info(&device, &space.id)?;
+            if !listed["devices"].as_array().is_some_and(|ds| ds.iter().any(|d| d["id"].as_str() == Some(id))) {
+                return self.show_locked(&device, &listed);
             }
             match self.call("DELETE", &format!("/spaces/{}/devices/{id}", space.id), Some(&device.auth()), None) {
                 Ok(_) => {}
@@ -1543,6 +1548,10 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
         (Method::Post, "/api/link/remove") if accounts => {
             let body = crate::serve::body_json(request)?;
             let id = body["id"].as_str().unwrap_or_default().to_string();
+            // A device's id, never `me` (the service's word for the caller) nor anything that would make another path.
+            if !is_device_id(&id) {
+                return Ok(Some(crate::serve::refuse(400, "a device id")));
+            }
             after(link, link.remove(&id))
         }
         (Method::Post, "/api/link/notice/seen") if accounts => {
