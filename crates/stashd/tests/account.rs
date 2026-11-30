@@ -928,3 +928,24 @@ fn a_sign_up_s_argon2id_runs_outside_the_sync_lock() {
     assert_eq!((status, made), (200, 200), "{view}");
     assert!(waited * 3 < derived, "the link waited {waited:?} of the sign-up's {derived:?}");
 }
+
+#[cfg(windows)]
+#[test]
+fn a_sign_out_or_a_deletion_whose_mark_can_t_be_kept_is_never_sent() {
+    let standin = Standin::new();
+    let (first, sid) = made("unkept-ending", &standin, "listener_one");
+    // What this computer keeps can't be written: the mark that says the ending is its own can't be either, so the request
+    // doesn't go (its answer lost, the ending would read at the next start as another device's doing).
+    let dir = std::env::temp_dir().join(format!("stash-account-unkept-ending-{}", std::process::id()));
+    let lock = held(&dir);
+    let (status, err) = post(&first, "/api/account/signout", json!({}));
+    let (d_status, d_err) = post(&first, "/api/account/delete", json!({ "password": PASSWORD }));
+    drop(lock);
+    assert_eq!((status, err["message"].as_str()), (400, Some("Stash couldn't save this on your computer. Try again.")), "{err}");
+    assert_eq!((d_status, d_err["message"].as_str()), (400, Some("Stash couldn't save this on your computer. Try again.")), "{d_err}");
+    assert!(standin.calls("DELETE", &format!("/spaces/{sid}/devices/me")).is_empty(), "the sign-out went");
+    assert!(standin.calls("DELETE", "/account").is_empty(), "the deletion went");
+    // Once it can be kept, it goes.
+    let (status, view) = post(&first, "/api/account/signout", json!({}));
+    assert_eq!(status, 200, "{view}");
+}

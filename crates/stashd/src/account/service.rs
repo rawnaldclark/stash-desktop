@@ -1016,7 +1016,7 @@ impl Accounts {
             // Marked before it goes: if its answer is lost and the link ends later, that is this deletion, said as such. A
             // refusal changed nothing: the mark goes back to what it was (an earlier try's answer may still be lost).
             let before = link.kept().ending;
-            link.own_ending(Some(OwnEnding::Delete));
+            link.mark_own_ending(OwnEnding::Delete)?;
             match call(link, "DELETE", "/account", Some(&d.auth()), Some(&a.space_id), Some(&json!({ "authKey": b64u(&keys.auth_key) }))) {
                 Ok(_) => {}
                 // No account behind the space any more: an earlier try stopped half way (the account went, the space stayed). The
@@ -1049,6 +1049,11 @@ impl Accounts {
         self.run(state, Secret::Password, || {
             let _own = EndingOwn::new(link);
             let left = link.unlink_own(OwnEnding::SignOut);
+            if let Err(e) = &left
+                && e.downcast_ref::<NotKept>().is_some()
+            {
+                return left;
+            }
             if left.is_err() || link.linked().is_some() {
                 return Err(AccountError::new("failed", "Couldn't sign out. Try again.").into());
             }

@@ -660,10 +660,16 @@ impl Link {
         });
     }
 
-    /// This computer is about to end its own link (`Some`), or heard that its request was refused and nothing ended (`None`).
-    /// The caller holds the sync lock through the request it marks.
-    pub(crate) fn own_ending(&self, ending: Option<OwnEnding>) {
-        self.with_kept(|kept| kept.ending = ending);
+    /// This computer is about to end its own link: the mark, written before the request goes. [`NotKept`]: it couldn't be, and
+    /// the request mustn't go (its answer lost, the ending would read at the next start as another device's doing). The caller
+    /// holds the sync lock through the request it marks.
+    pub(crate) fn mark_own_ending(&self, ending: OwnEnding) -> std::result::Result<(), NotKept> {
+        self.try_with_kept(|kept| kept.ending = Some(ending))
+    }
+
+    /// Its request to end its own link was refused and nothing ended: the mark goes back to what it was (`before`).
+    pub(crate) fn own_ending(&self, before: Option<OwnEnding>) {
+        self.with_kept(|kept| kept.ending = before);
     }
 
     /// A read of the space as its member succeeded. The caller holds the sync lock through the read (so the read came after
@@ -1668,7 +1674,7 @@ impl Link {
     pub(crate) fn unlink_own(&self, ending: OwnEnding) -> Result<()> {
         self.guarded(|| {
             let before = self.inner().kept.ending;
-            self.own_ending(Some(ending));
+            self.mark_own_ending(ending)?;
             let left = self.unlink_locked();
             if let Err(e) = &left
                 && is_answer(e)
