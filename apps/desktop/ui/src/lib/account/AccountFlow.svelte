@@ -6,7 +6,7 @@
 
 	Create: name → password → the listening choice (two pictures, nothing preselected) → the recovery code → "You're in".
 	Sign in: name and password (or the recovery code, which then asks for a new password) → linked the old way, a confirm first
-	(D17) → opening → the likes question, only when both sides hold likes the other lacks → "Welcome back".
+	(D17) → opening → the likes question, only when this computer holds likes the account lacks → "Welcome back".
 
 	The Stash name is shown here and on the account page, never anywhere else. Each step's main button stays on screen however
 	short the window (the dock sticks to the bottom).
@@ -271,7 +271,7 @@
 			error = say(x);
 		}
 	}
-	/** Opening: the first merge. It asks about likes only when both sides hold some the other lacks. */
+	/** Opening: the first merge. It asks about likes only when this computer holds some the account lacks. */
 	async function afterSignIn() {
 		if (step !== 'opening') await go('opening');
 		try {

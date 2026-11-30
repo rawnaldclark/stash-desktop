@@ -272,6 +272,20 @@ fn the_first_merge_asks_when_both_hold_likes_and_each_answer_does_what_it_says()
 }
 
 #[test]
+fn the_first_merge_never_asks_when_every_like_here_is_already_in_the_account() {
+    let standin = Standin::new();
+    let (a_dir, a, _) = made("subset-a", &standin, "mirror_subset", |d| seeded(d, &["Both", "Theirs"], &[], &[]));
+    synced(&a);
+    let (b_dir, b) = signed_in("subset-b", &standin, "mirror_subset", |d| seeded(d, &["Both"], &[], &[]));
+    let v = synced(&b);
+    // Nothing here the account lacks: combining is the only outcome, so nobody is asked (sync-v1 §7.4).
+    assert!(v["question"].is_null(), "{v}");
+    assert_eq!(liked(&b_dir), titles(&["Both", "Theirs"]));
+    synced(&a);
+    assert_eq!(liked(&a_dir), titles(&["Both", "Theirs"]), "nothing changed on the other computer");
+}
+
+#[test]
 fn an_answer_to_counts_that_moved_is_asked_again() {
     let standin = Standin::new();
     let (_, a, _) = made("moved-a", &standin, "mirror_moved", |d| seeded(d, &["Both", "Theirs"], &[], &[]));

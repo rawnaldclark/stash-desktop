@@ -1428,7 +1428,9 @@ impl<'a, H: Host> Run<'a, H> {
         if answer.is_none() {
             self.r.answer = None;
         }
-        let choice = if there.is_empty() || (n.only_a == 0 && n.only_b == 0) {
+        // Not asked when combining is the only outcome (sync-v1 §7.4): the account has none, or already holds every like here
+        // (then Combine only takes the account's extras, which "Use the account's" would do too).
+        let choice = if there.is_empty() || n.only_a == 0 {
             Some(Choice::Combine)
         } else if here.is_empty() {
             Some(Choice::Theirs)
