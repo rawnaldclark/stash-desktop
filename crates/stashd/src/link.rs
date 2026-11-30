@@ -527,17 +527,25 @@ impl Http {
     }
 }
 
+/// The sync Worker closes a connection idle for 5 s (`wrangler dev` measured at 5,015 ms). ureq looks before it reuses one
+/// (a close already received is seen), but a request sent just before the close crosses it and gets no answer, and ureq
+/// doesn't send it again: so no connection idle longer than this is reused, a margin wider than any trip to the server.
+const REUSE_IDLE: Duration = Duration::from_secs(4);
+
+fn agent_with(reuse_idle: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        // A long-poll is answered within 25 s.
+        .timeout_global(Some(Duration::from_secs(35)))
+        .max_idle_age(reuse_idle)
+        .build()
+        .into()
+}
+
 fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(10)))
-            // A long-poll is answered within 25 s.
-            .timeout_global(Some(Duration::from_secs(35)))
-            .build()
-            .into()
-    })
+    AGENT.get_or_init(|| agent_with(REUSE_IDLE))
 }
 
 fn with_headers<B>(mut r: ureq::RequestBuilder<B>, request: &SyncRequest<'_>) -> ureq::RequestBuilder<B> {
@@ -1409,6 +1417,83 @@ mod tests {
             }
         });
         base
+    }
+
+    /// A server that closes a connection idle for `idle` when the next request on it comes after that, unanswered: the
+    /// request crossed the close (the Worker's, at 5 s). Its address.
+    fn closing_server(idle: Duration) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for c in listener.incoming() {
+                let Ok(mut c) = c else { return };
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let mut last = None::<std::time::Instant>;
+                    loop {
+                        let mut seen = Vec::new();
+                        while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                            match c.read(&mut buf) {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => seen.extend_from_slice(&buf[..n]),
+                            }
+                        }
+                        if last.is_some_and(|t| t.elapsed() >= idle) {
+                            return; // closed, the request unanswered
+                        }
+                        let ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
+                        if c.write_all(ok.as_bytes()).is_err() {
+                            return;
+                        }
+                        last = Some(std::time::Instant::now());
+                    }
+                });
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn a_connection_idle_past_the_worker_s_close_is_not_sent_on() {
+        assert!(REUSE_IDLE < Duration::from_secs(5), "below the Worker's 5 s");
+        let base = closing_server(Duration::from_millis(300));
+        // The body read to its end, as the core reads every answer: only then is the connection kept for another call.
+        let get = |agent: &ureq::Agent| {
+            agent.get(&format!("{base}/v1/spaces/s_x")).call().and_then(|mut r| r.body_mut().read_to_string().map(|_| r.status().as_u16()))
+        };
+        // Reused past the server's close (ureq's own 15 s): the request crossing it gets no answer, and is not sent again.
+        let reusing = agent_with(Duration::from_secs(15));
+        assert_eq!(get(&reusing).unwrap(), 200);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(get(&reusing).is_err(), "sent on the closed connection");
+        // Reused only while younger than the close (as the core's agent, at 4 s of the Worker's 5): a new connection.
+        let core = agent_with(Duration::from_millis(200));
+        assert_eq!(get(&core).unwrap(), 200);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(get(&core).unwrap(), 200);
+        // A connection still young is reused.
+        assert_eq!(get(&core).unwrap(), 200);
+    }
+
+    /// Against a local sync Worker (`STASH_SYNC_PROBE=http://127.0.0.1:8796`, `wrangler dev`), which closes a connection idle
+    /// for 5 s: calls 4.80 to 5.20 s apart, each one answered. By hand: `cargo test -p stashd five_seconds -- --ignored`.
+    #[test]
+    #[ignore]
+    fn calls_about_five_seconds_apart_are_all_answered_by_a_real_worker() {
+        let Ok(base) = std::env::var("STASH_SYNC_PROBE") else { return };
+        let http = Http::new(&base);
+        let request = SyncRequest::new("GET", "/spaces/s_nonexistent");
+        http.send(&request).expect("the first call");
+        let mut missed = Vec::new();
+        for i in 0..=40 {
+            let gap = Duration::from_millis(4_800 + 10 * i);
+            std::thread::sleep(gap);
+            if let Err(e) = http.send(&request) {
+                missed.push(format!("{gap:?}: {}", e.0));
+            }
+        }
+        assert!(missed.is_empty(), "{} of 41 calls got no answer: {missed:#?}", missed.len());
     }
 
     #[test]
