@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Signal } from '../api';
-import { formatLabel, outputSentence, verdict } from './signal';
+import { formatLabel, origin, outputSentence, pathRows, verdict } from './signal';
 
 const sig = (over: Partial<Signal> & { decoded?: Signal['decoded'] } = {}): Signal => ({
 	codec: 'flac',
@@ -81,5 +81,37 @@ describe('outputSentence', () => {
 	it('names the equalizer when it is the only change', () => {
 		expect(outputSentence(sig({ mode: 'exclusive', equalized: true }))).toBe('Now: 44.1 kHz · your equalizer');
 		expect(outputSentence(sig({ scaled: true, equalized: true }))).toBe('Now: 44.1 kHz · changed by volume or format');
+	});
+});
+
+describe('origin (an add-on’s stream)', () => {
+	it('names the add-on and the tier it claimed', () => {
+		expect(origin('Demo folder', 'lossless', sig())).toEqual({ text: 'Demo folder · lossless', disagrees: false });
+		expect(origin('Demo folder', 'hires', sig({ decoded: { sample_rate: 96000, format: 's32' } }))).toEqual({ text: 'Demo folder · hi-res', disagrees: false });
+		expect(origin('Demo folder', null, sig())).toEqual({ text: 'Demo folder', disagrees: false });
+		expect(origin(null, 'lossless', sig())).toBeNull();
+	});
+	it('says so when the sound is not what the add-on claimed', () => {
+		expect(origin('Demo folder', 'lossless', sig({ codec: 'mp3' }))).toEqual({ text: 'Demo folder said lossless; this is MP3', disagrees: true });
+		expect(origin('Demo folder', 'hires', sig())).toEqual({ text: 'Demo folder said hi-res; this is 16-bit 44.1 kHz', disagrees: true });
+	});
+});
+
+describe('pathRows', () => {
+	it('has a row only for what is known', () => {
+		expect(pathRows({ signal: null })).toEqual([]);
+		const rows = pathRows({ signal: sig({ mode: 'exclusive', driver: 'WASAPI' }), addonName: 'Tidal', tier: 'lossless' });
+		expect(rows.map((r) => [r.label, r.value])).toEqual([
+			['Format', 'FLAC, 16-bit, 44.1 kHz'],
+			['Source', 'Tidal · lossless'],
+			['Sound', 'Bit-perfect'],
+			['Output', 'WASAPI · exclusive']
+		]);
+	});
+	it('says the output rate when resampled, and speed and tuning when set', () => {
+		const rows = pathRows({ signal: sig({ resampled: true, output: { sample_rate: 48000, format: 's16' } }), speed: 1.25, tuning: 432 });
+		expect(rows.find((r) => r.label === 'Sound')?.value).toBe('Resampled to 48 kHz');
+		expect(rows.find((r) => r.label === 'Speed')?.value).toBe('1.25x');
+		expect(rows.find((r) => r.label === 'Tuning')?.value).toBe('A = 432 Hz');
 	});
 });
