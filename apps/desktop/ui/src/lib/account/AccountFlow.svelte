@@ -815,6 +815,27 @@
 		.af-main.likes { padding-top: 20px; }
 		.af-fan { transform: scale(.8); margin: -18px 0 -4px; }
 	}
+	/* a wide window under 620 px tall (down to Stash's 400): the recovery code's three ways out and the likes' three choices
+	   stay above the dock */
+	@media (min-width: 900px) and (max-height: 620px) {
+		.af-sp { margin-top: 4px; }
+		/* the round close button (the words stay for screen readers), clear of the column the step now starts at the top of */
+		.af-x { right: 12px; top: 14px; width: 38px; padding: 0; justify-content: center; }
+		.af-x span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+		.af-sp[data-step='code'] .af-lead { display: none; }
+		.af-main.tight { gap: 8px; }
+		.af-in { padding: 12px 16px; gap: 8px; }
+		.af-who { font-size: 18px; }
+		.af-grid { gap: 6px; }
+		.af-grid span { height: 36px; font-size: 16px; }
+		.af-chip { height: 40px; }
+		.af-main.likes { padding-top: 8px; gap: 8px; }
+		.af-opt:not(.s) { height: 112px; }
+		.af-opt.s { height: 74px; }
+		.af-opt.s .af-art { transform: scale(.78); transform-origin: 100% 30%; }
+		.af-dock { padding-top: 10px; padding-bottom: 10px; gap: 8px; }
+		.af-dock .af-cta { height: 50px; }
+	}
 
 	/* ── in a narrow window: the phone's own layout (one column, the covers behind the first screens) ─────────────────── */
 	@media (max-width: 899.98px) {
@@ -871,6 +892,20 @@
 		.af-main.likes { padding-top: 24px; }
 	}
 
+	/* a wide window near Stash's 400 px minimum: the narrow layout's compact steps */
+	@media (min-width: 900px) and (max-height: 480px) {
+		.af-bar { height: 48px; padding-top: 6px; }
+		.af-main { padding-top: 6px; gap: 8px; }
+		.af-h1 { font-size: 26px; }
+		.af-lead { font-size: 15px; line-height: 1.4; }
+		.af-opt:not(.s) { height: 88px; border-radius: 20px; }
+		.af-opt:not(.s) .af-words b { font-size: 18px; }
+		.af-opt:not(.s) .af-words span { font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+		.af-opt:not(.s) .af-art { transform: scale(.6); transform-origin: 100% 30%; }
+		.af-opt.s { height: 64px; }
+		.af-opt.s .af-words span { display: -webkit-box; -webkit-line-clamp: 1; line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+		.af-opt.s .af-art { transform: scale(.66); }
+	}
 	/* The shortest windows (down to Stash's 400 px): every choice of a step still shows above the dock. */
 	@media (max-width: 899.98px) and (max-height: 560px) {
 		.af-bar { height: 48px; padding-top: 6px; }
