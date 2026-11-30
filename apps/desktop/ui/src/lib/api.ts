@@ -73,6 +73,8 @@ export interface PlayerState {
 	speed: number;
 	/** Tuning: the A songs are heard at, in Hz (440 as recorded); the speed stays. */
 	tuning: number;
+	/** Whether Tuning is offered at all (off for the first PC release): when false the window shows no Tuning. */
+	tuningAvailable: boolean;
 	/** The equalizer of the output in use (Settings › Sound). */
 	eq: CoreEq;
 	/** The station growing the queue (a radio, or autoplay), when one is. */
@@ -329,6 +331,7 @@ export const INITIAL_PLAYER_STATE: PlayerState = {
 	replaygain: 'off',
 	speed: 1,
 	tuning: 440,
+	tuningAvailable: false,
 	eq: NO_EQ,
 	station: null,
 	listening: null,

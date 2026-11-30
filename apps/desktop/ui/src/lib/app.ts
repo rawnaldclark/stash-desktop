@@ -400,6 +400,7 @@ function take(a: core.CorePlayer): void {
 		replaygain: a.replaygain ?? 'off',
 		speed: a.speed ?? 1,
 		tuning: a.tuning ?? 440,
+		tuningAvailable: a.tuning_available ?? false,
 		eq: same(state.eq, a.eq) ? state.eq : a.eq,
 		station: same(state.station, a.station ?? null) ? state.station : (a.station ?? null),
 		listenHeld: !!listening && listenHeld,

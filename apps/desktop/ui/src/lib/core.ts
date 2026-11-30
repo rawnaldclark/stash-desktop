@@ -810,6 +810,8 @@ export type CorePlayer = {
 	speed?: number;
 	/** Tuning: the A songs are heard at, in Hz (440 as recorded); the speed stays. */
 	tuning?: number;
+	/** Whether this core offers Tuning; a core that does not say, does not. */
+	tuning_available?: boolean;
 	/** The equalizer of the output in use. */
 	eq: CoreEq;
 	shuffle: boolean;

@@ -1463,8 +1463,11 @@ impl Core {
             if let Some(mode) = kept("replaygain") {
                 let _ = playing.set_replaygain(&mode);
             }
-            // Tuning holds between runs (the speed starts at 1 each time, as on Android).
-            if let Some(hz) = kept("tuning").and_then(|v| v.parse::<f64>().ok()) {
+            // Tuning holds between runs (the speed starts at 1 each time, as on Android). While Tuning is not
+            // available the kept value stays in the library but is not put to work: the pitch stays at 1.
+            if stash_core::player::tuning_available()
+                && let Some(hz) = kept("tuning").and_then(|v| v.parse::<f64>().ok())
+            {
                 let _ = playing.set_tuning(hz);
             }
             // Each output's equalizer, before the output is chosen again (which puts that output's in place).
@@ -2496,6 +2499,10 @@ fn player_route(state: &State, request: &mut Request, path: &str) -> Result<Opti
         }
         // Tuning, the speed kept: {"hz": 392 to 494}, 440 as recorded; it holds until changed.
         "/api/player/tuning" => {
+            // Not offered in this build: nothing is changed (the kept value stays for when it is).
+            if !stash_core::player::tuning_available() {
+                return Ok(Some(refuse(409, "Tuning is not available yet")));
+            }
             let Some(hz) = body.get("hz").and_then(Value::as_f64) else {
                 return Ok(Some(refuse(400, "hz is a number")));
             };
