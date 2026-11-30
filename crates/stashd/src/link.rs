@@ -522,6 +522,12 @@ impl Link {
         self.accounts.load(Ordering::SeqCst)
     }
 
+    /// What this computer keeps couldn't be read as the core started (the disk, a lock): whether it is linked, and where, is
+    /// unknown until the next start. Nothing that depends on it (the mirror's state) may be taken for "not linked" meanwhile.
+    pub(crate) fn unread(&self) -> bool {
+        self.unread.load(Ordering::SeqCst)
+    }
+
     /// The live socket's address for a space.
     pub(crate) fn ws_url(&self, space_id: &str) -> String {
         format!("{}/v1/spaces/{space_id}/ws", self.ws_base.read().unwrap())

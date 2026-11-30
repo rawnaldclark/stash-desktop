@@ -1251,3 +1251,37 @@ fn a_playlist_a_run_mirrors_while_it_is_being_deleted_here_is_never_deleted_here
     assert!(playlist_named(&b_dir, "Fresh").is_none());
     assert!(playlist_named(&a_dir, "Fresh").is_none(), "the other computer kept its copy");
 }
+
+#[cfg(windows)]
+#[test]
+fn a_kept_link_locked_as_the_core_starts_never_costs_the_mirror_its_state() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let standin = Standin::new();
+    let (a_dir, a, _) = made("locked-a", &standin, "mirror_locked", |d| seeded(d, &["Alpha"], &[("Road trip", &["Alpha"])], &[]));
+    synced(&a);
+    // The same computer started again (its folder as it is), while another program holds what it keeps of the link with no
+    // sharing (a backup, an indexer): read as "couldn't be read", not "not linked".
+    let c_dir = scratch("mirror", "locked-c");
+    {
+        let conn = rusqlite::Connection::open(a_dir.join("library.db")).unwrap();
+        conn.execute("VACUUM INTO ?1", [c_dir.join("library.db").to_string_lossy()]).unwrap();
+    }
+    std::fs::copy(a_dir.join("stash-sync.dat"), c_dir.join("stash-sync.dat")).unwrap();
+    let mapped = lib(&c_dir).mirror_ids().unwrap();
+    assert_eq!(mapped.len(), 1);
+    let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(c_dir.join("stash-sync.dat")).unwrap();
+    let c = core(&c_dir, &standin);
+    drop(lock);
+    // The mirror's thread looks at the link as it starts, and a run is asked for: neither forgets the mirror's state (it is
+    // the link's, unknown until the next start), so no playlist loses its mirror id.
+    std::thread::sleep(Duration::from_millis(1_500));
+    let (status, v) = post(&c, "/api/mirror/sync", json!({}));
+    assert_eq!(status, 200, "{v}");
+    let l = lib(&c_dir);
+    assert!(l.mirror_space().unwrap().is_some(), "the mirror's state was forgotten");
+    assert_eq!(l.mirror_ids().unwrap(), mapped);
+    // A mirrored playlist isn't deleted from here alone meanwhile: still catching up.
+    let road = playlist_id(&c, "Road trip");
+    let (status, _) = post(&c, &format!("/api/playlists/{road}/delete"), json!({}));
+    assert_eq!(status, 409);
+}

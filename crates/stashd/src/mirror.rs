@@ -160,7 +160,8 @@ fn in_account(state: &State) -> bool {
 
 /// One run now, settling a key change first when the run asks (at most [`SETTLES`] times). Holds the link's lock throughout.
 fn run_once(state: &State, ask: Option<Ask>) -> Outcome {
-    if !state.link.accounts_on() {
+    // What the link keeps couldn't be read as the core started: no run until the next start knows where it is.
+    if !state.link.accounts_on() || state.link.unread() {
         return Outcome::NoAccount;
     }
     if crate::serve::offline(state) {
@@ -282,8 +283,13 @@ pub(crate) fn run(state: &State, stop: &AtomicBool) {
 
 /// Signed out, or linked to another space: the mirror's state (and every playlist's mirror id) goes; the library stays. Called
 /// by the paths that end the link here (sign out, delete the account, unlink) as soon as it ended, and by the mirror's thread
-/// for a link that ended any other way (removed by another device, found at the start).
+/// for a link that ended any other way (removed by another device, found at the start). Never while what the link keeps
+/// couldn't be read: "not linked" then means "not known yet" (a passing lock as the core started), and the state stays for
+/// the next start.
 pub(crate) fn forget_if_left(state: &State) {
+    if state.link.unread() {
+        return;
+    }
     let mut engine = state.mirror.engine.lock().unwrap();
     let here = state.link.linked().map(|(_, s)| s.id);
     let kept = state.library.lock().unwrap().mirror_space().ok().flatten();
@@ -308,9 +314,24 @@ pub(crate) enum Deleted {
 /// up" instead.
 const DELETE_WAIT: Duration = Duration::from_secs(3);
 
-/// What removing playlist `id` does, read from the library: never waits for a run in progress.
-fn removal_now(state: &State, space_id: &str, id: i64) -> Result<Removal, stash_core::Error> {
-    stash_core::link::mirror::engine::Engine::removal_in(&state.library.lock().unwrap(), space_id, id)
+/// What removing playlist `id` does, read from `library` (the caller's hold of it): never waits for a run in progress. While
+/// what the link keeps couldn't be read (a passing lock as the core started), a playlist the mirror maps waits ("still
+/// catching up"): deleted from here alone, the next start would let it go and every other device would keep it.
+fn removal_in(state: &State, library: &Library, id: i64) -> Result<Removal, stash_core::Error> {
+    if !state.link.accounts_on() {
+        return Ok(Removal::Here);
+    }
+    if state.link.unread() {
+        return Ok(if library.mirror_ids()?.values().any(|p| *p == id) { Removal::NotYet } else { Removal::Here });
+    }
+    let Some(m) = member(&state.link) else { return Ok(Removal::Here) };
+    Engine::removal_in(library, &m.space_id, id)
+}
+
+/// [`removal_in`], the library held for the question only.
+fn removal_now(state: &State, id: i64) -> Result<Removal, stash_core::Error> {
+    let library = state.library.lock().unwrap();
+    removal_in(state, &library, id)
 }
 
 /// Every path that removes a playlist (the window's delete, which is also a shared mix's Unfollow, and a Subsonic client's
@@ -319,11 +340,7 @@ fn removal_now(state: &State, space_id: &str, id: i64) -> Result<Removal, stash_
 /// hold the window for the whole run. [`Deleted::Here`]: the caller deletes it with the library held, once
 /// [`still_only_here`] says so in that same hold.
 pub(crate) fn delete_playlist(state: &State, id: i64) -> Result<Deleted, stash_core::Error> {
-    if !state.link.accounts_on() {
-        return Ok(Deleted::Here);
-    }
-    let Some(m) = member(&state.link) else { return Ok(Deleted::Here) };
-    match removal_now(state, &m.space_id, id)? {
+    match removal_now(state, id)? {
         Removal::Here | Removal::AllDevices { send: false } => {
             let pause = *state.mirror.delete_pause.lock().unwrap();
             if !pause.is_zero() {
@@ -334,6 +351,7 @@ pub(crate) fn delete_playlist(state: &State, id: i64) -> Result<Deleted, stash_c
         Removal::NotYet => return Ok(Deleted::NotYet),
         Removal::AllDevices { send: true } => {}
     }
+    let Some(m) = member(&state.link) else { return Ok(Deleted::NotYet) };
     let until = Instant::now() + DELETE_WAIT;
     let mut engine = loop {
         match state.mirror.engine.try_lock() {
@@ -362,11 +380,7 @@ pub(crate) fn delete_playlist(state: &State, id: i64) -> Result<Deleted, stash_c
 /// leave it on every other device. False: it isn't this computer's alone any more; nothing is deleted, and the caller says
 /// "still catching up" (the listener's next try deletes it from every device).
 pub(crate) fn still_only_here(state: &State, library: &Library, id: i64) -> Result<bool, stash_core::Error> {
-    if !state.link.accounts_on() {
-        return Ok(true);
-    }
-    let Some(m) = member(&state.link) else { return Ok(true) };
-    Ok(matches!(Engine::removal_in(library, &m.space_id, id)?, Removal::Here | Removal::AllDevices { send: false }))
+    Ok(matches!(removal_in(state, library, id)?, Removal::Here | Removal::AllDevices { send: false }))
 }
 
 // ------------------------------------------------------------------------------------------------ the window's routes
@@ -506,10 +520,7 @@ pub(crate) fn route(state: &State, request: &mut tiny_http::Request, path: &str)
         (tiny_http::Method::Get, p) if p.starts_with("/api/mirror/removal/") => {
             let Ok(id) = p["/api/mirror/removal/".len()..].parse::<i64>() else { return Ok(Some(refuse(400, "a playlist id"))) };
             // From the library alone: a run in progress never holds the question up.
-            let how = match member(&state.link).filter(|_| state.link.accounts_on()) {
-                None => Removal::Here,
-                Some(m) => removal_now(state, &m.space_id, id)?,
-            };
+            let how = removal_now(state, id)?;
             reply_json(
                 200,
                 match how {
