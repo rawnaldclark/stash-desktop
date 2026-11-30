@@ -1011,3 +1011,34 @@ fn a_library_signed_in_again_under_a_new_device_id_never_takes_its_own_plays_as_
     let (_, own) = get(&c, "/api/history?offset=0&limit=10");
     assert_eq!(own["rows"].as_array().unwrap().len(), 1, "{own}");
 }
+
+#[test]
+fn a_mirrored_playlist_the_settings_don_t_name_now_is_not_deleted_until_the_delete_can_go() {
+    let standin = Standin::new();
+    let (_, a, _) = made("not-yet-a", &standin, "mirror_not_yet", |d| seeded(d, &[], &[("Road trip", &["Alpha"])], &[]));
+    synced(&a);
+    let (b_dir, b) = signed_in("not-yet-b", &standin, "mirror_not_yet", |_| {});
+    synced(&b);
+    let road = playlist_id(&b, "Road trip");
+    let (_, removal) = get(&b, &format!("/api/mirror/removal/{road}"));
+    assert_eq!(removal, json!({ "how": "allDevices", "send": true }));
+    // The settings as last read here don't name it (another device's write took it out; the next run names it again).
+    {
+        let mut library = lib(&b_dir);
+        let mut saved = stash_core::link::mirror::record::Saved::default();
+        let mut r = library.mirror_load(&mut saved).unwrap().unwrap();
+        let mid = r.map.iter().find(|(_, p)| **p == road).map(|(m, _)| m.clone()).unwrap();
+        r.config.as_mut().unwrap().ids.retain(|id| *id != mid);
+        library.mirror_save(&mut saved, &r).unwrap();
+    }
+    // Not "only here" (the other computer keeps its copy, and this one would come back): not yet, and nothing is deleted.
+    let (_, removal) = get(&b, &format!("/api/mirror/removal/{road}"));
+    assert_eq!(removal["how"], "notYet", "{removal}");
+    let (status, _) = post(&b, &format!("/api/playlists/{road}/delete"), json!({}));
+    assert_eq!(status, 409);
+    assert_eq!(playlist_named(&b_dir, "Road trip"), songs(&["Alpha"]));
+    // Named again by the next run: the delete goes from every device.
+    synced(&b);
+    let (_, removal) = get(&b, &format!("/api/mirror/removal/{road}"));
+    assert_eq!(removal, json!({ "how": "allDevices", "send": true }));
+}

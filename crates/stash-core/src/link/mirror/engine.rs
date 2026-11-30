@@ -250,7 +250,11 @@ impl Engine {
         h.lib(&mut |l| l.mirror_clear(saved))
     }
 
-    /// What removing playlist `id` does (from the saved state: offline too).
+    /// What removing playlist `id` does (from the saved state: offline too). As the web's `removal`: a playlist with no mirror
+    /// id is this computer's own, never sent, and goes from here alone; one that mirrors goes from every device once this
+    /// computer can send that (chosen, sent, joined), and until then not at all. That includes one mapped here whose id the
+    /// settings don't name now: the next run names it again (every playlist mirrors in an account's space), so a copy left on
+    /// the other devices would stay there while this one went.
     pub fn removal<H: Host>(&mut self, h: &mut H, space_id: &str, id: i64) -> crate::Result<Removal> {
         let Some(r) = self.load(h)?.filter(|r| r.space_id == space_id && r.account) else { return Ok(Removal::Here) };
         let Some(mid) = r.map.iter().find(|(_, p)| **p == id).map(|(m, _)| m.clone()) else {
@@ -260,9 +264,6 @@ impl Engine {
         let joined = cfg.playlists.dir != Dir::Off && r.joined.get(&Kind::Playlists) == Some(&cfg.playlists.since);
         if cfg.ids.contains(&mid) && sends(cfg.playlists.dir) && joined {
             return Ok(Removal::AllDevices { send: true });
-        }
-        if !cfg.ids.contains(&mid) {
-            return Ok(Removal::AllDevices { send: false });
         }
         Ok(Removal::NotYet)
     }
