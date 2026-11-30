@@ -196,10 +196,12 @@ try {
 		check((await account(A)).signedIn, 'not signed in');
 	});
 
-	await step('[core] signing out and back in keeps one copy of each playlist (known: the mirror forgets its ids at sign-out)', async () => {
+	await step('[core] signing out and back in keeps one copy of each playlist (same songs = one, sync-v1 §7.4)', async () => {
+		// The mirror forgets its ids at sign-out; at the first merge after it, the playlist here holds the account's songs, so it
+		// becomes the account's again instead of staying beside it as "Late Night (computer)".
 		await sync(A);
 		const names = (await playlists(A)).map((x) => x.name);
-		check(names.length === 1, `Desk PC now has ${J(names)}`);
+		check(names.length === 1 && names[0] === 'Late Night', `Desk PC now has ${J(names)}`);
 	});
 
 	await step('[Studio Laptop] sign in by recovery code: a new password first, then the likes question, combined', async () => {
