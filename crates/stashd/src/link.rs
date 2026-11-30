@@ -162,6 +162,10 @@ pub(crate) struct Space {
     /// not read yet). Kept, so the window knows it as the core starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) account: Option<AccountInfo>,
+    /// The devices this computer signed out, each with the epoch it was signed out at, until a rotation lands past it: never
+    /// sealed a new key meanwhile, even while the service still lists one (its label is still of the key then).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) removed: BTreeMap<String, i64>,
 }
 
 impl Space {
@@ -174,6 +178,7 @@ impl Space {
             linked_at: now_ms(),
             members: None,
             account: None,
+            removed: BTreeMap::new(),
         }
     }
     /// The space key of `epoch`.
@@ -549,9 +554,24 @@ impl Link {
         self.try_with_kept(|kept| kept.device.get_or_insert_with(|| Device::new(computer_name())).clone())
     }
 
-    /// Keeps a newer space.
-    pub(crate) fn put_space(&self, space: Space) {
+    /// Keeps a newer space. A device signed out here is forgotten once a rotation landed past the epoch it was signed out at.
+    pub(crate) fn put_space(&self, mut space: Space) {
+        let epoch = space.epoch;
+        space.removed.retain(|_, at| *at >= epoch);
         self.with_kept(|kept| kept.space = Some(space));
+    }
+
+    /// Marks device `id` signed out here at the space's epoch now (`signed_out`), or takes the mark back, in the space `space_id`.
+    fn mark_removed(&self, space_id: &str, id: &str, signed_out: bool) {
+        self.with_kept(|kept| {
+            if let Some(s) = kept.space.as_mut().filter(|s| s.id == space_id) {
+                if signed_out {
+                    s.removed.insert(id.to_string(), s.epoch);
+                } else {
+                    s.removed.remove(id);
+                }
+            }
+        });
     }
 
     /// What the space said of its account when it was last read (kept with the space, so this is known from the start).
@@ -1308,7 +1328,8 @@ impl Link {
                 continue;
             }
             match self.label_for(&space, device, &d) {
-                (Some(label), Status::Ok) => {
+                // A device signed out here is removed again, never sealed to, while the service still lists it.
+                (Some(label), Status::Ok) if !space.removed.contains_key(&id) => {
                     let public = space.roster.get(&id).and_then(|p| unb64(&p.public).ok()).unwrap_or_else(|| label.public.clone());
                     sealable.push((id, label, public));
                 }
@@ -1456,10 +1477,18 @@ impl Link {
                 // Shown as a refresh shows it: caught up first, so no label is "not verified" for a key not held yet.
                 return self.refresh_locked();
             }
+            // Marked before it goes, and kept until the rotation lands: until then the device is never sealed the new key, even
+            // if the service lists it again. A refusal took nothing: the mark goes (no answer may have landed: it stays).
+            self.mark_removed(&space.id, id, true);
             match self.call("DELETE", &format!("/spaces/{}/devices/{id}", space.id), Some(&device.auth()), None) {
                 Ok(_) => {}
                 Err(e) if code_of(&e) == Some("not_found") => {}
-                Err(e) => return Err(e),
+                Err(e) => {
+                    if is_answer(&e) {
+                        self.mark_removed(&space.id, id, false);
+                    }
+                    return Err(e);
+                }
             }
             let info = self.info(&device, &space.id)?;
             let waits = match self.settle_locked(&device, info) {

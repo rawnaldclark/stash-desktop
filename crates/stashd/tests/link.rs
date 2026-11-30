@@ -691,3 +691,34 @@ fn a_device_the_service_lists_under_an_id_that_is_no_device_s_is_never_asked_to_
     assert!(t.standin.calls("DELETE", &format!("/spaces/{}/devices/me", t.sid)).is_empty());
     assert!(t.standin.space(&t.sid).device(&t.me.id).is_some(), "this computer removed itself");
 }
+
+#[test]
+fn a_device_signed_out_here_that_the_service_still_lists_is_never_sealed_the_new_key() {
+    let t = three("relisted-before");
+    let base = core(&t.dir, &t.standin, true, None, "http://127.0.0.1:9");
+    post(&base, "/api/link/refresh", json!({}));
+    // The browser is signed out; while the answer is on its way, the service lists it again (its label still of the key now).
+    let delete = format!("/spaces/{}/devices/{}", t.sid, t.web.id);
+    t.standin.world().slow.push(("DELETE".into(), delete.clone(), 1_000));
+    let removing = {
+        let base = base.clone();
+        let id = t.web.id.clone();
+        std::thread::spawn(move || post(&base, "/api/link/remove", json!({ "id": id })))
+    };
+    std::thread::sleep(Duration::from_millis(400));
+    {
+        let mut w = t.standin.world();
+        w.slow.retain(|(_, p, _)| *p != delete);
+        let time = w.time;
+        let sp = w.spaces.get_mut(&t.sid).unwrap();
+        assert!(sp.device(&t.web.id).is_none(), "the delete landed");
+        sp.devices.push(t.web.dev(&t.sid, 1, &t.k1, time));
+    }
+    let (_, view) = removing.join().unwrap();
+    assert_eq!(view["problem"], Value::Null, "{view}");
+    // The key moved on without it: no envelope of the new key for the device signed out here.
+    let sp = t.standin.space(&t.sid);
+    assert_eq!((sp.epoch, sp.rotation_due), (2, false));
+    assert!(!sp.envelopes.contains_key(&(t.web.id.clone(), 2)), "the device signed out here was sealed the new key");
+    assert!(sp.device(&t.web.id).is_none());
+}
