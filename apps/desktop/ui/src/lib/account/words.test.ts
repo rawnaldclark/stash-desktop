@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MirrorView, Question } from './account-client';
-import { accountsLikes, deviceLine, fineLine, heldWords, likesLead, moveWords, nameSay, removalLine, statusLine, syncLine, TAKEN, TAKEN_MAYBE_MINE, when } from './words';
+import { accountsLikes, deviceLine, fineLine, heldWords, likesLead, moveWords, nameSay, playedOn, removalLine, statusLine, syncLine, TAKEN, TAKEN_MAYBE_MINE, when } from './words';
 
 const q = (o: Partial<Question> = {}): Question => ({ kind: 'likes', oneWay: false, here: 230, there: 1284, both: 18, combined: 1496, since: 812, changedSinceAnswer: false, ...o });
 const mirror = (o: Partial<MirrorView> = {}): MirrorView => ({ on: true, busy: false, problem: null, syncedAt: 0, question: null, waiting: false, joined: [], heldRemovals: 0, ...o });
@@ -75,5 +75,14 @@ describe('a playlist delete', () => {
 		expect(removalLine({ how: 'allDevices', send: true }, false)).toBe('Deletes it on every device signed in to your Stash.');
 		expect(removalLine({ how: 'allDevices', send: false }, true)).toBe('Stops following it on every device signed in to your Stash.');
 		expect(removalLine({ how: 'notYet', message: 'x' }, false)).toBe('Your Stash is still catching up on this computer. Try again in a moment.');
+	});
+});
+
+describe('History', () => {
+	it('says the device a play came from without a computer’s own "Stash on"', () => {
+		expect(playedOn('Stash on Studio Laptop')).toBe('Studio Laptop');
+		expect(playedOn('Pixel 6')).toBe('Pixel 6');
+		expect(playedOn('Chrome on Windows')).toBe('Chrome on Windows');
+		expect(playedOn('Stash on ')).toBe('Stash on ');
 	});
 });

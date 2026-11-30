@@ -122,9 +122,9 @@
 			<button type="button" class="act-ib" aria-label="Rename playlist" title="Rename" onclick={() => { draft = pl.name; editing = true; }}><Icon name="edit" /></button>
 			<button type="button" class="act-ib" aria-label="Save as a playlist file" title="Save as a playlist file (.m3u8)" onclick={() => void savePlaylistFile(pl.id)}><Icon name="ios_share" /></button>
 			{#if confirmDelete}
-				{#if removalSaid}<span class="del-where" role={removal?.how === 'notYet' ? 'status' : undefined}>{removalSaid}</span>{/if}
 				<button type="button" class="btn danger" disabled={removal?.how === 'notYet'} onclick={remove}>Delete this playlist</button>
 				<button type="button" class="btn ghost" onclick={() => (confirmDelete = false)}>Keep it</button>
+				{#if removalSaid}<span class="del-where" role={removal?.how === 'notYet' ? 'status' : undefined}>{removalSaid}</span>{/if}
 			{:else}
 				<button type="button" class="act-ib" aria-label="Delete playlist" title="Delete" onclick={ask}><Icon name="delete" /></button>
 			{/if}
@@ -162,5 +162,5 @@
 <style>
 	.pl-rules { margin: 6px 0 0; color: var(--wp-text-2); font: 400 13px/1.45 var(--font-body); }
 	/* what a delete in a Stash account's space does, said before it is done */
-	.del-where { flex: 1 1 220px; max-width: 360px; color: var(--wp-text-2); font: 400 13px/1.4 var(--font-body); }
+	.del-where { flex: 1 0 100%; margin-top: -4px; color: var(--wp-text-2); font: 400 13px/1.4 var(--font-body); }
 </style>

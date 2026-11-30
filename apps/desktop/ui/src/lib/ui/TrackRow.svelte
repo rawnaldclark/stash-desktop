@@ -13,6 +13,7 @@
 	import { L, S, ui, type MenuState } from './state.svelte';
 	import { NF } from '../desktop/unfound.svelte';
 	import { player } from '../app';
+	import { playedOn } from '../account/words';
 
 	let {
 		item,
@@ -118,7 +119,7 @@
 			<span class="tr-n">{#if current}<i class="eq" class:still={!playing} aria-hidden="true"><b></b><b></b><b></b></i>{:else}{num}{/if}</span>
 		{/if}
 		{#if cover}<Cover artwork={item.artwork} seed={item.title} min={80} class="cv trk-cv" />{/if}
-		<span class="tr-t"><b>{item.title}</b><i>{#if item.saved}<Icon name="check_circle" class="kept-mk" label="On this computer" />{/if}{#if tag}<span class="fmt tr-tag">{tag}</span>{/if}{#if on}<span class="tr-on">on {on}</span><span class="sep" aria-hidden="true"> · </span>{/if}<Credit credit={item.artist} to={artistTo} cls="nl" /></i></span>
+		<span class="tr-t"><b>{item.title}</b><i>{#if item.saved}<Icon name="check_circle" class="kept-mk" label="On this computer" />{/if}{#if tag}<span class="fmt tr-tag">{tag}</span>{/if}{#if on}<span class="tr-on">on {playedOn(on)}</span>{' · '}{/if}<Credit credit={item.artist} to={artistTo} cls="nl" /></i></span>
 		{#if album}<span class="tr-al">{#if albumTo && item.album}<a class="nl" href={albumHref(albumTo)}>{item.album}</a>{:else}{item.album ?? ''}{/if}</span>{/if}
 		<span class="tr-d">{item.durationMs ? mmss(item.durationMs) : ''}</span>
 	</div>

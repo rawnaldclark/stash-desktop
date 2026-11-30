@@ -107,7 +107,7 @@
 	function close() {
 		if (locked) return;
 		// The recovery code is on screen: leaving is skipping it, and that warns first (the step's own buttons do the rest).
-		if (step === 'code') return void (skipAsk = true);
+		if (step === 'code') return void warnSkip();
 		dropSignUp();
 		pw = inPw = newPw = code = inCode = '';
 		ui.accountFlow = null;
@@ -197,8 +197,14 @@
 			error = say(x);
 		}
 	}
+	/** "Skip for now" (or leaving) asks first: the warning comes into view above the dock, even in a short window. */
+	async function warnSkip() {
+		skipAsk = true;
+		await tick();
+		document.querySelector('dialog.af .af-caution')?.scrollIntoView({ block: 'nearest' });
+	}
 	function skip() {
-		if (!skipAsk) return void (skipAsk = true);
+		if (!skipAsk) return void warnSkip();
 		code = '';
 		acct.discardDraft(); // the core lets go of the code it held for the screen
 		refreshCovers();
@@ -506,7 +512,7 @@
 						{#if useCode}
 							<div class="af-big">
 								<label for="af-in-code">Recovery code</label>
-								<div class="af-line"><input id="af-in-code" class="mono" value={inCode} oninput={(e) => { inCode = e.currentTarget.value = e.currentTarget.value.toUpperCase().slice(0, 29); }} autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="K7QF-3M9X-…" aria-describedby="af-code-say" /></div>
+								<div class="af-line"><input id="af-in-code" class="mono" value={inCode} oninput={(e) => { inCode = e.currentTarget.value = e.currentTarget.value.toUpperCase().slice(0, 29); }} autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="K7QF-3M2X-…" aria-describedby="af-code-say" /></div>
 								<p class="af-say" id="af-code-say">You'll set a new password next.</p>
 							</div>
 						{:else}
@@ -780,7 +786,7 @@
 	.af-who { font: 700 22px/1.1 var(--font-display); letter-spacing: -.3px; overflow-wrap: anywhere; }
 	.af-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 8px; }
 	.af-grid span { height: 48px; border-radius: 12px; background: rgb(0 0 0 / .36); border: 1px solid rgb(255 255 255 / .14); display: grid; place-items: center; font: 600 19px/1 ui-monospace, 'Cascadia Mono', Consolas, monospace; letter-spacing: 2px; user-select: all; }
-	.af-caution { border-radius: 16px; border: 1px solid rgb(252 211 77 / .38); background: rgb(252 211 77 / .08); padding: 12px 14px; color: #fde68a; font-size: 14px; line-height: 1.45; }
+	.af-caution { scroll-margin-bottom: 128px; border-radius: 16px; border: 1px solid rgb(252 211 77 / .38); background: rgb(252 211 77 / .08); padding: 12px 14px; color: #fde68a; font-size: 14px; line-height: 1.45; }
 
 	/* done */
 	.af-fan { position: relative; width: 250px; height: 170px; margin-bottom: 14px; }
@@ -812,7 +818,9 @@
 	/* ── in a narrow window: the phone's own layout (one column, the covers behind the first screens) ─────────────────── */
 	@media (max-width: 899.98px) {
 		.af-left { display: none; }
-		.af-right { flex: 1 1 auto; align-items: stretch; }
+		/* flex-start, not stretch: a step taller than the window makes the column taller, and the window scrolls to it
+		   (stretched, the column kept the window's height and clipped the rest) */
+		.af-right { flex: 1 1 auto; align-items: flex-start; }
 		/* a round close button, so the step bar keeps its width (the words stay for screen readers) */
 		.af-x { right: 12px; top: 14px; width: 38px; padding: 0; justify-content: center; background: rgb(10 10 18 / .55); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); color: #fff; }
 		.af-x span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -850,6 +858,10 @@
 		.af-glow-fade { display: block; position: absolute; inset: 0; background: linear-gradient(to bottom, rgb(6 6 12 / .1) 0%, rgb(6 6 12 / .55) 26%, rgb(6 6 12 / .92) 44%, #06060c 56%); }
 		.af-glow-fade.low { background: radial-gradient(120% 70% at 50% 38%, rgb(6 6 12 / .15) 0%, rgb(6 6 12 / .85) 62%, #06060c 100%); }
 	}
+	/* A window wider than the 520 px column: the art fades out at its sides instead of stopping at a hard edge. */
+	@media (min-width: 521px) and (max-width: 899.98px) {
+		.af-wall, .af-glow { -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 13%, #000 87%, transparent 100%); mask-image: linear-gradient(90deg, transparent 0, #000 13%, #000 87%, transparent 100%); }
+	}
 	@media (max-width: 899.98px) and (max-height: 720px) {
 		.af-grow { min-height: 150px; }
 		.af-gap { flex-basis: 48px; }
@@ -858,6 +870,32 @@
 		.af-main.likes { padding-top: 24px; }
 	}
 
+	/* The shortest windows (down to Stash's 400 px): every choice of a step still shows above the dock. */
+	@media (max-width: 899.98px) and (max-height: 560px) {
+		.af-bar { height: 48px; padding-top: 6px; }
+		.af-main { padding-top: 8px; gap: 10px; }
+		.af-main.likes { padding-top: 14px; }
+		.af-h1 { font-size: 26px; }
+		.af-lead { font-size: 15px; line-height: 1.45; }
+		.af-opt:not(.s) { height: 92px; border-radius: 20px; }
+		.af-opt:not(.s) .af-words b { font-size: 18px; }
+		.af-opt:not(.s) .af-words span { font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+		.af-opt:not(.s) .af-art { transform: scale(.62); transform-origin: 100% 30%; }
+		.af-main.likes { gap: 8px; }
+		.af-opt.s { height: 70px; }
+		.af-opt.s .af-art { transform: scale(.74); transform-origin: 100% 30%; }
+		.af-opt.s .af-words span { display: -webkit-box; -webkit-line-clamp: 1; line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+		.af-dock { padding: 10px 24px 10px; gap: 8px; }
+		.af-dock .af-cta { height: 50px; }
+		/* the recovery code: the whole code and its three ways out above the dock */
+		.af-sp[data-step='code'] .af-lead { display: none; }
+		.af-main.tight { gap: 8px; }
+		.af-in { padding: 12px 16px; gap: 8px; }
+		.af-who { font-size: 18px; }
+		.af-grid { gap: 6px; }
+		.af-grid span { height: 34px; font-size: 16px; }
+		.af-chip { height: 38px; }
+	}
 	@media (prefers-reduced-motion: reduce) {
 		.af-col, .af-spin { animation: none; }
 		.af-cta, .af-opt { transition: none; }

@@ -88,3 +88,7 @@ export function removalLine(r: Removal | null, followed: boolean): string | null
 	if (r.how === 'notYet') return 'Your Stash is still catching up on this computer. Try again in a moment.';
 	return followed ? 'Stops following it on every device signed in to your Stash.' : 'Deletes it on every device signed in to your Stash.';
 }
+
+/** History: the device a play came from, as its row says it ("on Studio Laptop"). A computer's own name starts "Stash on …",
+ *  which would read "on Stash on …". */
+export const playedOn = (device: string) => device.replace(/^Stash on\s+/i, '').trim() || device;

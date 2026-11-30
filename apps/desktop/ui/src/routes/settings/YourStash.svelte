@@ -13,7 +13,7 @@
 	record exists (phase A3).
 -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { goOffline } from '../../lib/app';
 	import * as core from '../../lib/core';
 	import * as acct from '../../lib/account/account-client';
@@ -93,6 +93,12 @@
 	const passwordBad = $derived(passwordProblem(password, av?.name ?? '') !== null);
 	const say = (e: unknown) => (e instanceof Error && e.message ? e.message : 'Something went wrong. Try again.');
 
+	/** The row just opened, scrolled into the window so its button shows. */
+	async function reveal() {
+		await tick();
+		const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+		document.querySelector('.st [data-open]')?.scrollIntoView({ block: 'nearest', behavior: still ? 'auto' : 'smooth' });
+	}
 	async function show(row: typeof open) {
 		open = open === row ? null : row;
 		renaming = false;
@@ -101,12 +107,14 @@
 		shownCode = null;
 		codeNote = null;
 		removing = null;
+		if (open) void reveal();
 		if (open === 'code') {
 			try {
 				shownCode = { code: await acct.makeRecoveryCode() };
 			} catch (e) {
 				err = say(e);
 			}
+			void reveal();
 		}
 	}
 	/** Runs one action of the page: busy while it goes, its error under the row, a toast when it worked. */
@@ -166,6 +174,7 @@
 			await readLink();
 			// The account has no recovery code now. A new one is shown, and registered only when the listener says they saved it.
 			shownCode = { code: await acct.makeRecoveryCode(), after: { hadCode: r.hadCode } };
+			void reveal();
 		}, 'Signed out everywhere else. Your new password is set.').then(() => {
 			// No answer came back: the reset may have landed. The space says so on the next read, which takes the new key up.
 			if (ui.account?.unfinished) void readLink(true).then(() => acct.view().then(took));
@@ -241,7 +250,7 @@
 
 {#snippet codeCard(done: () => void, doneLabel: string, cancel: (() => void) | null)}
 	{#if shownCode}
-		<div class="set-na st-ask">
+		<div class="set-na st-ask" data-open>
 			<b>A new recovery code</b>
 			{#if shownCode.after}
 				<span>{shownCode.after.hadCode ? 'Your old recovery code no longer works. ' : ''}Keep this one somewhere safe. It gets you back in if you forget your password.</span>
@@ -293,7 +302,7 @@
 		</div>
 		{#if open === 'out'}
 			<div class="set-card st-under">
-				<div class="set-na st-ask" role="alertdialog" aria-labelledby="st-out-q">
+				<div class="set-na st-ask" role="alertdialog" aria-labelledby="st-out-q" data-open>
 					<b id="st-out-q">Sign out of this computer?</b>
 					<span>Its library stays as it is. You need your password to sign in again{av.recovery ? '' : ', and this account has no recovery code'}.</span>
 					{#if err}<span class="st-err" role="alert">{err}</span>{/if}
@@ -407,7 +416,7 @@
 				<div class="set-ctl"><button type="button" class="btn ghost" aria-expanded={open === 'password'} onclick={() => show('password')}>Change</button></div>
 			</div>
 			{#if open === 'password'}
-				<form class="set-na st-ask" onsubmit={changePassword}>
+				<form class="set-na st-ask" onsubmit={changePassword} data-open>
 					<b>A new password</b>
 					<span>You don't need the old one: this computer is signed in.</span>
 					{@render newPassword('st-new-pw', 'New password')}
@@ -428,7 +437,7 @@
 				{#if shownCode}
 					{@render codeCard(saveNewCode, working ? 'Saving…' : "I've saved it", cancelCode)}
 				{:else}
-					<form class="set-na st-ask" onsubmit={everywhere}>
+					<form class="set-na st-ask" onsubmit={everywhere} data-open>
 						<b>Sign out every other device, and set a new password</b>
 						<span>They stop syncing at once and their libraries stay. This computer stays signed in.{av.recovery ? ' Your recovery code stops working. You get a new one next.' : ''}</span>
 						{@render newPassword('st-ev-pw', 'New password')}
@@ -442,7 +451,7 @@
 		<div class="st-foot"><button type="button" class="st-del" aria-expanded={open === 'delete'} onclick={() => show('delete')}>Delete account</button></div>
 		{#if open === 'delete'}
 			<div class="set-card st-under">
-				<form class="set-na st-ask" onsubmit={deleteAccount}>
+				<form class="set-na st-ask" onsubmit={deleteAccount} data-open>
 					<b>Delete your Stash account?</b>
 					<span>Your online copy and your Stash name go for good, and every device is signed out. Each device keeps its own library.</span>
 					<label class="vh" for="st-del-pw">Your password</label>
@@ -470,7 +479,7 @@
 				</div>
 				<div class="join-fade" aria-hidden="true"></div>
 				<div class="join-in">
-					<p class="join-h">Sign in to your Stash on this computer to finish</p>
+					<p class="join-h long">Sign in to your Stash on this computer to finish</p>
 					<p class="join-p">Your phone added this computer to your Stash. It keeps your likes, playlists and history in step already. Sign in here to manage your devices and your password.</p>
 					<div class="join-two">
 						<button type="button" class="join-pill" disabled={av.offline} onclick={() => (ui.accountFlow = 'signin')}>Sign in</button>
@@ -502,6 +511,8 @@
 <style>
 	/* Settings' own parts (settings.css) carry the page; what is here is the account's own: the card lit by the listener's
 	   covers, the invitation, the device glyphs. The two cover cards are dark in both themes, like the sign-in. */
+	/* The page's own width, not the window's: with the queue open, a 1280 px window leaves it about 400 px. */
+	.st { container: st / inline-size; }
 	.st-h { margin: 26px 4px 10px; }
 	.st-under { margin-top: 10px; }
 	.st-first { margin-bottom: 16px; }
@@ -533,7 +544,7 @@
 	.me-in { position: relative; display: flex; align-items: center; gap: 20px; padding: 22px 24px; }
 	.me-ring { flex: none; width: 76px; height: 76px; border-radius: 50%; overflow: hidden; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; box-shadow: 0 0 0 2px rgb(255 255 255 / .92), 0 12px 30px rgb(0 0 0 / .6); }
 	.me-ring :global(.me-c) { display: block; width: 100%; height: 100%; min-width: 0; min-height: 0; object-fit: cover; }
-	.me-who { min-width: 0; }
+	.me-who { flex: 1 1 0; min-width: 0; }
 	.me-nm { font: 700 28px/1.1 var(--font-display); letter-spacing: -.5px; overflow-wrap: anywhere; }
 	.me-st { display: flex; align-items: center; gap: 8px; margin-top: 7px; color: #c9c9da; font-size: 14px; line-height: 1.4; }
 	.me-st::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #4ade80; }
@@ -552,6 +563,7 @@
 	.join-fade { position: absolute; inset: 0; background: linear-gradient(90deg, #06060c 0%, #06060c 40%, rgb(6 6 12 / .72) 56%, rgb(6 6 12 / .12) 84%, rgb(6 6 12 / .3) 100%); }
 	.join-in { position: relative; width: min(440px, 100%); padding: 26px 28px; display: flex; flex-direction: column; justify-content: center; gap: 10px; }
 	.join-h { margin: 0; font: 700 32px/1.08 var(--font-display); letter-spacing: -.7px; color: #fff; }
+	.join-h.long { font-size: 26px; letter-spacing: -.4px; }
 	.join-p { margin: 0; max-width: 344px; color: #b4b4c8; font: 400 15px/1.5 var(--font-body); }
 	.join-two { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
 	.join-pill { flex: none; height: 46px; padding: 0 22px; border-radius: 23px; background: #fff; color: #0b0b12; font: 700 15px/1 var(--font-display); white-space: nowrap; }
@@ -560,7 +572,7 @@
 	.join-note { margin: 0; color: #8e8ea6; font: 400 13px/1.45 var(--font-body); }
 
 	/* a narrow page: the card's parts stack, and the wall sits behind the words */
-	@container main (max-width: 560px) {
+	@container st (max-width: 560px) {
 		.me-in { flex-wrap: wrap; gap: 14px 16px; padding: 18px; }
 		.me-ring { width: 60px; height: 60px; }
 		.me-nm { font-size: 24px; }
@@ -569,7 +581,12 @@
 		.join-fade { background: linear-gradient(90deg, #06060c 0%, rgb(6 6 12 / .86) 46%, rgb(6 6 12 / .5) 100%); }
 		.join-in { width: 100%; padding: 24px 20px; }
 		.join-pill { flex: 1 1 100%; }
+		.join-h { font-size: 28px; }
+		.join-h.long { font-size: 22px; }
 		.st-lab { align-items: flex-start; }
+	}
+	@container st (max-width: 380px) {
+		.me-nm { font-size: 20px; letter-spacing: -.3px; }
 	}
 	@media (prefers-reduced-motion: reduce) { .join-col { animation: none; } }
 </style>
