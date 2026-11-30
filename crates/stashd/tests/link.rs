@@ -473,3 +473,61 @@ fn the_remote_carries_on_across_a_rotation() {
     assert!(volume.is_some(), "a state under the new key with the phone's volume; seen: {:?}", phone.seen.iter().rev().take(5).collect::<Vec<_>>());
     assert_eq!(t.standin.live.sockets(&t.sid), 2, "the phone's and the computer's, still open");
 }
+
+/// A WAV of a second of silence, with no tags: the scan names it after the file.
+fn silence(path: &Path) {
+    let data: u32 = 44_100 * 4;
+    let mut bytes = Vec::with_capacity(44 + data as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&44_100u32.to_le_bytes());
+    bytes.extend_from_slice(&(44_100u32 * 4).to_le_bytes());
+    bytes.extend_from_slice(&4u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data.to_le_bytes());
+    bytes.resize(44 + data as usize, 0);
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn a_link_kept_before_accounts_survives_the_move_into_the_sealed_file() {
+    let t = three("moved");
+    let base = core(&t.dir, &t.standin, true, None, "http://127.0.0.1:9");
+    let (_, view) = post(&base, "/api/link/refresh", json!({}));
+    assert_eq!(view["linked"], true);
+    assert_eq!(names(&view), vec!["Test phone", "Stash on test", "Test browser"]);
+    assert!(!t.dir.join("phone-link.json").exists(), "the plain file is gone");
+    let sealed = std::fs::read(t.dir.join("stash-sync.dat")).unwrap();
+    if cfg!(windows) {
+        assert!(!sealed.windows(t.me.token.len()).any(|w| w == t.me.token.as_bytes()), "the token is sealed");
+    }
+    // The device is the one it was: the stand-in still takes its token.
+    assert_eq!(t.standin.calls("GET", &format!("/spaces/{}", t.sid)).last().unwrap().auth.as_deref(), Some(t.me.auth().as_str()));
+}
+
+#[test]
+fn a_sealed_file_that_does_not_open_here_is_signed_out_and_the_library_is_kept() {
+    let dir = scratch("unopened");
+    let songs = dir.join("songs");
+    std::fs::create_dir_all(&songs).unwrap();
+    silence(&songs.join("A quiet song.wav"));
+    let db = dir.join("library.db");
+    {
+        let mut library = Library::open(&db).unwrap();
+        stash_core::scan::scan_folder(&mut library, &songs, |_| {}).unwrap();
+    }
+    std::fs::write(dir.join("stash-sync.dat"), b"sealed for another Windows user").unwrap();
+    let standin = Standin::new();
+    let base = core(&dir, &standin, true, None, "http://127.0.0.1:9");
+    let (_, view) = get(&base, "/api/link");
+    assert_eq!(view["linked"], false);
+    assert_eq!(view["inAccount"], false);
+    assert_eq!(get(&base, "/api/counts").1["tracks"], 1, "the library is as it was");
+    assert!(dir.join("stash-sync.unreadable.dat").exists(), "set aside, not destroyed");
+    assert!(standin.world().calls.is_empty(), "nothing was asked of the service");
+}

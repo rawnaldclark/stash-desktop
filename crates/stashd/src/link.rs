@@ -40,7 +40,12 @@ const SYNC_SERVICE: &str = "https://sync.stashfm.app";
 const MAX_RENEWALS: u32 = 3;
 /// How long this computer waits for the phone to let it in after the listener clicked Link.
 const JOIN_WAIT: Duration = Duration::from_secs(60);
-const FILE: &str = "phone-link.json";
+/// What this computer keeps of the sync service, sealed (see `stash_core::secrets`), beside the library.
+pub(crate) const SEALED_FILE: &str = "stash-sync.dat";
+/// What builds before accounts kept, in plain JSON: read once, sealed into [`SEALED_FILE`], then deleted.
+pub(crate) const PLAIN_FILE: &str = "phone-link.json";
+/// Where a sealed file that doesn't open here is moved aside (nothing is destroyed; signing in again brings everything back).
+const UNREADABLE_FILE: &str = "stash-sync.unreadable.dat";
 /// Attempts at a write that a rotation or a key walk can make stale.
 const ATTEMPTS: usize = 4;
 /// Space keys kept: every epoch whose data may still be unread here (a sign-in's older envelopes, a log or snapshot not
@@ -311,23 +316,85 @@ fn clean_name(s: &str, fallback: &str) -> String {
 
 impl Link {
     /// Reads what was kept, from the folder beside the library. Once, as the core starts.
+    ///
+    /// The sealed file first. With none, a link an earlier build kept in plain JSON is moved: sealed into the new file, and
+    /// the plain one deleted only once that write succeeded. A sealed file that doesn't open on this computer means "not
+    /// linked, not signed in": it is moved aside and the library is left as it is.
     pub(crate) fn keep_in(&self, folder: PathBuf) {
-        let file = folder.join(FILE);
-        if let Ok(text) = std::fs::read_to_string(&file)
-            && let Ok(kept) = serde_json::from_str::<Kept>(&text)
-        {
-            self.inner.lock().unwrap().kept = kept;
+        let file = folder.join(SEALED_FILE);
+        let plain = folder.join(PLAIN_FILE);
+        let _ = self.file.set(file.clone());
+        let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        // The plain file is moved when there is no sealed one, or when it is the newer (a build before accounts ran since).
+        let move_plain = match (modified(&plain), modified(&file)) {
+            (None, _) => false,
+            (Some(_), None) => true,
+            (Some(p), Some(f)) => p > f,
+        };
+        if move_plain {
+            if let Some(kept) = Self::read_plain(&plain) {
+                if self.write_sealed(&kept) {
+                    let _ = std::fs::remove_file(&plain);
+                } else {
+                    eprintln!("link: {PLAIN_FILE} couldn't be sealed yet: it stays until the next start");
+                }
+                self.inner().kept = kept;
+            }
+            return;
         }
-        let _ = self.file.set(file);
+        let aside = || {
+            let unreadable = folder.join(UNREADABLE_FILE);
+            let _ = std::fs::remove_file(&unreadable);
+            let _ = std::fs::rename(&file, &unreadable);
+        };
+        match stash_core::secrets::read(&file) {
+            Ok(Some(bytes)) => match serde_json::from_slice::<Kept>(&bytes) {
+                Ok(kept) => {
+                    self.inner().kept = kept;
+                    // Sealed from it, or written since: the plain one is out of date.
+                    let _ = std::fs::remove_file(&plain);
+                }
+                Err(e) => {
+                    eprintln!("link: {SEALED_FILE} opened but isn't what this build keeps ({e}): not linked");
+                    aside();
+                }
+            },
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("link: {SEALED_FILE} doesn't open on this computer ({e}): not linked, not signed in");
+                aside();
+            }
+        }
+    }
+
+    /// What an earlier build kept in plain JSON.
+    fn read_plain(plain: &std::path::Path) -> Option<Kept> {
+        let text = zeroize::Zeroizing::new(std::fs::read(plain).ok()?);
+        match serde_json::from_slice::<Kept>(&text) {
+            Ok(kept) => Some(kept),
+            Err(_) => {
+                eprintln!("link: {PLAIN_FILE} isn't what this build reads: left as it is, not linked");
+                None
+            }
+        }
+    }
+
+    /// Seals what is kept into the file: true when it was written.
+    fn write_sealed(&self, kept: &Kept) -> bool {
+        let Some(file) = self.file.get() else { return false };
+        let Ok(text) = serde_json::to_vec(kept) else { return false };
+        let text = zeroize::Zeroizing::new(text);
+        match stash_core::secrets::write(file, &text) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("link: what this computer keeps of the link wasn't written: {e}");
+                false
+            }
+        }
     }
 
     fn save(&self, kept: &Kept) {
-        let Some(file) = self.file.get() else { return };
-        let Ok(text) = serde_json::to_string_pretty(kept) else { return };
-        let part = file.with_extension("json.part");
-        if std::fs::write(&part, text).is_ok() {
-            let _ = std::fs::rename(&part, file);
-        }
+        self.write_sealed(kept);
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -1300,6 +1367,86 @@ mod tests {
         let kept: Kept = serde_json::from_value(old).unwrap();
         assert!(kept.account.is_none() && !kept.signed_out);
         assert_eq!(kept.space.unwrap().key_at(2), Some(vec![2u8; 32]));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("stash-kept-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn linked_kept(name: &str) -> Kept {
+        let me = Device::new(name.into());
+        let space = Space::new("s_test", 2, &BTreeMap::from([(1, vec![1u8; 32]), (2, vec![2u8; 32])]), &me);
+        Kept { device: Some(me), space: Some(space), ..Kept::default() }
+    }
+
+    #[test]
+    fn a_link_an_earlier_build_kept_in_plain_json_is_sealed_once_and_the_plain_file_goes() {
+        let dir = scratch("move");
+        let before = linked_kept("Stash on test");
+        std::fs::write(dir.join(PLAIN_FILE), serde_json::to_string_pretty(&before).unwrap()).unwrap();
+
+        let link = Link::default();
+        link.keep_in(dir.clone());
+        let (device, space) = link.linked().expect("still linked after the move");
+        let was = before.device.as_ref().unwrap();
+        assert_eq!((device.id.as_str(), device.token.as_str()), (was.id.as_str(), was.token.as_str()));
+        assert_eq!(space.key_at(1), Some(vec![1u8; 32]));
+        assert!(!dir.join(PLAIN_FILE).exists(), "the plain file goes once the sealed one is written");
+        let sealed = std::fs::read(dir.join(SEALED_FILE)).unwrap();
+        if cfg!(windows) {
+            assert!(!sealed.windows(was.token.len()).any(|w| w == was.token.as_bytes()), "the token is not in clear");
+        }
+
+        // The next start reads the sealed file.
+        let again = Link::default();
+        again.keep_in(dir.clone());
+        let (device, space) = again.linked().unwrap();
+        assert_eq!((device.id, space.epoch, space.key_at(2)), (was.id.clone(), 2, Some(vec![2u8; 32])));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sealed_file_that_does_not_open_here_is_not_linked_and_is_moved_aside() {
+        let dir = scratch("unreadable");
+        std::fs::write(dir.join(SEALED_FILE), b"sealed for someone else").unwrap();
+        let link = Link::default();
+        link.keep_in(dir.clone());
+        assert!(link.linked().is_none());
+        assert!(dir.join(UNREADABLE_FILE).exists() && !dir.join(SEALED_FILE).exists(), "kept aside, not destroyed");
+        // Linking again starts from a new device, in a new sealed file.
+        let device = link.device();
+        let again = Link::default();
+        again.keep_in(dir.clone());
+        assert_eq!(again.inner().kept.device.as_ref().map(|d| d.id.clone()), Some(device.id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plain_file_newer_than_the_sealed_one_is_what_counts() {
+        // An earlier build ran after this one and linked again: its plain file is the newer word.
+        let dir = scratch("newer");
+        let sealed = Link::default();
+        sealed.keep_in(dir.clone());
+        sealed.with_kept(|k| *k = linked_kept("Old"));
+        std::thread::sleep(Duration::from_millis(50));
+        let newer = linked_kept("Newer");
+        std::fs::write(dir.join(PLAIN_FILE), serde_json::to_string(&newer).unwrap()).unwrap();
+        let link = Link::default();
+        link.keep_in(dir.clone());
+        assert_eq!(link.linked().unwrap().0.id, newer.device.unwrap().id);
+        assert!(!dir.join(PLAIN_FILE).exists());
+        // And a plain file older than the sealed one is out of date: dropped.
+        std::fs::write(dir.join(PLAIN_FILE), serde_json::to_string(&linked_kept("Stale")).unwrap()).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        link.with_kept(|_| {});
+        let last = Link::default();
+        last.keep_in(dir.clone());
+        assert_eq!(last.linked().unwrap().0.name, "Newer");
+        assert!(!dir.join(PLAIN_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

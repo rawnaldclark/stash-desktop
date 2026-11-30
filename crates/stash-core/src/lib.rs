@@ -34,6 +34,7 @@ pub mod player;
 pub mod playlist_file;
 pub mod reach;
 pub mod scan;
+pub mod secrets;
 pub mod scrobble;
 pub mod served;
 pub mod shuffle;
