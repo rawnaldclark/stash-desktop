@@ -1,0 +1,2 @@
+# The repository ignores third_party/ (the fetched libmpv); this one is vendored source and is kept.
+!third_party/
