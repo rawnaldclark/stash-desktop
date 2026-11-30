@@ -47,6 +47,9 @@ pub(crate) const PLAIN_FILE: &str = "phone-link.json";
 /// Where a sealed file that doesn't open here is moved aside, `stash-sync.unreadable-<ms>.dat`: a new name each time, so no copy
 /// set aside earlier is ever replaced (nothing is destroyed; signing in again brings everything back).
 const UNREADABLE_PREFIX: &str = "stash-sync.unreadable";
+/// Where a sealed file is copied before a newer plain file (a build before accounts ran since) is sealed over it,
+/// `stash-sync.replaced-<ms>.dat`: what it kept (an account's keys among it) is never destroyed.
+const REPLACED_PREFIX: &str = "stash-sync.replaced";
 /// Attempts at a write that a rotation or a key walk can make stale.
 const ATTEMPTS: usize = 4;
 /// Space keys kept: every epoch whose data may still be unread here (a sign-in's older envelopes, a log or snapshot not
@@ -355,12 +358,21 @@ fn unread_why(e: &serde_json::Error) -> String {
     format!("{:?} at line {}, column {}", e.classify(), e.line(), e.column())
 }
 
-/// A name in `folder` for a sealed file set aside at `at` (ms) that no file has yet.
-fn aside_name(folder: &std::path::Path, at: i64) -> PathBuf {
+/// A name in `folder` for a sealed file set aside at `at` (ms), `<prefix>-<at>.dat`, that no file has yet.
+fn aside_name(folder: &std::path::Path, prefix: &str, at: i64) -> PathBuf {
     (0..)
-        .map(|n: u32| folder.join(if n == 0 { format!("{UNREADABLE_PREFIX}-{at}.dat") } else { format!("{UNREADABLE_PREFIX}-{at}-{n}.dat") }))
+        .map(|n: u32| folder.join(if n == 0 { format!("{prefix}-{at}.dat") } else { format!("{prefix}-{at}-{n}.dat") }))
         .find(|p| !p.exists())
         .expect("a free name")
+}
+
+/// What reading the plain file of an earlier build found.
+enum Plain {
+    Read(Kept),
+    /// Not a link this build reads: it hides nothing.
+    NotOurs,
+    /// It couldn't be read now (the disk, a lock).
+    Unread,
 }
 
 fn ws_of(base: &str) -> String {
@@ -401,17 +413,36 @@ impl Link {
             (Some(_), None) => true,
             (Some(p), Some(f)) => p > f,
         };
-        if move_plain && let Some(kept) = Self::read_plain(&plain) {
-            if self.write_sealed(&kept) {
-                let _ = std::fs::remove_file(&plain);
-            } else {
-                eprintln!("link: {PLAIN_FILE} couldn't be sealed yet: it stays until the next start");
+        if move_plain {
+            match Self::read_plain(&plain) {
+                Plain::Read(kept) => {
+                    // A sealed file it replaces is copied aside first: what it kept (an account's keys among it) is never
+                    // destroyed. One that can't be is not written over until the next start.
+                    if file.exists()
+                        && let Err(e) = std::fs::copy(&file, aside_name(&folder, REPLACED_PREFIX, now_ms()))
+                    {
+                        eprintln!("link: {SEALED_FILE} couldn't be set aside ({:?}): nothing is written over it until the next start", e.kind());
+                        self.unread.store(true, Ordering::SeqCst);
+                    }
+                    if self.write_sealed(&kept) {
+                        let _ = std::fs::remove_file(&plain);
+                    } else {
+                        eprintln!("link: {PLAIN_FILE} couldn't be sealed yet: it stays until the next start");
+                    }
+                    self.inner().kept = kept;
+                    return;
+                }
+                Plain::Unread => {
+                    // The newer word couldn't be read now: nothing is read nor written until the next start (a write would make
+                    // the sealed file the newer, and the plain one would then be dropped unread).
+                    self.unread.store(true, Ordering::SeqCst);
+                    return;
+                }
+                Plain::NotOurs => {}
             }
-            self.inner().kept = kept;
-            return;
         }
         let aside = || {
-            if let Err(e) = std::fs::rename(&file, aside_name(&folder, now_ms())) {
+            if let Err(e) = std::fs::rename(&file, aside_name(&folder, UNREADABLE_PREFIX, now_ms())) {
                 eprintln!("link: {SEALED_FILE} couldn't be set aside ({:?}): nothing is written over it until the next start", e.kind());
                 self.unread.store(true, Ordering::SeqCst);
             }
@@ -444,13 +475,19 @@ impl Link {
     }
 
     /// What an earlier build kept in plain JSON.
-    fn read_plain(plain: &std::path::Path) -> Option<Kept> {
-        let text = zeroize::Zeroizing::new(std::fs::read(plain).ok()?);
+    fn read_plain(plain: &std::path::Path) -> Plain {
+        let text = match std::fs::read(plain) {
+            Ok(text) => zeroize::Zeroizing::new(text),
+            Err(e) => {
+                eprintln!("link: {PLAIN_FILE} couldn't be read ({:?}): left as it is, nothing is written until the next start", e.kind());
+                return Plain::Unread;
+            }
+        };
         match serde_json::from_slice::<Kept>(&text) {
-            Ok(kept) => Some(kept),
+            Ok(kept) => Plain::Read(kept),
             Err(_) => {
                 eprintln!("link: {PLAIN_FILE} isn't what this build reads: left as it is");
-                None
+                Plain::NotOurs
             }
         }
     }
@@ -2099,6 +2136,53 @@ mod tests {
         last.keep_in(dir.clone());
         assert_eq!(last.linked().unwrap().0.name, "Newer");
         assert!(!dir.join(PLAIN_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sealed_file_a_newer_plain_one_is_sealed_over_is_set_aside_first() {
+        let dir = scratch("replaced");
+        let sealed = Link::default();
+        sealed.keep_in(dir.clone());
+        sealed.with_kept(|k| *k = linked_kept("Sealed"));
+        let before = std::fs::read(dir.join(SEALED_FILE)).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(dir.join(PLAIN_FILE), serde_json::to_string(&linked_kept("Newer")).unwrap()).unwrap();
+        let link = Link::default();
+        link.keep_in(dir.clone());
+        assert_eq!(link.linked().map(|(d, _)| d.name), Some("Newer".to_string()));
+        // What the sealed file kept (an account's keys among it) is copied aside whole before the newer link is sealed over it.
+        let copies: Vec<Vec<u8>> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(REPLACED_PREFIX))
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .collect();
+        assert_eq!(copies, vec![before]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_newer_plain_file_that_couldn_t_be_read_is_never_dropped_unread() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = scratch("plain-locked");
+        let sealed = Link::default();
+        sealed.keep_in(dir.clone());
+        sealed.with_kept(|k| *k = linked_kept("Sealed"));
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(dir.join(PLAIN_FILE), serde_json::to_string(&linked_kept("Newer")).unwrap()).unwrap();
+        // Another program holds the newer plain file as the core starts: nothing is read, and nothing written this run.
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join(PLAIN_FILE)).unwrap();
+        let link = Link::default();
+        link.keep_in(dir.clone());
+        drop(lock);
+        assert!(link.linked().is_none());
+        link.with_kept(|k| k.signed_out = true);
+        // The next start reads it, as the newer word.
+        let again = Link::default();
+        again.keep_in(dir.clone());
+        assert_eq!(again.linked().map(|(d, _)| d.name), Some("Newer".to_string()), "the plain file was dropped unread");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
