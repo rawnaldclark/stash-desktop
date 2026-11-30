@@ -222,10 +222,17 @@ impl Engine {
             Ok(()) => (Outcome::Done, "ok".to_string()),
             Err(stop) => outcome_of(stop),
         };
-        // For diagnostics: when the last run ended and how (never ids, keys or names).
-        run.r.last_run_at = run.h.now();
-        run.r.last_result = Some(why);
-        let _ = run.save();
+        // For diagnostics: when the last run ended and how (never ids, keys or names). A run that stopped keeps what its last
+        // save point wrote, and only this is added: what it changed since may not be in the library (a write that failed),
+        // and a base that says a change was applied when it wasn't sends the opposite to every device.
+        let at = run.h.now();
+        if outcome == Outcome::Done {
+            run.r.last_run_at = at;
+            run.r.last_result = Some(why);
+            let _ = run.save();
+        } else {
+            run.save_how_it_ended(at, why);
+        }
         outcome
     }
 
@@ -371,6 +378,7 @@ impl<'a, H: Host> Run<'a, H> {
         self.save()?;
         if let Some(ask) = ask {
             self.ask(ask)?;
+            self.save()?;
         }
         self.account_defaults()?;
         self.join()?;
@@ -405,6 +413,17 @@ impl<'a, H: Host> Run<'a, H> {
         let (saved, r) = (&mut *self.saved, &self.r);
         self.h.lib(&mut |l| l.mirror_save(saved, r))?;
         Ok(())
+    }
+
+    /// A run that stopped: the record as its last save point wrote it, with when and how the run ended.
+    fn save_how_it_ended(&mut self, at: i64, why: String) {
+        let saved = &mut *self.saved;
+        let _ = self.h.lib(&mut |l| {
+            let Some(mut kept) = l.mirror_load(saved)? else { return Ok(()) };
+            kept.last_run_at = at;
+            kept.last_result = Some(why.clone());
+            l.mirror_save(saved, &kept)
+        });
     }
 
     fn lib<T>(&mut self, mut f: impl FnMut(&mut Library) -> crate::Result<T>) -> R<T> {
@@ -627,6 +646,8 @@ impl<'a, H: Host> Run<'a, H> {
                         self.r.map.insert(mid.clone(), pid);
                         self.r.mine.insert(mid);
                     }
+                    // The settings are in: what they name here is kept before the library work that follows.
+                    self.save()?;
                     for (pid, mid, v) in after_adopt {
                         self.adopt_one(pid, &mid, &v)?;
                     }
@@ -882,10 +903,11 @@ impl<'a, H: Host> Run<'a, H> {
         if self.joined_now(Kind::Plays) && applies(self.cfg.plays.dir) && st.upto_seq > self.cfg.plays.since {
             if st.plays_cleared_before > self.r.clear_mark {
                 // A clear for every device this computer didn't see happen: other devices' plays before it go; its own stay.
-                self.r.clear_mark = st.plays_cleared_before;
-                self.r.base_plays.cleared_before = self.r.base_plays.cleared_before.max(st.plays_cleared_before);
+                // The library first, then the marks that say it happened.
                 let before = st.plays_cleared_before;
                 self.lib(|l| l.mirror_drop_others_before(before))?;
+                self.r.clear_mark = before;
+                self.r.base_plays.cleared_before = self.r.base_plays.cleared_before.max(before);
             }
             let mark = self.r.clear_mark;
             let adds: Vec<PlayRec<MSong>> = st
@@ -1051,8 +1073,10 @@ impl<'a, H: Host> Run<'a, H> {
         }
         let on: Vec<MSong> = touched.iter().filter(|i| recs[**i].on).map(|i| recs[*i].s.clone()).collect();
         let off: Vec<MSong> = touched.iter().filter(|i| !recs[**i].on).map(|i| recs[*i].s.clone()).collect();
+        // The library first: the base says these are applied only once they are (else the next diff sends the opposite).
+        self.set_likes(&on, &off)?;
         self.r.base_likes = recs;
-        self.set_likes(&on, &off)
+        Ok(())
     }
 
     /// This computer's version of mirrored playlist `mid` and its hash, or None when it has none.
@@ -1212,7 +1236,9 @@ impl<'a, H: Host> Run<'a, H> {
         let base = BasePl { name: v.name.clone(), items: v.items.clone(), follow: v.follow.clone(), ro: false, at: v.at.clone(), hash: v.hash.clone() };
         self.move_base(mid, base);
         self.h.wrote();
-        Ok(())
+        // Kept at once: the playlist here already carries the mirror id, and its base must not wait for a save point a
+        // failure later in the run would skip.
+        self.save()
     }
 
     /// "Same songs = one" as the space's playlists arrive (joined, pulled, read from a snapshot): each arriving one, the first
@@ -1391,10 +1417,11 @@ impl<'a, H: Host> Run<'a, H> {
         // Plays are a grow-only set: the first merge always combines.
         if applies(kc.dir) {
             if view.cleared_before > self.r.clear_mark {
-                // Older plays from other devices don't come in, and the ones already here go; this computer's own stay.
-                self.r.clear_mark = view.cleared_before;
+                // Older plays from other devices don't come in, and the ones already here go; this computer's own stay. The
+                // library first, then the mark.
                 let before = view.cleared_before;
                 self.lib(|l| l.mirror_drop_others_before(before))?;
+                self.r.clear_mark = before;
             }
             let mark = self.r.clear_mark;
             let adds: Vec<PlayRec<MSong>> = view

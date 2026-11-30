@@ -769,3 +769,38 @@ fn lib_track(base: &str, title: &str) -> i64 {
     let (_, rows) = get(base, "/api/tracks?offset=0&limit=200");
     rows["rows"].as_array().unwrap().iter().find(|t| t["title"] == title).unwrap()["id"].as_i64().unwrap()
 }
+
+#[test]
+fn a_like_that_couldn_t_be_written_here_comes_in_on_the_next_run_and_is_never_sent_back_as_an_unlike() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("unwritten-a", &standin, "mirror_unwritten", |d| seeded(d, &["Alpha"], &[], &[]));
+    synced(&a);
+    let (b_dir, b) = signed_in("unwritten-b", &standin, "mirror_unwritten", |_| {});
+    synced(&b);
+    assert_eq!(liked(&b_dir), titles(&["Alpha"]));
+    // The first computer likes another song.
+    let beta = lib(&a_dir)
+        .adopt(&Song { title: "Beta".into(), artist: "The Band".into(), duration_ms: Some(200_000), ..Song::default() })
+        .unwrap();
+    post(&a, "/api/tracks/like", json!({ "id": beta, "liked": true }));
+    synced(&a);
+    // On the second, the library refuses every like for one run (a full disk, a lock): the run stops, nothing applied.
+    let db = rusqlite::Connection::open(b_dir.join("library.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER test_like_fails BEFORE UPDATE OF liked_at_ms ON tracks WHEN NEW.liked_at_ms IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;",
+    )
+    .unwrap();
+    let v = sync(&b);
+    assert_eq!(v["outcome"], "retry", "{v}");
+    assert_eq!(liked(&b_dir), titles(&["Alpha"]));
+    // Written again: the like comes in, and nothing goes back (before, the base said it was applied and the next run sent
+    // an unlike for it to every device).
+    db.execute_batch("DROP TRIGGER test_like_fails;").unwrap();
+    synced(&b);
+    assert_eq!(liked(&b_dir), titles(&["Alpha", "Beta"]));
+    let (k, _) = space_key(&standin, "mirror_unwritten");
+    assert_eq!(like_ops(&log_ops(&standin, &sid, &k)), (2, 0), "Alpha and Beta liked, nothing unliked");
+    synced(&a);
+    assert_eq!(liked(&a_dir), titles(&["Alpha", "Beta"]));
+}
