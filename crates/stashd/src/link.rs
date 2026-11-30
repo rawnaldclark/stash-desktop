@@ -1428,16 +1428,34 @@ impl Link {
     }
 
     /// Renames this computer: its label, sealed again under the current key (`PUT …/devices/me/label`).
+    ///
+    /// The service takes a label of any epoch, so one sealed under a key that a rotation elsewhere has just replaced (this
+    /// computer hadn't caught up, or the rotation landed between the read and the write) would stay of the old epoch, which
+    /// no device trusts; and a rotation that read the old label carries the old name forward. So the space is read again
+    /// after the write: when its key moved past the one the label was sealed under, this computer catches up and seals it
+    /// again.
     fn rename(&self, name: &str) -> Result<()> {
         self.guarded(|| {
             let Some((device, space)) = self.linked() else { return Ok(()) };
             let renamed = Device { name: clean_name(name, &device.name), ..device.clone() };
-            self.sealed_write_locked(&device, |space| {
-                let k = space.key_at(space.epoch).ok_or_else(|| anyhow::anyhow!("no key for the space's epoch"))?;
-                let label_ct = renamed.label_ct(&space.id, space.epoch, &k)?;
-                self.call("PUT", &format!("/spaces/{}/devices/me/label", space.id), Some(&device.auth()), Some(&json!({ "labelCt": label_ct })))?;
-                Ok(())
-            })?;
+            for _ in 0..ATTEMPTS {
+                let sealed_at = std::cell::Cell::new(None);
+                self.sealed_write_locked(&device, |space| {
+                    let k = space.key_at(space.epoch).ok_or_else(|| anyhow::anyhow!("no key for the space's epoch"))?;
+                    let label_ct = renamed.label_ct(&space.id, space.epoch, &k)?;
+                    self.call("PUT", &format!("/spaces/{}/devices/me/label", space.id), Some(&device.auth()), Some(&json!({ "labelCt": label_ct })))?;
+                    sealed_at.set(Some(space.epoch));
+                    Ok(())
+                })?;
+                let Some(sealed_at) = sealed_at.get() else { break };
+                let info = self.info(&device, &space.id)?;
+                if info["epoch"].as_i64().is_none_or(|e| e <= sealed_at) {
+                    break;
+                }
+                if self.settle_locked(&device, info)?.is_none() {
+                    break;
+                }
+            }
             self.with_kept(|kept| {
                 kept.device = Some(renamed.clone());
                 if let Some(s) = kept.space.as_mut() {

@@ -145,6 +145,9 @@ pub struct World {
     /// Log entries per page (`GET .../log/after`; the Worker's is 200) and batches before `409 compact` (its is 2,000).
     pub log_page: usize,
     pub log_limit: i64,
+    /// As the deployed Worker (`space.js` `setLabel`): `PUT …/devices/me/label` takes a label of any epoch (by default the
+    /// stand-in answers one of another epoch `409 epoch`).
+    pub label_any_epoch: bool,
 }
 
 impl Default for World {
@@ -160,6 +163,7 @@ impl Default for World {
             accounts: accounts::Accounts::default(),
             log_page: 200,
             log_limit: 2000,
+            label_any_epoch: false,
         }
     }
 }
@@ -375,7 +379,7 @@ fn route(w: &mut World, req: &SyncRequest<'_>, t: i64) -> (Answer, Vec<Effect>) 
         None => (rest.to_string(), String::new()),
     };
     let caller = presented(req.auth);
-    let (log_page, log_limit) = (w.log_page, w.log_limit);
+    let (log_page, log_limit, label_any_epoch) = (w.log_page, w.log_limit, w.label_any_epoch);
     let Some(sp) = w.spaces.get_mut(&sid) else { return (fail(401, "revoked", json!({})), Vec::new()) };
     let Some(me) = caller.and_then(|(id, hash)| sp.device(&id).filter(|d| d.token_hash == hash).map(|d| d.id.clone())) else {
         return (fail(401, "revoked", json!({})), Vec::new());
@@ -405,7 +409,7 @@ fn route(w: &mut World, req: &SyncRequest<'_>, t: i64) -> (Answer, Vec<Effect>) 
                 return (fail(409, "rotation_due", json!({})), Vec::new());
             }
             let label = body["labelCt"].clone();
-            if label["e"].as_i64() != Some(sp.epoch) {
+            if !label_any_epoch && label["e"].as_i64() != Some(sp.epoch) {
                 return (fail(409, "epoch", json!({ "epoch": sp.epoch })), Vec::new());
             }
             sp.devices.iter_mut().find(|d| d.id == me).expect("the caller").label_ct = label;

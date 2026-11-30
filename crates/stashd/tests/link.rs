@@ -593,3 +593,24 @@ fn only_a_device_the_space_lists_is_signed_out_never_this_computer_nor_a_path() 
     let (_, view) = post(&base, "/api/link/remove", json!({ "id": t.web.id }));
     assert_eq!(names(&view), vec!["Test phone", "Stash on test"]);
 }
+
+#[test]
+fn a_rename_sealed_under_a_key_a_rotation_just_replaced_is_sealed_again_under_the_new_one() {
+    let t = three("rename-race");
+    // The deployed Worker takes a label of any epoch.
+    t.standin.world().label_any_epoch = true;
+    let base = core(&t.dir, &t.standin, true, None, "http://127.0.0.1:9");
+    let (_, view) = post(&base, "/api/link/refresh", json!({}));
+    assert_eq!(view["problem"], Value::Null, "{view}");
+    // The phone rotates; this computer hasn't read the space since, and renames itself under the key it holds (epoch 1).
+    let k2 = t.phone.rotate(&t.standin, &t.sid, &t.k1);
+    let (_, view) = post(&base, "/api/link/rename", json!({ "name": "Studio" }));
+    assert_eq!(view["problem"], Value::Null, "{view}");
+    // Its label ends under the space's key now (epoch 2), with the new name: every device trusts it.
+    let sp = t.standin.space(&t.sid);
+    assert_eq!(sp.epoch, 2);
+    let env: Envelope = serde_json::from_value(sp.device(&t.me.id).unwrap().label_ct.clone()).unwrap();
+    assert_eq!(env.e, 2, "the label stayed under the old key");
+    assert_eq!(Peer::read_label_of(&t.standin, &t.sid, &t.me.id, &k2).unwrap().name, "Studio");
+    assert_eq!(view["name"], "Studio");
+}
