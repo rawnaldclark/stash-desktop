@@ -129,6 +129,46 @@ fn playlist_rows(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<(Vec<
     Ok((out, over_cap))
 }
 
+/// This computer's own plays that started at `?1` (in `plays`, with the song's stored words key, or in `heard`): its words key
+/// when stored, title, artist.
+const OWN_PLAYS_AT: &str = "SELECT t.words_key, t.title, a.name FROM plays p JOIN tracks t ON t.id = p.track_id JOIN artists a ON a.id = t.artist_id
+     WHERE p.played_at_ms = ?1
+     UNION ALL SELECT NULL, title, artist FROM heard WHERE played_at_ms = ?1";
+
+/// Whether an own play (its stored words key, title and artist) is the play of the words `words` at its start: sync-v1 §7.2
+/// identifies a play by its words and when it started.
+fn own_play_is(words: &str, key: Option<&str>, title: &str, artist: &str) -> bool {
+    key == Some(words) || words_key(title, artist) == words
+}
+
+/// Drops the other devices' plays that are this computer's own (same words and start as a play in `plays` or `heard`): what
+/// a build before [`Library::mirror_add_plays`] skipped them took in when the library mirrored under a new device id (V30).
+/// How many went.
+pub(crate) fn drop_own_mirrored_plays(conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
+    let mirrored: Vec<(i64, String, i64)> = conn
+        .prepare(
+            "SELECT m.id, m.words_key, m.played_at_ms FROM mirror_plays m
+             WHERE EXISTS (SELECT 1 FROM plays p WHERE p.played_at_ms = m.played_at_ms)
+                OR EXISTS (SELECT 1 FROM heard h WHERE h.played_at_ms = m.played_at_ms)",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut own = conn.prepare(OWN_PLAYS_AT)?;
+    let mut drop = conn.prepare("DELETE FROM mirror_plays WHERE id = ?1")?;
+    let mut dropped = 0;
+    for (id, words, at) in mirrored {
+        let mine = own
+            .query_map([at], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .any(|(key, title, artist)| own_play_is(&words, key.as_deref(), &title, &artist));
+        if mine {
+            dropped += drop.execute([id])?;
+        }
+    }
+    Ok(dropped)
+}
+
 /// The songs a version from elsewhere names (`tracks`, this library's rows) with the rows here the mirror doesn't carry kept
 /// (`rows`: the playlist now, each row and whether it is carried): each goes right after the carried row it followed when
 /// that row is still in, else after the nearest carried one before it that is, else first. A song in the playlist more than
@@ -357,11 +397,7 @@ impl Library {
                                                     art_url, source, ref, song)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?;
-            let mut own = tx.prepare_cached(
-                "SELECT t.words_key, t.title, a.name FROM plays p JOIN tracks t ON t.id = p.track_id JOIN artists a ON a.id = t.artist_id
-                 WHERE p.played_at_ms = ?1
-                 UNION ALL SELECT NULL, title, artist FROM heard WHERE played_at_ms = ?1",
-            )?;
+            let mut own = tx.prepare_cached(OWN_PLAYS_AT)?;
             for p in plays {
                 let Some(device) = p.origin.as_deref() else { continue };
                 let s = &p.s;
@@ -370,7 +406,7 @@ impl Library {
                     .query_map([p.played_at], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
                     .collect::<rusqlite::Result<Vec<_>>>()?
                     .into_iter()
-                    .any(|(key, title, artist)| key.as_deref() == Some(words.as_str()) || words_key(&title, &artist) == words);
+                    .any(|(key, title, artist)| own_play_is(&words, key.as_deref(), &title, &artist));
                 if played_here {
                     continue;
                 }

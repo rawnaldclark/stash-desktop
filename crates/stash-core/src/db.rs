@@ -6,7 +6,7 @@ use crate::{Error, Result};
 
 /// The schema this build writes. A database with a higher number was written by a newer build and is refused:
 /// a library is never opened by code that does not know its shape.
-pub const SCHEMA_VERSION: i64 = 29;
+pub const SCHEMA_VERSION: i64 = 30;
 
 /// The first version whose migration makes a safety copy of the library before it changes anything (see [`open`]): V29
 /// rewrites stored identity keys, which an earlier build can't put back.
@@ -865,6 +865,14 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         tx.execute_batch(V29)?;
         rekey(&tx)?;
         tx.pragma_update(None, "user_version", 29)?;
+        tx.commit()?;
+    }
+    if found < 30 {
+        // A library that mirrored under a new device id before the mirror skipped this computer's own plays took them in as
+        // another device's: each was in History twice and counted twice in Statistics. Those go, once.
+        let tx = conn.transaction()?;
+        crate::link::mirror::library::drop_own_mirrored_plays(&tx)?;
+        tx.pragma_update(None, "user_version", 30)?;
         tx.commit()?;
     }
     Ok(())

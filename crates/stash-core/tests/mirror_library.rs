@@ -107,8 +107,9 @@ fn v29_copies_the_library_first_then_works_every_stored_key_out_again() {
     let library = Library::open(&db).unwrap();
 
     // The safety copy, beside the library, as it was (version 28, its rows, its stale keys).
-    let copy = stash_core::db::safety_copy_of(&db, 29);
-    assert_eq!(copy.file_name().unwrap(), "library.before-v29.db");
+    let copy = stash_core::db::safety_copy_of(&db, stash_core::db::SCHEMA_VERSION);
+    // Named for the version this build brings it up to.
+    assert_eq!(copy.file_name().unwrap(), "library.before-v30.db");
     let old = rusqlite::Connection::open(&copy).unwrap();
     let (version, stale): (i64, i64) = old
         .query_row("SELECT (SELECT user_version FROM pragma_user_version), (SELECT COUNT(*) FROM tracks WHERE words_key = 'stale|key')", [], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -152,7 +153,7 @@ fn v29_copies_the_library_first_then_works_every_stored_key_out_again() {
     // A new library has nothing to copy.
     let fresh = dir.join("fresh.db");
     Library::open(&fresh).unwrap();
-    assert!(!stash_core::db::safety_copy_of(&fresh, 29).exists());
+    assert!(!stash_core::db::safety_copy_of(&fresh, stash_core::db::SCHEMA_VERSION).exists());
 }
 
 #[test]
@@ -160,7 +161,7 @@ fn a_safety_copy_cut_short_is_never_taken_for_one() {
     // The copy an earlier run began and never finished (a full disk, the computer off): half the file, under the copy's name.
     let dir = scratch("v29-cut");
     let db = v28_library(&dir);
-    let copy = stash_core::db::safety_copy_of(&db, 29);
+    let copy = stash_core::db::safety_copy_of(&db, stash_core::db::SCHEMA_VERSION);
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
         conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()]).unwrap();
@@ -623,4 +624,47 @@ fn a_row_the_mirror_doesn_t_carry_stays_after_the_copy_of_a_song_it_followed() {
     };
     library.mirror_put_playlist(Some(pl), "m_AAAAAAAAAAAAAAAA", &more).unwrap();
     assert_eq!(rows(&library), vec!["One", "Two", "One", "untitled 07", "New"]);
+}
+
+#[test]
+fn v30_drops_the_mirrored_plays_that_are_this_computer_s_own_once() {
+    let db = scratch("v30").join("library.db");
+    {
+        let mut library = Library::open(&db).unwrap();
+        library.add_tracks([file_track("Mine", "A", "C:/m/mine.flac", None)]).unwrap();
+        let mine = id_of(&library, "Mine");
+        library.record_play(mine, NOW - 3000).unwrap();
+        let heard = Heard {
+            source: "youtube".into(),
+            track: "yt-heard".into(),
+            title: "Heard Here".into(),
+            artist: "C".into(),
+            album: None,
+            duration_ms: Some(1000),
+            art: None,
+            played_at_ms: NOW - 2000,
+        };
+        library.record_heard(&heard).unwrap();
+    }
+    // As a build before the mirror skipped them left it: this computer's own two plays back as an earlier device id's, and
+    // one that is really another device's.
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    for (title, artist, at) in [("Mine", "A", NOW - 3000), ("Heard Here", "C", NOW - 2000), ("Elsewhere", "D", NOW - 500)] {
+        conn.execute(
+            "INSERT INTO mirror_plays(words_key, played_at_ms, device, title, artist, song) VALUES (?1, ?2, ?3, ?4, ?5, '{}')",
+            rusqlite::params![words_key(title, artist), at, PHONE, title, artist],
+        )
+        .unwrap();
+    }
+    conn.pragma_update(None, "user_version", 29).unwrap();
+    drop(conn);
+
+    let library = Library::open(&db).unwrap();
+    let m = library.mirrored_plays_at(0, 10).unwrap();
+    assert_eq!(m.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), vec!["Elsewhere"]);
+    assert_eq!(library.library_stats(10).unwrap().totals.plays, 3, "each play once");
+    // Once: the library is at the new version, and no safety copy was made for it.
+    let version: i64 = rusqlite::Connection::open(&db).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(version, stash_core::db::SCHEMA_VERSION);
+    assert!(!stash_core::db::safety_copy_of(&db, stash_core::db::SCHEMA_VERSION).exists());
 }
