@@ -336,6 +336,12 @@ impl Default for Link {
     }
 }
 
+/// Why a kept document didn't read, for the log: the kind of error and where, never its text (serde's message quotes the
+/// value it met, which may be a piece of a token or a key).
+fn unread_why(e: &serde_json::Error) -> String {
+    format!("{:?} at line {}, column {}", e.classify(), e.line(), e.column())
+}
+
 /// A name in `folder` for a sealed file set aside at `at` (ms) that no file has yet.
 fn aside_name(folder: &std::path::Path, at: i64) -> PathBuf {
     (0..)
@@ -408,7 +414,7 @@ impl Link {
                     }
                 }
                 Err(e) => {
-                    eprintln!("link: {SEALED_FILE} opened but isn't what this build keeps ({e}): not linked");
+                    eprintln!("link: {SEALED_FILE} opened but isn't what this build keeps ({}): not linked", unread_why(&e));
                     aside();
                 }
             },
@@ -1933,6 +1939,18 @@ mod tests {
         again.keep_in(dir.clone());
         assert_eq!(again.device().unwrap().token, device.token);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_kept_document_that_doesn_t_read_is_logged_without_its_values() {
+        let doc = br#"{"device":{"id":"d_x","token":"a-SECRET-test-token","secret":7,"pub":"p","name":"n"}}"#;
+        let e = serde_json::from_slice::<Kept>(doc).err().expect("not a kept document");
+        assert!(e.to_string().contains("7") || e.to_string().contains("SECRET"), "serde quotes what it met: {e}");
+        let said = unread_why(&e);
+        assert!(!said.contains("SECRET") && !said.contains("token") && !said.contains('7'), "{said}");
+        assert!(said.starts_with("Data at line 1"), "{said}");
+        let e = serde_json::from_slice::<Kept>(br#"{"device":{"token":"a-SECRET-test-token""#).err().expect("cut short");
+        assert!(!unread_why(&e).contains("SECRET"));
     }
 
     #[test]
