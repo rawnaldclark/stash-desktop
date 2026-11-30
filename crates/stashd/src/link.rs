@@ -574,7 +574,13 @@ impl Transport for Http {
         let server_time = header("x-stash-server-time").and_then(|t| t.parse::<i64>().ok());
         let retry_after = header("retry-after").and_then(|t| t.parse::<u64>().ok());
         let status = response.status().as_u16();
-        let text = response.body_mut().with_config().limit(4 << 20).read_to_string().map_err(|e| Unreached(e.to_string()))?;
+        // A 204 has no body (RFC 9110 §15.3.5), and none is read: the Worker marks its empty 204s "Content-Encoding: gzip"
+        // when gzip was accepted, and unzipping nothing fails. Any other body that breaks off is no answer.
+        let text = if matches!(status, 204 | 205 | 304) {
+            String::new()
+        } else {
+            response.body_mut().with_config().limit(4 << 20).read_to_string().map_err(|e| Unreached(e.to_string()))?
+        };
         Ok(SyncAnswer { status, body: serde_json::from_str(&text).unwrap_or(Value::Null), retry_after, server_time })
     }
 }
@@ -1358,6 +1364,81 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A keep-alive HTTP/1.1 server that answers the requests it is sent, on whichever connection, with `answers` in turn
+    /// (raw bytes). Its address.
+    fn raw_server(answers: Vec<&'static str>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let answers = Arc::new(Mutex::new(answers.into_iter()));
+        std::thread::spawn(move || {
+            for c in listener.incoming() {
+                let Ok(mut c) = c else { return };
+                let answers = Arc::clone(&answers);
+                std::thread::spawn(move || {
+                    let mut seen = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let Some(end) = seen.windows(4).position(|w| w == b"\r\n\r\n") else {
+                            match c.read(&mut buf) {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => seen.extend_from_slice(&buf[..n]),
+                            }
+                            continue;
+                        };
+                        let head = String::from_utf8_lossy(&seen[..end]).to_ascii_lowercase();
+                        let length = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        while seen.len() < end + 4 + length {
+                            match c.read(&mut buf) {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => seen.extend_from_slice(&buf[..n]),
+                            }
+                        }
+                        seen.drain(..end + 4 + length);
+                        let Some(answer) = answers.lock().unwrap().next() else { return };
+                        if c.write_all(answer.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn an_empty_204_marked_gzip_is_an_answer() {
+        // The sync Worker's 204 to a client that accepts gzip (as ureq does), byte for byte as `wrangler dev` sends it: no
+        // body, yet "Content-Encoding: gzip". It answers a removal, the pairing poll while it waits, and an account's
+        // deletion; unzipping its nothing fails ("UnexpectedEof"), so its body is never read.
+        let worker_204 = "HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nContent-Encoding: gzip\r\nX-Content-Type-Options: nosniff\r\nX-Stash-Server-Time: 1796001699039\r\n\r\n";
+        let ok = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nX-Stash-Server-Time: 1796001699040\r\n\r\n{\"epoch\":2}";
+        let base = raw_server(vec![worker_204, worker_204, ok, worker_204]);
+        let http = Http::new(&base);
+        let body = json!({ "proof": "x" });
+        let requests = [
+            SyncRequest::new("DELETE", "/spaces/s_x/devices/d_y").auth("Stash-Device d_a:t"),
+            SyncRequest::new("GET", "/pair/p_x").auth("Stash-Device d_a:t"),
+            // The connection a 204 came on is still good for the next call.
+            SyncRequest::new("GET", "/spaces/s_x").auth("Stash-Device d_a:t"),
+            SyncRequest::new("DELETE", "/account").auth("Stash-Device d_a:t").body(&body),
+        ];
+        for (i, request) in requests.iter().enumerate() {
+            let answer = http.send(request).unwrap_or_else(|e| panic!("{} {}: {}", request.method, request.path, e.0));
+            if i == 2 {
+                assert_eq!((answer.status, answer.body), (200, json!({ "epoch": 2 })));
+                continue;
+            }
+            assert_eq!(answer.status, 204);
+            assert_eq!(answer.body, Value::Null);
+            assert_eq!(answer.server_time, Some(1796001699039));
+        }
+    }
 
     #[test]
     fn at_most_the_newest_keys_are_kept() {
