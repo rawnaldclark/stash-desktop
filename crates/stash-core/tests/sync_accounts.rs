@@ -8,7 +8,7 @@ use stash_core::link::account::{
     ACCOUNT_KEY_ID, AccountCryptoError, KDF_DEFAULT, Kdf, VaultKind, account_key_from_pkcs8, account_proof, argon2id,
     argon2id_with, derive_password, derive_recovery, is_account_name, is_recovery_code, keys_from_root, new_recovery_code,
     open_account_key, open_vault, password_bytes, read_kdf, recovery_bytes, recovery_code, recovery_groups, seal_account_key,
-    seal_vault, seal_vault_with, typed_name, vault_aad,
+    seal_vault, seal_vault_with, typed_name, vault_aad, written_code,
 };
 use stash_core::link::crypto::{b64u, data_key, hkdf, open, place, random_bytes, seal, sha256, unb64};
 use stash_core::link::keys::{KeyPair, key_info, seal_stash_key, stash_key_doc};
@@ -300,13 +300,18 @@ fn names_parameters_and_the_recovery_code_as_typed() {
     let weak = Kdf { alg: "argon2id".into(), m: 8, t: 1, p: 1, salt: salt.clone() };
     assert!(derive_password("a long enough password", &weak).is_err());
 
-    let code = new_recovery_code();
+    let code: zeroize::Zeroizing<String> = new_recovery_code();
     assert!(is_recovery_code(&code) && code.len() == 24);
     let groups = recovery_groups(&code);
     assert!(groups.len() == 6 && groups.iter().all(|g| g.len() == 4));
-    assert_eq!(recovery_code(&recovery_bytes(&groups.join("-").to_lowercase()).unwrap()).unwrap(), code);
+    assert_eq!(written_code(&code).as_str(), groups.join("-"));
+    assert_eq!(recovery_code(&recovery_bytes(&groups.join("-").to_lowercase()).unwrap()).unwrap(), *code);
     assert_ne!(new_recovery_code(), code);
-    for bad in [String::new(), "K7QF-3M9X".into(), format!("{code}A"), format!("{}1", &code[..23]), format!("{}!", &code[..23])] {
+    // The shared secret of an ECDH is a copy that wipes itself.
+    let (a, b) = (KeyPair::generate(), KeyPair::generate());
+    let shared: zeroize::Zeroizing<Vec<u8>> = a.ecdh(&b.public).unwrap();
+    assert_eq!(shared.as_slice(), b.ecdh(&a.public).unwrap().as_slice());
+    for bad in [String::new(), "K7QF-3M9X".into(), format!("{}A", code.as_str()), format!("{}1", &code[..23]), format!("{}!", &code[..23])] {
         assert!(!is_recovery_code(&bad), "{bad}");
         assert!(recovery_bytes(&bad).is_err(), "{bad}");
     }

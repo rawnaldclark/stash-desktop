@@ -15,8 +15,8 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use stash_core::link::account::{
     AccountCryptoError, KDF_DEFAULT, Kdf, PasswordKeys, VaultKind, account_key_from_pkcs8, derive_password, derive_recovery,
-    is_account_name, is_recovery_code, is_reserved, new_recovery_code, open_account_key, open_vault, read_kdf,
-    recovery_groups, seal_account_key, seal_vault,
+    is_account_name, is_recovery_code, is_reserved, new_recovery_code, open_account_key, open_vault, read_kdf, seal_account_key,
+    seal_vault, written_code,
 };
 use stash_core::link::crypto::{b64u, random_bytes, unb64};
 use stash_core::link::keys::KeyPair;
@@ -552,11 +552,12 @@ impl Accounts {
 
     // -------------------------------------------------------------------------------------------- the recovery code
 
-    /// A new recovery code to show. Nothing is registered until it is saved (so skipping leaves the account without one).
-    fn new_code(&self) -> String {
+    /// A new recovery code to show, as it is written. Nothing is registered until it is saved (so skipping leaves the account
+    /// without one).
+    fn new_code(&self) -> Zeroizing<String> {
         let code = new_recovery_code();
-        let written = recovery_groups(&code).join("-");
-        *self.shown.lock().unwrap() = Some(Zeroizing::new(code));
+        let written = written_code(&code);
+        *self.shown.lock().unwrap() = Some(code);
         written
     }
 
@@ -1092,7 +1093,7 @@ impl Accounts {
 /// The recovery code as a file holds it (the web's words; the Stash name inside, not in the file's name).
 pub(crate) fn code_text(name: &str, code: &str) -> String {
     let advice = "Keep this somewhere safe. With your Stash name, it opens your Stash if you forget your password. Anyone who has it can open your Stash too.";
-    format!("Stash recovery code\n\nStash name: {name}\nRecovery code: {}\n\n{advice}\n", recovery_groups(code).join("-"))
+    format!("Stash recovery code\n\nStash name: {name}\nRecovery code: {}\n\n{advice}\n", written_code(code).as_str())
 }
 
 // ------------------------------------------------------------------------------------------------ routes
@@ -1125,7 +1126,7 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
     Ok(Some(match (method, path) {
         (Method::Get, "/api/account") => view(json!({})),
         (Method::Post, "/api/account/create") => {
-            let body = crate::serve::body_json(request)?;
+            let body = crate::serve::secret_body(request)?;
             let password = Zeroizing::new(text(&body, "password"));
             let done = accounts.create(state, &text(&body, "name"), &password, body["share"] == true);
             if done.is_ok() {
@@ -1139,11 +1140,12 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
             view(json!({}))
         }
         (Method::Post, "/api/account/recovery/new") => {
+            // The reply carries the code to the window: the one copy here not wiped.
             let code = accounts.new_code();
-            view(json!({ "code": code }))
+            view(json!({ "code": code.as_str() }))
         }
         (Method::Post, "/api/account/recovery/save") => {
-            let body = crate::serve::body_json(request)?;
+            let body = crate::serve::secret_body(request)?;
             let typed = body["code"].as_str().map(|c| Zeroizing::new(c.to_string()));
             answer(accounts.save_code(state, typed.as_deref().map(String::as_str)))
         }
@@ -1158,7 +1160,7 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
             view(json!({ "saved": saved }))
         }
         (Method::Post, "/api/account/signin") => {
-            let body = crate::serve::body_json(request)?;
+            let body = crate::serve::secret_body(request)?;
             let password = body["password"].as_str().map(|p| Zeroizing::new(p.to_string()));
             let code = body["code"].as_str().map(|c| Zeroizing::new(c.to_string()));
             let done = accounts.sign_in(
@@ -1174,7 +1176,7 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
             answer(done)
         }
         (Method::Post, "/api/account/password") => {
-            let body = crate::serve::body_json(request)?;
+            let body = crate::serve::secret_body(request)?;
             let password = Zeroizing::new(text(&body, "password"));
             answer(accounts.set_password(state, &password))
         }
@@ -1183,7 +1185,7 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
             answer(accounts.set_record(state, body["on"] == true))
         }
         (Method::Post, "/api/account/everywhere") => {
-            let body = crate::serve::body_json(request)?;
+            let body = crate::serve::secret_body(request)?;
             let password = Zeroizing::new(text(&body, "password"));
             match accounts.everywhere(state, &password) {
                 Ok(had_code) => view(json!({ "hadCode": had_code })),
@@ -1191,7 +1193,7 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
             }
         }
         (Method::Post, "/api/account/delete") => {
-            let body = crate::serve::body_json(request)?;
+            let body = crate::serve::secret_body(request)?;
             let password = Zeroizing::new(text(&body, "password"));
             answer(accounts.delete(state, &password))
         }
@@ -1223,6 +1225,20 @@ mod tests {
     fn the_code_file_holds_the_name_and_the_written_code() {
         let text = code_text("listener_one", "ABCDEFGHIJKLMNOPQRSTUVWX");
         assert!(text.contains("Stash name: listener_one\nRecovery code: ABCD-EFGH-IJKL-MNOP-QRST-UVWX\n"));
+    }
+
+    #[test]
+    fn the_codes_and_bodies_that_hold_secrets_are_wiped() {
+        // The code on screen, as it is written: each a copy that wipes itself.
+        let accounts = Accounts::default();
+        let written: Zeroizing<String> = accounts.new_code();
+        let shown: Zeroizing<String> = accounts.shown.lock().unwrap().clone().unwrap();
+        assert_eq!(written.as_str(), written_code(&shown).as_str());
+        assert_eq!(written.len(), 29);
+        // A body with a password: every string wiped as it goes, keys aside.
+        let mut body = crate::serve::SecretBody(json!({ "name": "listener_one", "password": "tulip-lantern-42", "deep": [{ "code": "ABCD" }], "share": true }));
+        crate::serve::wipe_strings(&mut body.0);
+        assert_eq!(*body, json!({ "name": "", "password": "", "deep": [{ "code": "" }], "share": true }));
     }
 
     #[test]

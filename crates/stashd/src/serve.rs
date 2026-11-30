@@ -1947,9 +1947,11 @@ fn answer(state: &State, mut request: Request) -> bool {
     done
 }
 
-/// The body of a request as JSON (an empty body is `{}`).
+/// The body of a request as JSON (an empty body is `{}`). The text read is wiped once parsed (a password or a code may be in
+/// it); it is read into room for the whole body, so it isn't moved (and an old copy left behind) as it grows.
 pub(crate) fn body_json(request: &mut Request) -> Result<Value> {
-    let mut body = String::new();
+    let room = request.body_length().unwrap_or(0).min(BODY_CAP as usize);
+    let mut body = zeroize::Zeroizing::new(String::with_capacity(room));
     request
         .as_reader()
         .take(BODY_CAP)
@@ -1958,6 +1960,38 @@ pub(crate) fn body_json(request: &mut Request) -> Result<Value> {
         return Ok(json!({}));
     }
     serde_json::from_str(&body).context("the request's body is not JSON")
+}
+
+/// A request body that holds a secret (a password, a recovery code): its strings are wiped when it is dropped.
+pub(crate) struct SecretBody(pub(crate) Value);
+
+impl std::ops::Deref for SecretBody {
+    type Target = Value;
+    fn deref(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl Drop for SecretBody {
+    fn drop(&mut self) {
+        wipe_strings(&mut self.0);
+    }
+}
+
+/// [`body_json`] for a body that holds a secret.
+pub(crate) fn secret_body(request: &mut Request) -> Result<SecretBody> {
+    body_json(request).map(SecretBody)
+}
+
+/// Wipes every string in `v` (left empty), keys aside.
+pub(crate) fn wipe_strings(v: &mut Value) {
+    use zeroize::Zeroize as _;
+    match v {
+        Value::String(s) => s.zeroize(),
+        Value::Array(xs) => xs.iter_mut().for_each(wipe_strings),
+        Value::Object(o) => o.values_mut().for_each(wipe_strings),
+        _ => {}
+    }
 }
 
 /// The player's state as the window reads it. Without a player: `available: false` and the reason.

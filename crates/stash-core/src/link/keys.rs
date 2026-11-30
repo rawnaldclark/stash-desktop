@@ -69,14 +69,15 @@ impl KeyPair {
         Ok(KeyPair { secret, public })
     }
 
-    /// ECDH with another key: the shared point's X coordinate, 32 bytes (what WebCrypto and the JCA return).
-    pub fn ecdh(&self, their_pub: &[u8]) -> Result<Vec<u8>> {
+    /// ECDH with another key: the shared point's X coordinate, 32 bytes (what WebCrypto and the JCA return), wiped when
+    /// dropped.
+    pub fn ecdh(&self, their_pub: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         if !is_pub(their_pub) {
             return Err(CryptoError("public key: 65 bytes, uncompressed"));
         }
         let theirs = PublicKey::from_sec1_bytes(their_pub).map_err(|_| CryptoError("public key: not on P-256"))?;
         let shared = p256::ecdh::diffie_hellman(self.secret.to_nonzero_scalar(), theirs.as_affine());
-        Ok(shared.raw_secret_bytes().to_vec())
+        Ok(Zeroizing::new(shared.raw_secret_bytes().to_vec()))
     }
 }
 

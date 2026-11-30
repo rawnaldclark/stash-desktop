@@ -10,6 +10,7 @@ use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::hmac;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 pub const AAD_PREFIX: &str = "stash-sync/1";
 pub const INFO_DATA: &str = "stash-sync v1 data";
@@ -59,19 +60,25 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     out
 }
 
-/// HKDF-SHA256 (RFC 5869). An empty salt is 32 zero bytes, as the RFC says.
+/// HKDF-SHA256 (RFC 5869). An empty salt is 32 zero bytes, as the RFC says. Its own copies of key material (the PRK, each
+/// block) are wiped as they go; what it returns is the caller's to wipe.
 pub fn hkdf(ikm: &[u8], salt: &[u8], info: &[u8], length: usize) -> Vec<u8> {
     assert!(length <= 255 * 32, "HKDF can't give that much");
     let zeros = [0u8; 32];
-    let prk = hmac_sha256(if salt.is_empty() { &zeros } else { salt }, ikm);
-    let mut out = Vec::with_capacity(length);
-    let mut t: Vec<u8> = Vec::new();
+    let prk = Zeroizing::new(hmac_sha256(if salt.is_empty() { &zeros } else { salt }, ikm));
+    // Room for every block from the start: the output is never moved (and its old copy left behind) as it grows.
+    let mut out = Vec::with_capacity(length.div_ceil(32) * 32);
+    let mut t: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(32));
+    let mut block: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(32 + info.len() + 1));
     let mut i = 1u8;
     while out.len() < length {
-        let mut block = t.clone();
+        block.clear();
+        block.extend_from_slice(&t);
         block.extend_from_slice(info);
         block.push(i);
-        t = hmac_sha256(&prk, &block).to_vec();
+        let next = Zeroizing::new(hmac_sha256(prk.as_ref(), &block));
+        t.clear();
+        t.extend_from_slice(next.as_ref());
         out.extend_from_slice(&t);
         i += 1;
     }

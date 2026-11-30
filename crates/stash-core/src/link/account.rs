@@ -245,9 +245,21 @@ pub fn recovery_code(bytes: &[u8]) -> Result<String> {
     Ok(out)
 }
 
-/// A new recovery code: 120 random bits.
-pub fn new_recovery_code() -> String {
-    recovery_code(&Zeroizing::new(random_bytes(RECOVERY_BYTES))).expect("15 bytes")
+/// A new recovery code: 120 random bits, wiped when dropped.
+pub fn new_recovery_code() -> Zeroizing<String> {
+    Zeroizing::new(recovery_code(&Zeroizing::new(random_bytes(RECOVERY_BYTES))).expect("15 bytes"))
+}
+
+/// The code as it is shown and saved, in one piece: its 6 groups of 4 joined by dashes, wiped when dropped.
+pub fn written_code(code: &str) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(String::with_capacity(code.len() + code.len() / 4));
+    for (i, g) in code.as_bytes().chunks(4).filter(|g| g.len() == 4).enumerate() {
+        if i > 0 {
+            out.push('-');
+        }
+        g.iter().for_each(|b| out.push(*b as char));
+    }
+    out
 }
 
 /// The code as it is shown and saved: 6 groups of 4.
@@ -358,7 +370,7 @@ fn is_device_id(s: &str) -> bool {
 /// §3.5 signs with `acct` in the device's place. Without it, anyone who knows the account's public key, the server first of
 /// all, could hand a new device a space key of its own choosing.
 pub fn account_proof(space_id: &str, epoch: i64, k: &[u8], members: &[String], account: &KeyPair) -> Result<[u8; 32]> {
-    let shared = Zeroizing::new(account.ecdh(&account.public)?);
+    let shared = account.ecdh(&account.public)?;
     let key = Zeroizing::new(hkdf(&shared, space_id.as_bytes(), format!("{INFO_ENVELOPE}|{epoch}").as_bytes(), KEY_BYTES));
     Ok(hmac_sha256(&key, proof_input(space_id, epoch, ACCOUNT_KEY_ID, k, &sorted_ids(members)).as_bytes()))
 }
@@ -410,7 +422,7 @@ pub fn open_account_key(env: &Value, space_id: &str, account: &KeyPair) -> Resul
     }
     let cant = |_| AccountCryptoError("can't open the account's key");
     let eph = unb64(e.p.as_deref().unwrap_or_default()).map_err(cant)?;
-    let shared = Zeroizing::new(account.ecdh(&eph).map_err(cant)?);
+    let shared = account.ecdh(&eph).map_err(cant)?;
     let key = Zeroizing::new(hkdf(
         &shared,
         space_id.as_bytes(),
