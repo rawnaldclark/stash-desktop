@@ -389,20 +389,19 @@ pub struct Upstream {
 pub fn open_stream(url: &str, reach: Reach, range: Option<&str>) -> Result<Upstream, Trouble> {
     crate::addons::checked_url(url, "the stream's link")
         .map_err(|e| Trouble::Failed(e.in_words()))?;
-    let config = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(15)))
-        .timeout_recv_response(Some(Duration::from_secs(30)))
-        // The engine reads as it plays once its own buffer is full: a long song keeps the stream open that long.
-        .timeout_recv_body(Some(Duration::from_secs(4 * 3600)))
-        .max_redirects(5)
-        .https_only(!is_loopback(url))
-        // Through a proxy, the guard would look up the proxy and never the server: none is used.
-        .proxy(None)
-        .build();
-    let agent = Guarded::agent(reach, config);
+    let started = std::time::Instant::now();
+    // One long-lived agent for each reach, so a connection (and its TLS session) the engine's last piece used is the
+    // next piece's. Every request still looks its name up through the agent's guard before a connection, new or
+    // reused, is taken (see `Guarded`).
+    let agent = streams().agent(reach);
     // As it is: a compressed answer's length and ranges are not those of the bytes read from it.
-    let mut asked = agent.get(url).header("Accept-Encoding", "identity");
+    let mut asked = agent
+        .get(url)
+        .config()
+        // Only this computer's own server may be asked over http (the rest of the settings are the agent's).
+        .https_only(!is_loopback(url))
+        .build()
+        .header("Accept-Encoding", "identity");
     if let Some(range) = range {
         asked = asked.header("Range", range);
     }
@@ -410,6 +409,7 @@ pub fn open_stream(url: &str, reach: Reach, range: Option<&str>) -> Result<Upstr
         let why = crate::reach::refusal(&e).unwrap_or_else(|| e.to_string());
         Trouble::Failed(format!("the stream could not be opened: {why}"))
     })?;
+    crate::timing::note("stream headers", started.elapsed());
     let landed = ureq::ResponseExt::get_uri(&answer).to_string();
     let text = |name: &str| {
         answer
@@ -442,6 +442,79 @@ pub fn open_stream(url: &str, reach: Reach, range: Option<&str>) -> Result<Upstr
                 .reader(),
         ),
     })
+}
+
+/// How long a connection to a media server is kept for the next request: the engine asks for a song's pieces one after
+/// another, and a click after a pause is on the same connection.
+const KEPT_IDLE: Duration = Duration::from_secs(90);
+
+/// The agents that fetch what the engine plays, one for each reach (a guard holds every connection of an agent to
+/// its reach, so agents of different reaches never share a connection). Built when first needed and then kept: the
+/// connections they hold open are what a later request reuses.
+pub struct Streams {
+    agents: [std::sync::OnceLock<ureq::Agent>; 3],
+    /// How many agents were built (a test's proof that they are reused).
+    built: std::sync::atomic::AtomicUsize,
+}
+
+impl Streams {
+    pub const fn new() -> Self {
+        Self {
+            agents: [
+                std::sync::OnceLock::new(),
+                std::sync::OnceLock::new(),
+                std::sync::OnceLock::new(),
+            ],
+            built: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// The agent for `reach`, built the first time.
+    pub fn agent(&self, reach: Reach) -> ureq::Agent {
+        let slot = match reach {
+            Reach::Internet => 0,
+            Reach::Home => 1,
+            Reach::Here => 2,
+        };
+        self.agents[slot]
+            .get_or_init(|| {
+                self.built
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let config = ureq::Agent::config_builder()
+                    .http_status_as_error(false)
+                    .timeout_connect(Some(Duration::from_secs(15)))
+                    .timeout_recv_response(Some(Duration::from_secs(30)))
+                    // The engine reads as it plays once its own buffer is full: a long song keeps the stream open
+                    // that long.
+                    .timeout_recv_body(Some(Duration::from_secs(4 * 3600)))
+                    .max_redirects(5)
+                    .max_idle_age(KEPT_IDLE)
+                    .max_idle_connections_per_host(6)
+                    .max_idle_connections(24)
+                    // Through a proxy, the guard would look up the proxy and never the server: none is used.
+                    .proxy(None)
+                    .build();
+                Guarded::agent(reach, config)
+            })
+            .clone()
+    }
+
+    /// How many agents were built.
+    pub fn built(&self) -> usize {
+        self.built.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Default for Streams {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The agents the engine's streams are fetched with.
+pub fn streams() -> &'static Streams {
+    static STREAMS: Streams = Streams::new();
+    &STREAMS
 }
 
 fn is_loopback(url: &str) -> bool {
@@ -627,5 +700,99 @@ mod tests {
         assert_eq!(kind_of(b"<!DOCTYPE html>"), None);
         assert_eq!(kind_of(b"{\"error\":{}}"), None);
         assert_eq!(kind_of(b"#EXTM3U\n"), None);
+    }
+
+    /// A server on this computer that keeps its connections open and answers every request with `body`; how many
+    /// connections it accepted is counted.
+    fn keep_alive_server(
+        body: &'static str,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{BufRead, BufReader};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/song", listener.local_addr().unwrap().port());
+        let accepted = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&accepted);
+        std::thread::spawn(move || {
+            for connection in listener.incoming().flatten() {
+                counted.fetch_add(1, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let mut writer = connection.try_clone().unwrap();
+                    let mut reader = BufReader::new(connection);
+                    loop {
+                        // A request ends at its empty line.
+                        let mut line = String::new();
+                        loop {
+                            line.clear();
+                            match reader.read_line(&mut line) {
+                                Ok(0) | Err(_) => return,
+                                Ok(_) if line.trim().is_empty() => break,
+                                Ok(_) => {}
+                            }
+                        }
+                        let answer = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: audio/flac\r\n\r\n{body}",
+                            body.len()
+                        );
+                        if writer.write_all(answer.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (url, accepted)
+    }
+
+    fn read_all(mut upstream: Upstream) -> String {
+        let mut text = String::new();
+        upstream.body.read_to_string(&mut text).unwrap();
+        text
+    }
+
+    #[test]
+    fn a_second_request_reuses_the_agent_and_its_connection() {
+        let (url, accepted) = keep_alive_server("fLaC-bytes");
+        let first = open_stream(&url, Reach::Here, None).unwrap();
+        assert_eq!(read_all(first), "fLaC-bytes");
+        let second = open_stream(&url, Reach::Here, None).unwrap();
+        assert_eq!(read_all(second), "fLaC-bytes");
+        let third = open_stream(&url, Reach::Here, None).unwrap();
+        assert_eq!(read_all(third), "fLaC-bytes");
+        // The server saw one connection for all three requests.
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_guard_still_refuses_a_forbidden_address_on_a_reused_pool() {
+        let (url, accepted) = keep_alive_server("x");
+        // The pool of this computer's reach holds an open connection to the server...
+        assert_eq!(read_all(open_stream(&url, Reach::Here, None).unwrap()), "x");
+        assert_eq!(read_all(open_stream(&url, Reach::Here, None).unwrap()), "x");
+        // ...yet an add-on of a farther reach is still refused the same address: it has its own pool, and every
+        // request is checked by its guard before any connection is taken.
+        for farther in [Reach::Internet, Reach::Home] {
+            let Err(e) = open_stream(&url, farther, None) else {
+                panic!("{farther:?} reached an address on this computer");
+            };
+            assert!(format!("{e:?}").contains("stream could not be opened"), "{e:?}");
+        }
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // And the reused pool of a reach is checked on its own reused requests too: the guard answers each request.
+        assert_eq!(read_all(open_stream(&url, Reach::Here, None).unwrap()), "x");
+    }
+
+    #[test]
+    fn an_agent_is_built_once_for_each_reach_and_kept() {
+        let pool = Streams::new();
+        assert_eq!(pool.built(), 0);
+        for _ in 0..3 {
+            pool.agent(Reach::Internet);
+            pool.agent(Reach::Here);
+        }
+        assert_eq!(pool.built(), 2);
+        pool.agent(Reach::Home);
+        pool.agent(Reach::Internet);
+        assert_eq!(pool.built(), 3);
     }
 }
