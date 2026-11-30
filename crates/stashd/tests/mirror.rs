@@ -1151,3 +1151,34 @@ fn a_delete_from_another_device_that_couldn_t_be_done_here_is_done_on_the_next_r
     let sent = posted_playlists(&standin, &sid, &k, &b_device, 0);
     assert!(sent.is_empty(), "{sent:?}");
 }
+
+#[test]
+fn a_run_that_stops_after_a_page_of_the_log_never_undoes_a_like_made_here_afterwards() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("page-a", &standin, "mirror_page", |d| seeded(d, &["Alpha", "Beta"], &[], &[]));
+    synced(&a);
+    let (b_dir, b) = signed_in("page-b", &standin, "mirror_page", |_| {});
+    synced(&b);
+    assert_eq!(liked(&b_dir), titles(&["Alpha", "Beta"]));
+    // The first computer unlikes Beta (one batch), then likes Gamma (the next).
+    post(&a, "/api/tracks/like", json!({ "id": lib_track(&a, "Beta"), "liked": false }));
+    synced(&a);
+    let unlike_seq = standin.space(&sid).head;
+    let gamma = lib(&a_dir)
+        .adopt(&Song { title: "Gamma".into(), artist: "The Band".into(), duration_ms: Some(200_000), ..Song::default() })
+        .unwrap();
+    post(&a, "/api/tracks/like", json!({ "id": gamma, "liked": true }));
+    synced(&a);
+    // The second reads the log a batch a page: the unlike is applied, then the next page doesn't come (the service busy).
+    standin.world().log_page = 1;
+    standin.queue("GET", &format!("/spaces/{sid}/log/after/{unlike_seq}"), 503, "unavailable", json!({}));
+    let v = sync(&b);
+    assert_eq!(v["outcome"], "retry", "{v}");
+    assert_eq!(liked(&b_dir), titles(&["Alpha"]));
+    // The listener likes Beta again here: the next run keeps it and sends it (before, the unlike was read again over it).
+    post(&b, "/api/tracks/like", json!({ "id": lib_track(&b, "Beta"), "liked": true }));
+    synced(&b);
+    assert_eq!(liked(&b_dir), titles(&["Alpha", "Beta", "Gamma"]));
+    synced(&a);
+    assert_eq!(liked(&a_dir), titles(&["Alpha", "Beta", "Gamma"]));
+}

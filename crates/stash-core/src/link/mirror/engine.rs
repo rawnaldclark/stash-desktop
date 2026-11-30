@@ -6,7 +6,7 @@
 //!   1. reads the space; a key change due or missed is the link's to settle first ([`Outcome::Settle`]);
 //!   2. reads the shared settings, never going back to an older one;
 //!   3. pulls what the others wrote (the snapshot when behind it, then the log), keeps the view of the space and applies what
-//!      this computer receives; saved;
+//!      this computer receives; saved after the snapshot and after each page of the log;
 //!   4. in an account's space, makes the settings mirror everything both ways (§11.6), then joins a kind just turned on (the
 //!      first merge); saved;
 //!   5. diffs the library against the base and pushes; the base moves only as each batch lands, so the diff is the outbox;
@@ -809,8 +809,12 @@ impl<'a, H: Host> Run<'a, H> {
             let closes = self.r.gaps.iter().max().is_some_and(|g| *g <= upto) && self.data_key(epoch).is_some();
             if self.r.seen < upto || closes {
                 self.read_snapshot(&snap)?;
+                self.save()?;
             }
         }
+        // Saved after each page applied whole (its writes to the library are done): a run that stops on a later page keeps
+        // it, so a change the listener makes here before the next run is read against it, and never undone by the page read
+        // again over it.
         for _ in 0..LOG_PAGES {
             let path = format!("/spaces/{}/log/after/{}", self.sid(), self.r.seen);
             let page = match self.call("GET", &path, None, None) {
@@ -822,6 +826,7 @@ impl<'a, H: Host> Run<'a, H> {
                         return Err(Stop::Api(r));
                     }
                     self.read_snapshot(&again)?;
+                    self.save()?;
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -839,6 +844,7 @@ impl<'a, H: Host> Run<'a, H> {
                 let entry = Entry { seq, device: device.to_string(), server_at: e["serverAt"].as_i64().unwrap_or(0), env };
                 self.apply_entry(&entry, false)?;
             }
+            self.save()?;
             if page["more"].as_bool() != Some(true) || entries.is_empty() {
                 break;
             }
