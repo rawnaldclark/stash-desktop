@@ -266,7 +266,7 @@ fn plays_from_another_device_are_in_history_and_statistics_and_nowhere_else() {
         })
         .unwrap();
     let stats_before = library.library_stats(10).unwrap();
-    assert_eq!(stats_before.totals.plays, 1);
+    assert_eq!(stats_before.totals.plays, 2, "its own: the library's song's and the heard");
     let play_count = || -> i64 {
         rusqlite::Connection::open(&db).unwrap().query_row("SELECT play_count FROM tracks WHERE id = ?1", [mine], |r| r.get(0)).unwrap()
     };
@@ -301,7 +301,7 @@ fn plays_from_another_device_are_in_history_and_statistics_and_nowhere_else() {
     // Counted in Statistics (the listener's plays on every device, as the phone's "Your listening"): both, the one of a song
     // the library lacks too, though only the library's songs are ranked.
     let stats = library.library_stats(10).unwrap();
-    assert_eq!((stats.totals.plays, stats.totals.played_ms), (3, 200_000 + 200_000 + 200_000));
+    assert_eq!((stats.totals.plays, stats.totals.played_ms), (4, 200_000 + 1_000 + 200_000 + 200_000));
     assert_eq!(stats.most_played.iter().map(|b| (b.label.as_str(), b.value)).collect::<Vec<_>>(), vec![("Mine", 2)]);
     assert_eq!(stats.artists_by_plays.iter().map(|b| (b.label.as_str(), b.value)).collect::<Vec<_>>(), vec![("A", 2)]);
     // Never this computer's own: not in its plays, its play counts, nor what it sends.

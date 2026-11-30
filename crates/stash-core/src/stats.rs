@@ -2,8 +2,9 @@
 //! complete their tags are, and what has been listened to (most played, plays a month).
 //!
 //! What has been listened to counts the listener's plays on every device, as the phone's "Your listening" does: this
-//! computer's own (`plays`) and the ones its account's other devices mirrored here (`mirror_plays`). Statistics only: play
-//! counts, mixes, smart playlists, autoplay and scrobbles read `plays` alone.
+//! computer's own (`plays`, and `heard`: songs it played that the library doesn't have) and the ones its account's other
+//! devices mirrored here (`mirror_plays`). Statistics only: play counts, mixes, smart playlists, autoplay and scrobbles read
+//! `plays` alone.
 
 use serde::Serialize;
 
@@ -19,9 +20,13 @@ const HI_RES: &str = "(COALESCE(t.bit_depth, 0) > 16 OR COALESCE(t.sample_rate, 
 /// A song's art, as every list of songs shows it.
 const SONG_ART: &str = art!();
 /// Every play the listener made, on this computer and on their other devices (`listened`: the song's row here, or none when
-/// the library lacks a mirrored play's song, when it started, how long the song is). A query starts `WITH {LISTENED}`.
+/// the library lacks the song, when it started, how long the song is). This computer's own are its library's songs' (`plays`)
+/// and the ones it heard from a source (`heard`, never a row here), as the mirror sends them. A query starts `WITH {LISTENED}`
+/// (and names no CTE of its own `heard`, which would be read here instead of the table).
 const LISTENED: &str = "listened(track_id, played_at_ms, duration_ms) AS (
     SELECT p.track_id, p.played_at_ms, t.duration_ms FROM plays p JOIN tracks t ON t.id = p.track_id
+    UNION ALL
+    SELECT NULL, h.played_at_ms, COALESCE(h.duration_ms, 0) FROM heard h
     UNION ALL
     SELECT m.track_id, m.played_at_ms, COALESCE(t.duration_ms, m.duration_ms, 0) FROM mirror_plays m LEFT JOIN tracks t ON t.id = m.track_id)";
 /// An artist's picture as the Artists tab shows it (the art of one of their songs, a source's first), for the artist
@@ -263,8 +268,8 @@ impl Library {
             top,
         )?;
         // Each of the last twelve months: its plays, and the song played most in it. Plays from a day before the first
-        // month are read too (so no time zone can cut one off) and left out by the months they are not in. A mirrored play
-        // of a song the library lacks counts in its month, and is never its song (nothing here to play).
+        // month are read too (so no time zone can cut one off) and left out by the months they are not in. A play of a song
+        // the library lacks (heard here, or mirrored) counts in its month, and is never its song (nothing here to play).
         // The rankings (most played, artists, a month's song) are of the library's rows: such a play is in none of them.
         let months = self
             .conn
@@ -272,7 +277,7 @@ impl Library {
                 "WITH RECURSIVE {LISTENED}, m(i, month) AS (
                      SELECT 0, strftime('%Y-%m', 'now', 'localtime', 'start of month')
                      UNION ALL SELECT i + 1, strftime('%Y-%m', 'now', 'localtime', 'start of month', '-' || (i + 1) || ' months') FROM m WHERE i < 11),
-                 heard AS (
+                 month_songs AS (
                      SELECT strftime('%Y-%m', p.played_at_ms / 1000, 'unixepoch', 'localtime') AS month, p.track_id, COUNT(*) AS n,
                             MAX(p.played_at_ms) AS last
                      FROM listened p
@@ -281,7 +286,7 @@ impl Library {
                  ranked AS (
                      SELECT h.month, h.track_id, h.n, SUM(h.n) OVER (PARTITION BY h.month) AS total,
                             ROW_NUMBER() OVER (PARTITION BY h.month ORDER BY h.track_id IS NULL, h.n DESC, h.last DESC) AS place
-                     FROM heard h)
+                     FROM month_songs h)
                  SELECT m.month, COALESCE(r.total, 0), t.id, t.title, a.name, r.n, {SONG_ART}
                  FROM m LEFT JOIN ranked r ON r.month = m.month AND r.place = 1
                         LEFT JOIN tracks t ON t.id = r.track_id LEFT JOIN artists a ON a.id = t.artist_id
@@ -444,6 +449,33 @@ mod tests {
         // Never a play count: those are this computer's own.
         let count: i64 = library.conn.query_row("SELECT play_count FROM tracks WHERE id = ?1", [a], |r| r.get(0)).unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn this_computer_s_plays_of_songs_it_doesn_t_have_count_and_are_never_ranked() {
+        let mut library = Library::open_in_memory().unwrap();
+        let a = file(&mut library, "A", "Radiohead", "flac", 44_100, Some(16), None, None);
+        let now = "CAST(strftime('%s', 'now') AS INTEGER) * 1000";
+        library.conn.execute(&format!("INSERT INTO plays(track_id, played_at_ms) VALUES (?1, {now} - 1000)"), [a]).unwrap();
+        // Heard here from a source (or kept when its song left the library): two, of a song the library doesn't have.
+        for ago in [2000, 3000] {
+            library
+                .conn
+                .execute(
+                    &format!(
+                        "INSERT INTO heard(source, ref, title, artist, duration_ms, played_at_ms)
+                         VALUES ('youtube', 'yt-x', 'Not here', 'Elsewhere', 40000, {now} - ?1)"
+                    ),
+                    [ago],
+                )
+                .unwrap();
+        }
+        let s = library.library_stats(10).unwrap();
+        assert_eq!((s.totals.plays, s.totals.played_ms), (3, 100_000 + 2 * 40_000));
+        assert_eq!(s.months.last().unwrap().plays, 3);
+        let this = s.months.last().unwrap();
+        assert_eq!(this.top.as_ref().map(|t| (t.id, t.plays)), Some((a, 1)), "the month's song is one of the library's");
+        assert_eq!(s.most_played.iter().map(|b| (b.label.clone(), b.value)).collect::<Vec<_>>(), vec![("A".into(), 1)]);
     }
 
     #[test]
