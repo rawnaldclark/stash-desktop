@@ -961,7 +961,9 @@ impl Link {
                 Err(e) => return Err(e),
             }
         }
-        let old = self.with_kept(|kept| {
+        // The phone's space is kept before the one this computer was in is left: written, or nothing changed (a space that
+        // stood only in memory would be gone at the next start, the old one left for good, and the new one's key lost).
+        let old = self.try_with_kept(|kept| {
             let old = kept.space.take();
             let mut space = Space::new(&a.space.id, a.space.epoch, &BTreeMap::from([(a.space.epoch, a.space.k.clone())]), &device);
             space.roster.insert(
@@ -974,7 +976,7 @@ impl Link {
                 kept.account = None;
             }
             old
-        });
+        })?;
         if let Some(old) = old.filter(|o| o.id != a.space.id) {
             let _ = self.call("DELETE", &format!("/spaces/{}/devices/me", old.id), Some(&device.auth()), None);
         }
@@ -1899,6 +1901,49 @@ mod tests {
         let again = Link::default();
         again.keep_in(dir.clone());
         assert_eq!(again.linked().map(|(d, _)| d.name), Some("Stash on test".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sync service that answers every request `200 {}` and notes each, as `METHOD path`.
+    #[derive(Default)]
+    struct Noting(Mutex<Vec<String>>);
+
+    impl Transport for Noting {
+        fn send(&self, request: &SyncRequest<'_>) -> std::result::Result<SyncAnswer, Unreached> {
+            self.0.lock().unwrap().push(format!("{} {}", request.method, request.path));
+            Ok(SyncAnswer { status: 200, body: json!({}), retry_after: None, server_time: None })
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_phone_s_space_that_can_t_be_kept_is_never_joined_in_place_of_the_one_kept() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = scratch("join-unkept");
+        let link = Link::default();
+        link.keep_in(dir.clone());
+        link.with_kept(|k| *k = linked_kept("Stash on test"));
+        let service = Arc::new(Noting::default());
+        link.use_transport(service.clone(), "http://127.0.0.1:9");
+        let phone = Device::new("Test phone".into());
+        let answer = Answer {
+            pair_id: "p".repeat(22),
+            kpair: vec![7u8; 32],
+            phone: Label { name: phone.name.clone(), kind: "phone".into(), device_id: phone.id.clone(), public: phone.pub_bytes() },
+            space: stash_core::link::keys::SpaceGrant { id: "s_phones".into(), k: vec![3u8; 32], epoch: 1 },
+        };
+        // The phone's space can't be written (another program holds the file): not joined, and the space kept is not left.
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join(SEALED_FILE)).unwrap();
+        let joined = link.join(&answer);
+        drop(lock);
+        assert!(joined.is_err_and(|e| e.downcast_ref::<NotKept>().is_some()));
+        assert_eq!(link.linked().map(|(_, s)| s.id), Some("s_test".to_string()), "the space in memory moved");
+        let calls = service.0.lock().unwrap().clone();
+        assert!(!calls.iter().any(|c| c.starts_with("DELETE /spaces/s_test/")), "left the space kept: {calls:?}");
+        // The next start reads the space it is still in.
+        let again = Link::default();
+        again.keep_in(dir.clone());
+        assert_eq!(again.linked().map(|(_, s)| s.id), Some("s_test".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
