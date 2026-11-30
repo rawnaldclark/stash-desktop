@@ -250,22 +250,21 @@ impl Engine {
         h.lib(&mut |l| l.mirror_clear(saved))
     }
 
+    /// [`Self::removal`] read from the library alone (a run in progress holds the engine, never the library for long): what
+    /// a screen asks before it offers a delete.
+    pub fn removal_in(l: &crate::Library, space_id: &str, id: i64) -> crate::Result<Removal> {
+        let r = l.mirror_load(&mut Saved::default())?;
+        Ok(removal_of(r.as_ref(), space_id, id))
+    }
+
     /// What removing playlist `id` does (from the saved state: offline too). As the web's `removal`: a playlist with no mirror
     /// id is this computer's own, never sent, and goes from here alone; one that mirrors goes from every device once this
     /// computer can send that (chosen, sent, joined), and until then not at all. That includes one mapped here whose id the
     /// settings don't name now: the next run names it again (every playlist mirrors in an account's space), so a copy left on
     /// the other devices would stay there while this one went.
     pub fn removal<H: Host>(&mut self, h: &mut H, space_id: &str, id: i64) -> crate::Result<Removal> {
-        let Some(r) = self.load(h)?.filter(|r| r.space_id == space_id && r.account) else { return Ok(Removal::Here) };
-        let Some(mid) = r.map.iter().find(|(_, p)| **p == id).map(|(m, _)| m.clone()) else {
-            return Ok(Removal::AllDevices { send: false });
-        };
-        let Some(cfg) = &r.config else { return Ok(Removal::NotYet) };
-        let joined = cfg.playlists.dir != Dir::Off && r.joined.get(&Kind::Playlists) == Some(&cfg.playlists.since);
-        if cfg.ids.contains(&mid) && sends(cfg.playlists.dir) && joined {
-            return Ok(Removal::AllDevices { send: true });
-        }
-        Ok(Removal::NotYet)
+        let r = self.load(h)?;
+        Ok(removal_of(r.as_ref(), space_id, id))
     }
 
     /// Deletes playlist `id` on every device: the intent (stamped `wall`, so a delete chosen offline still beats an older edit
@@ -288,6 +287,20 @@ impl Engine {
         h.wrote();
         Ok(true)
     }
+}
+
+/// What removing playlist `id` does, by the saved record `r` ([`Engine::removal`]).
+fn removal_of(r: Option<&Record>, space_id: &str, id: i64) -> Removal {
+    let Some(r) = r.filter(|r| r.space_id == space_id && r.account) else { return Removal::Here };
+    let Some(mid) = r.map.iter().find(|(_, p)| **p == id).map(|(m, _)| m.clone()) else {
+        return Removal::AllDevices { send: false };
+    };
+    let Some(cfg) = &r.config else { return Removal::NotYet };
+    let joined = cfg.playlists.dir != Dir::Off && r.joined.get(&Kind::Playlists) == Some(&cfg.playlists.since);
+    if cfg.ids.contains(&mid) && sends(cfg.playlists.dir) && joined {
+        return Removal::AllDevices { send: true };
+    }
+    Removal::NotYet
 }
 
 /// How a run that stopped ended, and in a few words why (kept for diagnostics).
@@ -421,13 +434,16 @@ impl<'a, H: Host> Run<'a, H> {
         Ok(())
     }
 
-    /// A run that stopped: the record as its last save point wrote it, with when and how the run ended.
+    /// A run that stopped: the record as its last save point wrote it, with when and how the run ended. An allowance to send
+    /// many unlikes at once (the listener's "Send them", or "Use this computer's") covers the push it was given for: it never
+    /// outlives a run that stopped, so a later run that would remove many asks again (the likes may have gone since).
     fn save_how_it_ended(&mut self, at: i64, why: String) {
         let saved = &mut *self.saved;
         let _ = self.h.lib(&mut |l| {
             let Some(mut kept) = l.mirror_load(saved)? else { return Ok(()) };
             kept.last_run_at = at;
             kept.last_result = Some(why.clone());
+            kept.allow_removals = false;
             l.mirror_save(saved, &kept)
         });
     }

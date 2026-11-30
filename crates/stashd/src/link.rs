@@ -1563,7 +1563,12 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
             reply_json(200, link.view())
         }
         (Method::Post, "/api/link/refresh") => after(link, link.refresh()),
-        (Method::Post, "/api/link/unlink") => after(link, link.unlink()),
+        (Method::Post, "/api/link/unlink") => {
+            let left = link.unlink();
+            // The mirror's state goes now, not when its thread next looks.
+            crate::mirror::forget_if_left(state);
+            after(link, left)
+        }
         (Method::Post, "/api/link/rename") if accounts => {
             let body = crate::serve::body_json(request)?;
             let name = body["name"].as_str().unwrap_or_default().to_string();

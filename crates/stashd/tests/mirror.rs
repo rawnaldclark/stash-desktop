@@ -1042,3 +1042,79 @@ fn a_mirrored_playlist_the_settings_don_t_name_now_is_not_deleted_until_the_dele
     let (_, removal) = get(&b, &format!("/api/mirror/removal/{road}"));
     assert_eq!(removal, json!({ "how": "allDevices", "send": true }));
 }
+
+#[test]
+fn sending_held_unlikes_that_fails_asks_again_on_the_next_run() {
+    let standin = Standin::new();
+    let many: Vec<String> = (0..60).map(|i| format!("Song {i:02}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let (a_dir, a, sid) = made("held-fail-a", &standin, "mirror_held_fail", |d| seeded(d, &many, &[], &[]));
+    synced(&a);
+    let (k, _) = space_key(&standin, "mirror_held_fail");
+    {
+        let mut library = lib(&a_dir);
+        for (id, _) in library.mirror_liked().unwrap() {
+            library.set_liked(id, false, 2_000).unwrap();
+        }
+    }
+    assert_eq!(synced(&a)["heldRemovals"], 60);
+    // "Send them", and the push fails (the service busy): nothing went.
+    standin.queue("POST", &format!("/spaces/{sid}/log"), 503, "unavailable", json!({}));
+    let (_, v) = post(&a, "/api/mirror/release", json!({ "send": true }));
+    assert_eq!(v["outcome"], "retry", "{v}");
+    assert_eq!(like_ops(&log_ops(&standin, &sid, &k)).1, 0);
+    // The next run asks again (the allowance was for that push), rather than send 60 unlikes on its own later.
+    assert_eq!(synced(&a)["heldRemovals"], 60);
+    assert_eq!(like_ops(&log_ops(&standin, &sid, &k)).1, 0);
+    let (_, v) = post(&a, "/api/mirror/release", json!({ "send": true }));
+    assert_eq!(v["outcome"], "done", "{v}");
+    assert_eq!(like_ops(&log_ops(&standin, &sid, &k)).1, 60);
+}
+
+#[test]
+fn signing_out_forgets_the_mirror_before_it_answers() {
+    let standin = Standin::new();
+    let (_, a, _) = made("out-now-a", &standin, "mirror_out_now", |d| seeded(d, &[], &[("Road trip", &["Alpha"])], &[]));
+    synced(&a);
+    let (b_dir, b) = signed_in("out-now-b", &standin, "mirror_out_now", |_| {});
+    synced(&b);
+    assert!(!lib(&b_dir).mirror_ids().unwrap().is_empty());
+    let (status, _) = post(&b, "/api/account/signout", json!({}));
+    assert_eq!(status, 200);
+    // At once, not when the mirror's thread next looks: no state, no playlist mirroring; the playlist stays.
+    let l = lib(&b_dir);
+    assert!(l.mirror_space().unwrap().is_none() && l.mirror_ids().unwrap().is_empty());
+    assert_eq!(playlist_named(&b_dir, "Road trip"), songs(&["Alpha"]));
+}
+
+#[test]
+fn a_run_in_progress_never_holds_up_the_delete_question_and_a_delete_waits_only_a_moment() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("busy-a", &standin, "mirror_busy", |d| seeded(d, &[], &[("Road trip", &["Alpha"])], &[]));
+    synced(&a);
+    let road = playlist_id(&a, "Road trip");
+    // A run that takes a while (a slow read of the log).
+    let log_after = format!("/spaces/{sid}/log/after/*");
+    standin.world().slow.push(("GET".into(), log_after.clone(), 6_000));
+    let running = {
+        let a = a.clone();
+        std::thread::spawn(move || sync(&a))
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    let asked = Instant::now();
+    let (_, removal) = get(&a, &format!("/api/mirror/removal/{road}"));
+    assert_eq!(removal, json!({ "how": "allDevices", "send": true }));
+    assert!(asked.elapsed() < Duration::from_secs(2), "the question waited {:?}", asked.elapsed());
+    // The delete itself waits a moment for the run, then says "still catching up": nothing removed.
+    let asked = Instant::now();
+    let (status, _) = post(&a, &format!("/api/playlists/{road}/delete"), json!({}));
+    assert_eq!(status, 409);
+    assert!(asked.elapsed() < Duration::from_secs(5), "the delete waited {:?}", asked.elapsed());
+    assert_eq!(playlist_named(&a_dir, "Road trip"), songs(&["Alpha"]));
+    running.join().unwrap();
+    standin.world().slow.retain(|(_, p, _)| *p != log_after);
+    // Once the run is over, it goes from every device.
+    let (status, _) = post(&a, &format!("/api/playlists/{road}/delete"), json!({}));
+    assert_eq!(status, 200);
+    assert!(playlist_named(&a_dir, "Road trip").is_none());
+}

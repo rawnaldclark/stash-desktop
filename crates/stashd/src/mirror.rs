@@ -274,8 +274,10 @@ pub(crate) fn run(state: &State, stop: &AtomicBool) {
     }
 }
 
-/// Signed out, or linked to another space: the mirror's state (and every playlist's mirror id) goes; the library stays.
-fn forget_if_left(state: &State) {
+/// Signed out, or linked to another space: the mirror's state (and every playlist's mirror id) goes; the library stays. Called
+/// by the paths that end the link here (sign out, delete the account, unlink) as soon as it ended, and by the mirror's thread
+/// for a link that ended any other way (removed by another device, found at the start).
+pub(crate) fn forget_if_left(state: &State) {
     let mut engine = state.mirror.engine.lock().unwrap();
     let here = state.link.linked().map(|(_, s)| s.id);
     let kept = state.library.lock().unwrap().mirror_space().ok().flatten();
@@ -296,15 +298,40 @@ pub(crate) enum Deleted {
     NotYet,
 }
 
+/// How long a delete for every device waits for a run in progress (which holds the mirror) before it says "still catching
+/// up" instead.
+const DELETE_WAIT: Duration = Duration::from_secs(3);
+
+/// What removing playlist `id` does, read from the library: never waits for a run in progress.
+fn removal_now(state: &State, space_id: &str, id: i64) -> Result<Removal, stash_core::Error> {
+    stash_core::link::mirror::engine::Engine::removal_in(&state.library.lock().unwrap(), space_id, id)
+}
+
 /// Every path that removes a playlist (the window's delete, which is also a shared mix's Unfollow, and a Subsonic client's
-/// delete) asks this first. The caller holds no lock on the library.
+/// delete) asks this first. The caller holds no lock on the library. Only a delete for every device needs the mirror (its
+/// intent goes into the run's record): it waits a moment for a run in progress, then says "still catching up" rather than
+/// hold the window for the whole run.
 pub(crate) fn delete_playlist(state: &State, id: i64) -> Result<Deleted, stash_core::Error> {
     if !state.link.accounts_on() {
         return Ok(Deleted::Here);
     }
     let Some(m) = member(&state.link) else { return Ok(Deleted::Here) };
-    let mut engine = state.mirror.engine.lock().unwrap();
+    match removal_now(state, &m.space_id, id)? {
+        Removal::Here | Removal::AllDevices { send: false } => return Ok(Deleted::Here),
+        Removal::NotYet => return Ok(Deleted::NotYet),
+        Removal::AllDevices { send: true } => {}
+    }
+    let until = Instant::now() + DELETE_WAIT;
+    let mut engine = loop {
+        match state.mirror.engine.try_lock() {
+            Ok(engine) => break engine,
+            Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(25)),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(Deleted::NotYet),
+        }
+    };
     let mut core = Core { state };
+    // Asked again under the mirror: the run that just ended may have changed the answer.
     match engine.removal(&mut core, &m.space_id, id)? {
         Removal::Here | Removal::AllDevices { send: false } => Ok(Deleted::Here),
         Removal::NotYet => Ok(Deleted::NotYet),
@@ -453,12 +480,10 @@ pub(crate) fn route(state: &State, request: &mut tiny_http::Request, path: &str)
         }
         (tiny_http::Method::Get, p) if p.starts_with("/api/mirror/removal/") => {
             let Ok(id) = p["/api/mirror/removal/".len()..].parse::<i64>() else { return Ok(Some(refuse(400, "a playlist id"))) };
+            // From the library alone: a run in progress never holds the question up.
             let how = match member(&state.link).filter(|_| state.link.accounts_on()) {
                 None => Removal::Here,
-                Some(m) => {
-                    let mut engine = state.mirror.engine.lock().unwrap();
-                    engine.removal(&mut Core { state }, &m.space_id, id)?
-                }
+                Some(m) => removal_now(state, &m.space_id, id)?,
             };
             reply_json(
                 200,

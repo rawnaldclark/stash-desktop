@@ -1026,7 +1026,10 @@ impl Accounts {
             }
             link.forget(false);
             Ok(())
-        })
+        })?;
+        // The mirror's state goes now, not when its thread next looks (after the sync lock: a run takes the mirror first).
+        crate::mirror::forget_if_left(state);
+        Ok(())
     }
 
     /// Signs out of this computer: it leaves the space (another device rotates the key) and forgets the account's key. The
@@ -1041,7 +1044,10 @@ impl Accounts {
             }
             link.with_kept(|k| k.account = None);
             Ok(())
-        })
+        })?;
+        // The mirror's state (and every playlist's mirror id) goes now, not when its thread next looks.
+        crate::mirror::forget_if_left(state);
+        Ok(())
     }
 
     fn password_changed_seen(&self, state: &State) {
