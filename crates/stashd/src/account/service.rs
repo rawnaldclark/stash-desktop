@@ -399,6 +399,8 @@ impl Accounts {
                 if link.linked().is_some() {
                     let _ = link.refresh();
                 }
+                // Argon2id outside the sync lock (once per password: a try again keeps what it made).
+                self.draft_for(password)?;
                 let made = {
                     let _op = link.op();
                     self.create_once(link, name, password, share)
@@ -442,19 +444,27 @@ impl Accounts {
         *self.draft.lock().unwrap() = None;
     }
 
-    /// One sign-up request. True when it made a new space. The caller holds the sync lock.
+    /// The sign-up's keys for `password`: made once (Argon2id, never under the sync lock), kept while the name is retried.
+    /// Another password: what the last one made is of no use.
+    fn draft_for(&self, password: &str) -> Result<()> {
+        if self.draft.lock().unwrap().as_ref().is_some_and(|d| d.password.as_str() == password) {
+            return Ok(());
+        }
+        let kdf = Kdf::new(self.kdf_base());
+        let keys = derive_password(password, &kdf)?;
+        *self.draft.lock().unwrap() =
+            Some(Draft { password: Zeroizing::new(password.to_string()), kdf, keys, account: KeyPair::generate(), sent: None });
+        Ok(())
+    }
+
+    /// One sign-up request, with the draft [`Self::draft_for`] made. True when it made a new space. The caller holds the
+    /// sync lock.
     fn create_once(&self, link: &Link, name: &str, password: &str, share: bool) -> Result<bool> {
         let d = link.device()?;
         let space = link.kept().space;
         let space_tag = space.as_ref().map(|s| format!("{}@{}", s.id, s.epoch)).unwrap_or_default();
         let mut slot = self.draft.lock().unwrap();
-        if slot.as_ref().map(|d| d.password.as_str()) != Some(password) {
-            // Another password: what the last one made is of no use.
-            let kdf = Kdf::new(self.kdf_base());
-            let keys = derive_password(password, &kdf)?;
-            *slot = Some(Draft { password: Zeroizing::new(password.to_string()), kdf, keys, account: KeyPair::generate(), sent: None });
-        }
-        let draft = slot.as_mut().expect("made above");
+        let Some(draft) = slot.as_mut().filter(|d| d.password.as_str() == password) else { return Err(failed()) };
         let same = draft.sent.as_ref().is_some_and(|s| s.name == name && s.share == share && s.space == space_tag);
         if !same {
             let pkcs8 = draft.account.to_pkcs8();

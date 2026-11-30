@@ -823,3 +823,36 @@ fn a_sign_out_that_never_landed_leaves_no_mark_and_a_later_removal_is_said_as_on
     let (_, view) = post(&second, "/api/link/refresh", json!({}));
     assert_eq!((view["notice"].clone(), view["noticeKind"].clone()), (json!(SIGNED_OUT), json!("signedOut")), "{view}");
 }
+
+#[test]
+fn a_sign_up_s_argon2id_runs_outside_the_sync_lock() {
+    use stashd::serve::{Core, Options};
+    let standin = Standin::new();
+    let dir = scratch("account", "argon-outside");
+    // A core whose sign-up derives with the strongest Argon2id the server takes (256 MiB, 10 passes): long enough to see.
+    standin::harness::quiet();
+    let db = dir.join("library.db");
+    stash_core::Library::open(&db).unwrap().set_setting("downloads.folder", &dir.join("Music").to_string_lossy()).unwrap();
+    let core = Core::bind(Options { db, ui: None, port: 0, bench_out: None, audio: None, mpv: None, play_counts_between_seconds: None })
+        .unwrap()
+        .with_sync_transport(Arc::new(standin::Via(Arc::clone(&standin))), "http://127.0.0.1:9")
+        .with_accounts(true)
+        .with_account_kdf(256 * 1024, 10, 1);
+    let base = format!("http://127.0.0.1:{}", core.port());
+    std::thread::spawn(move || core.run());
+
+    let started = Instant::now();
+    let creating = {
+        let base = base.clone();
+        std::thread::spawn(move || create(&base, "listener_one", PASSWORD))
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    // Anything else on the link (here a read of it) goes on while the password is derived.
+    let asked = Instant::now();
+    let (status, _) = post(&base, "/api/link/refresh", json!({}));
+    let waited = asked.elapsed();
+    let (made, view) = creating.join().unwrap();
+    let derived = started.elapsed();
+    assert_eq!((status, made), (200, 200), "{view}");
+    assert!(waited * 3 < derived, "the link waited {waited:?} of the sign-up's {derived:?}");
+}
