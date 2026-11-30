@@ -1,45 +1,57 @@
 //! "Your phone": linking Stash on this computer with the Stash app on the listener's phone (`stash_core::link`), so the phone
 //! can be the remote for what this computer plays. This computer shows a QR code, the phone scans it, both show the same six
-//! digits, the listener clicks Link here, and this computer joins the phone's space on the sync service.
+//! digits, the listener clicks Link here, and this computer joins the phone's space on the sync service. With Stash accounts
+//! ([`crate::account`]) the same space is the account's, and this computer manages its devices: it signs another device out,
+//! renames itself, and rotates the space key (sync-v1 §3.5) when one is due, sealed to the account too.
 //!
-//! What this computer keeps (`phone-link.json` beside the library, never in it): its device id, token and P-256 key, its name,
-//! and the space it is in (id, keys by epoch, the other devices' names and pinned keys).
+//! What this computer keeps (beside the library, never in it): its device id, token and P-256 key, its name, the space it is
+//! in (id, keys by epoch, the other devices' names and pinned keys), and the account it is signed in to.
 //!
 //! - `GET /api/link`: linked or not, the devices of the space, and the pairing's step.
 //! - `POST /api/link/pair`: shows a code (a new one each time). `POST /api/link/pair/stop`: stops showing it.
 //! - `POST /api/link/confirm`: the six digits match: link. `POST /api/link/cancel`: they don't: a new code.
-//! - `POST /api/link/refresh`: reads the devices again. `POST /api/link/unlink`: leaves the space.
+//! - `POST /api/link/refresh`: reads the devices again (and rotates when due). `POST /api/link/unlink`: leaves the space.
+//! - With accounts: `POST /api/link/rename { name }` (this computer), `POST /api/link/remove { id }` (another device).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::Duration;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use stash_core::link::crypto::{
-    Envelope, b64u, data_key, open, place, random_bytes, seal, token_hash, unb64,
-};
+use serde_json::{Map, Value, json};
+use stash_core::link::crypto::{CryptoError, Envelope, b64u, data_key, open, place, random_bytes, seal, token_hash, unb64};
 use stash_core::link::keys::{
-    KeyPair, Label, label_doc, open_key_envelope, pair_code, pair_key, pair_label_key, qr_link, read_label,
-    read_pair_answer,
+    KeyPair, Label, MAX_LABEL, label_doc, open_key_envelope, pair_code, pair_key, pair_label_key, plain_name, qr_link,
+    read_label, read_pair_answer, seal_key_envelope, sorted_ids,
 };
+pub(crate) use stash_core::link::transport::Refused;
+use stash_core::link::transport::{SyncAnswer, SyncClient, SyncError, SyncRequest, Transport, Unreached};
 use tiny_http::{Method, Request};
 
+use crate::account::{self, AccountInfo, AccountRecord};
 use crate::serve::{Reply, State, reply_json};
 
-/// The sync service. `STASH_SYNC_URL` points a test at a local one.
-fn base() -> String {
-    std::env::var("STASH_SYNC_URL").unwrap_or_else(|_| "https://sync.stashfm.app".into())
-}
-
+/// The sync service, unless `STASH_SYNC_URL` points a test or a local run at another.
+const SYNC_SERVICE: &str = "https://sync.stashfm.app";
 /// A code is renewed this many times while shown, then waits for "New code".
 const MAX_RENEWALS: u32 = 3;
 /// How long this computer waits for the phone to let it in after the listener clicked Link.
 const JOIN_WAIT: Duration = Duration::from_secs(60);
 const FILE: &str = "phone-link.json";
+/// Attempts at a write that a rotation or a key walk can make stale.
+const ATTEMPTS: usize = 4;
+/// Space keys kept: every epoch whose data may still be unread here (a sign-in's older envelopes, a log or snapshot not
+/// yet compacted under a newer key), at most this many, newest first.
+pub(crate) const KEPT_EPOCHS: usize = 32;
+/// A rotation is due in an account's space and this computer doesn't hold the account's current key (D20).
+pub(crate) const FINISH_HERE: &str = "Sign in to your Stash on this computer to finish.";
+/// Another device was signed out, and this computer can't make the rotation that finishes it.
+pub(crate) const OTHER_FINISHES: &str = "Another device finishes signing it out.";
+/// What this computer says once when its account's link ended and it didn't end it itself.
+pub(crate) const SIGNED_OUT: &str = "You were signed out of your Stash on this computer.";
 
 // ------------------------------------------------------------------------------------------------ what is kept
 
@@ -57,12 +69,20 @@ pub(crate) struct Device {
 }
 
 impl Device {
-    fn new(name: String) -> Device {
+    pub(crate) fn new(name: String) -> Device {
         const ALNUM: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-        let id: String = random_bytes(16).iter().map(|b| ALNUM[*b as usize % ALNUM.len()] as char).collect();
+        // `d_` + 16 of A–Z a–z 0–9, unbiased: bytes from 248 on are drawn again (the web's `newDeviceId`).
+        let mut id = String::from("d_");
+        while id.len() < 18 {
+            for b in random_bytes(32) {
+                if b < 248 && id.len() < 18 {
+                    id.push(ALNUM[b as usize % ALNUM.len()] as char);
+                }
+            }
+        }
         let key = KeyPair::generate();
         Device {
-            id: format!("d_{id}"),
+            id,
             token: b64u(&random_bytes(32)),
             secret: b64u(&key.secret_bytes()),
             public: b64u(&key.public),
@@ -72,17 +92,27 @@ impl Device {
     pub(crate) fn key(&self) -> Option<KeyPair> {
         KeyPair::from_secret(&unb64(&self.secret).ok()?).ok()
     }
-    fn pub_bytes(&self) -> Vec<u8> {
+    pub(crate) fn pub_bytes(&self) -> Vec<u8> {
         unb64(&self.public).unwrap_or_default()
     }
     pub(crate) fn auth(&self) -> String {
         format!("Stash-Device {}:{}", self.id, self.token)
     }
-    fn label(&self) -> Label {
+    pub(crate) fn label(&self) -> Label {
         Label { name: self.name.clone(), kind: "desktop".into(), device_id: self.id.clone(), public: self.pub_bytes() }
     }
+    pub(crate) fn token_hash(&self) -> String {
+        token_hash(&unb64(&self.token).unwrap_or_default())
+    }
     fn record(&self, label_ct: &Envelope) -> Value {
-        json!({ "id": self.id, "tokenHash": token_hash(&unb64(&self.token).unwrap_or_default()), "pub": self.public, "labelCt": label_ct })
+        json!({ "id": self.id, "tokenHash": self.token_hash(), "pub": self.public, "labelCt": label_ct })
+    }
+    /// Its label sealed under the space key `k` of `epoch`.
+    pub(crate) fn label_ct(&self, space_id: &str, epoch: i64, k: &[u8]) -> Result<Envelope> {
+        Ok(seal(&data_key(k, space_id), space_id, epoch, &place::label(&self.id), &label_doc(&self.label()))?)
+    }
+    pub(crate) fn roster_entry(&self) -> RosterEntry {
+        RosterEntry { kind: "desktop".into(), name: self.name.clone(), public: self.public.clone() }
     }
 }
 
@@ -93,7 +123,7 @@ pub(crate) struct RosterEntry {
     pub(crate) kind: String,
     pub(crate) name: String,
     #[serde(rename = "pub")]
-    public: String,
+    pub(crate) public: String,
 }
 
 /// The space this computer is in.
@@ -101,26 +131,58 @@ pub(crate) struct RosterEntry {
 pub(crate) struct Space {
     pub(crate) id: String,
     pub(crate) epoch: i64,
-    /// The space key of each epoch still needed (this one and the one before), base64url.
-    keys: BTreeMap<i64, String>,
+    /// The space key of each epoch still needed, base64url (at most [`KEPT_EPOCHS`]).
+    pub(crate) keys: BTreeMap<i64, String>,
     pub(crate) roster: BTreeMap<String, RosterEntry>,
-    linked_at: i64,
+    pub(crate) linked_at: i64,
+    /// Only between an account sign-in and the first read of the device list: the members the account's key envelope named
+    /// (its proof covers them) and this computer. The mirror asks it who is in the space while the roster holds this computer
+    /// alone (the likes wait, sync-v1 §11.6). Gone once the labels were read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) members: Option<Vec<String>>,
 }
 
 impl Space {
+    pub(crate) fn new(id: &str, epoch: i64, keys: &BTreeMap<i64, Vec<u8>>, me: &Device) -> Space {
+        Space {
+            id: id.to_string(),
+            epoch,
+            keys: keys.iter().map(|(e, k)| (*e, b64u(k))).collect(),
+            roster: BTreeMap::from([(me.id.clone(), me.roster_entry())]),
+            linked_at: now_ms(),
+            members: None,
+        }
+    }
+    /// The space key of `epoch`.
+    pub(crate) fn key_at(&self, epoch: i64) -> Option<Vec<u8>> {
+        unb64(self.keys.get(&epoch)?).ok()
+    }
     /// The data key of the current epoch.
     pub(crate) fn data_key(&self) -> Option<Vec<u8>> {
         self.data_key_at(self.epoch)
     }
     pub(crate) fn data_key_at(&self, epoch: i64) -> Option<Vec<u8>> {
-        Some(data_key(&unb64(self.keys.get(&epoch)?).ok()?, &self.id))
+        Some(data_key(&self.key_at(epoch)?, &self.id))
+    }
+    /// At most [`KEPT_EPOCHS`] keys, the newest.
+    fn trim_keys(&mut self) {
+        while self.keys.len() > KEPT_EPOCHS {
+            let oldest = *self.keys.keys().next().expect("not empty");
+            self.keys.remove(&oldest);
+        }
     }
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct Kept {
-    device: Option<Device>,
-    space: Option<Space>,
+/// Everything this computer keeps of the sync service: written in one go, so a space and an account are stored together.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Kept {
+    pub(crate) device: Option<Device>,
+    pub(crate) space: Option<Space>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) account: Option<AccountRecord>,
+    /// [`SIGNED_OUT`] is to be said, once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) signed_out: bool,
 }
 
 // ------------------------------------------------------------------------------------------------ what the window sees
@@ -145,17 +207,26 @@ enum PairStep {
     Error { message: String },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Status {
+    Ok,
+    /// No label this computer could open yet.
+    Unverified,
+    KeyChanged,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DeviceView {
-    id: String,
+pub(crate) struct DeviceView {
+    pub(crate) id: String,
     #[serde(rename = "type")]
-    kind: String,
-    name: String,
-    me: bool,
-    /// `ok`, `unverified` (no label this computer could open yet) or `keyChanged`.
-    status: &'static str,
-    last_seen_at: i64,
+    pub(crate) kind: String,
+    pub(crate) name: String,
+    pub(crate) me: bool,
+    status: Status,
+    pub(crate) last_seen_at: i64,
+    pub(crate) added_at: i64,
 }
 
 /// The phone's answer, held until the listener clicks Link (nothing of it is kept before).
@@ -173,9 +244,11 @@ struct Inner {
     devices: Vec<DeviceView>,
     problem: Option<String>,
     busy: bool,
+    /// What the space said of its account when it was last read (only with accounts on).
+    account_info: Option<AccountInfo>,
 }
 
-/// The link, shared by the routes, the pairing thread and the remote (`crate::remote`).
+/// The link, shared by the routes, the pairing thread, the remote (`crate::remote`) and the account (`crate::account`).
 pub(crate) struct Link {
     inner: Mutex<Inner>,
     file: OnceLock<PathBuf>,
@@ -183,10 +256,21 @@ pub(crate) struct Link {
     generation: AtomicU64,
     /// Goes up whenever the space or this device changes, so the remote reconnects.
     pub(crate) changed: AtomicU64,
+    /// One operation on the space at a time (a read with its rotation, a sign-in, a sign-out): what reads what is kept,
+    /// calls the service and stores what came of it. Not re-entrant: what holds it calls the `_locked` functions.
+    op: Mutex<()>,
+    client: RwLock<Arc<SyncClient>>,
+    /// Where the live socket is (`ws://` or `wss://`, before `/v1`).
+    ws_base: RwLock<String>,
+    /// Stash accounts are on (see [`account::built_on`]).
+    accounts: AtomicBool,
+    /// This computer is ending its own link (its sign-out, a deletion, a sign out everywhere): no [`SIGNED_OUT`].
+    pub(crate) ending_own: AtomicBool,
 }
 
 impl Default for Link {
     fn default() -> Link {
+        let base = std::env::var("STASH_SYNC_URL").unwrap_or_else(|_| SYNC_SERVICE.into());
         Link {
             inner: Mutex::new(Inner {
                 kept: Kept::default(),
@@ -195,18 +279,34 @@ impl Default for Link {
                 devices: Vec::new(),
                 problem: None,
                 busy: false,
+                account_info: None,
             }),
             file: OnceLock::new(),
             generation: AtomicU64::new(0),
             changed: AtomicU64::new(0),
+            op: Mutex::new(()),
+            client: RwLock::new(Arc::new(SyncClient::new(Arc::new(Http::new(&base))))),
+            ws_base: RwLock::new(ws_of(&base)),
+            accounts: AtomicBool::new(account::built_on()),
+            ending_own: AtomicBool::new(false),
         }
     }
+}
+
+fn ws_of(base: &str) -> String {
+    base.trim_end_matches('/').replacen("https://", "wss://", 1).replacen("http://", "ws://", 1)
 }
 
 /// This computer's name, as the phone shows it.
 fn computer_name() -> String {
     let host = std::env::var("COMPUTERNAME").unwrap_or_default();
     if host.trim().is_empty() { "Stash on this computer".into() } else { format!("Stash on {}", host.trim()) }
+}
+
+/// A name as a label holds it: plain, at most 60 characters, never empty.
+fn clean_name(s: &str, fallback: &str) -> String {
+    let name: String = plain_name(s).chars().take(MAX_LABEL).collect();
+    if name.is_empty() { fallback.to_string() } else { name }
 }
 
 impl Link {
@@ -230,30 +330,90 @@ impl Link {
         }
     }
 
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap()
+    }
+
+    /// Changes what is kept and writes it, in one step.
+    pub(crate) fn with_kept<T>(&self, f: impl FnOnce(&mut Kept) -> T) -> T {
+        let mut inner = self.inner();
+        let out = f(&mut inner.kept);
+        self.save(&inner.kept);
+        out
+    }
+
+    /// The sync lock: one operation on the space at a time.
+    pub(crate) fn op(&self) -> MutexGuard<'_, ()> {
+        self.op.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The sync service at `base` (a test's, a local one): its calls and its live socket.
+    pub(crate) fn use_service(&self, base: &str) {
+        self.use_transport(Arc::new(Http::new(base)), base);
+    }
+
+    /// Calls go through `transport`; the live socket to `base`.
+    pub(crate) fn use_transport(&self, transport: Arc<dyn Transport>, base: &str) {
+        *self.client.write().unwrap() = Arc::new(SyncClient::new(transport));
+        *self.ws_base.write().unwrap() = ws_of(base);
+    }
+
+    /// Accounts on or off (the build switch, or a test).
+    pub(crate) fn set_accounts(&self, on: bool) {
+        self.accounts.store(on, Ordering::SeqCst);
+    }
+
+    pub(crate) fn accounts_on(&self) -> bool {
+        self.accounts.load(Ordering::SeqCst)
+    }
+
+    /// The live socket's address for a space.
+    pub(crate) fn ws_url(&self, space_id: &str) -> String {
+        format!("{}/v1/spaces/{space_id}/ws", self.ws_base.read().unwrap())
+    }
+
     /// This device and its space, when linked: what the remote connects with.
     pub(crate) fn linked(&self) -> Option<(Device, Space)> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner();
         Some((inner.kept.device.clone()?, inner.kept.space.clone()?))
     }
 
-    /// Keeps a newer space (keys walked forward by the remote, say).
-    pub(crate) fn put_space(&self, space: Space) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.kept.space = Some(space);
-        self.save(&inner.kept);
+    /// This computer's device, made on first use and kept before any request names it (a lost answer must not lose its
+    /// token: the next try is then answered as the first).
+    pub(crate) fn device(&self) -> Device {
+        self.with_kept(|kept| kept.device.get_or_insert_with(|| Device::new(computer_name())).clone())
     }
 
-    /// The link is gone (this device was removed, or the space deleted): forget it.
-    pub(crate) fn forget(&self) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.kept.space = None;
-        inner.devices.clear();
-        self.save(&inner.kept);
+    /// Keeps a newer space.
+    pub(crate) fn put_space(&self, space: Space) {
+        self.with_kept(|kept| kept.space = Some(space));
+    }
+
+    /// The link is gone (this device was removed, the space deleted, or this computer left): forget it and the account
+    /// with it, keep the library. `notice`: when it ended elsewhere and an account was signed in here, that is said once.
+    pub(crate) fn forget(&self, notice: bool) {
+        {
+            let mut inner = self.inner();
+            let signed_in = inner.kept.account.is_some();
+            inner.kept.space = None;
+            inner.kept.account = None;
+            if notice && signed_in && !self.ending_own.load(Ordering::SeqCst) {
+                inner.kept.signed_out = true;
+            }
+            inner.devices.clear();
+            inner.account_info = None;
+            self.save(&inner.kept);
+        }
         self.changed.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// "You were signed out of your Stash on this computer." was shown.
+    pub(crate) fn notice_seen(&self) {
+        self.with_kept(|kept| kept.signed_out = false);
+    }
+
     fn view(&self) -> Value {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner();
         let has_phone = inner.kept.space.as_ref().is_some_and(|s| s.roster.values().any(|r| r.kind == "phone"));
         json!({
             "linked": inner.kept.space.is_some(),
@@ -263,6 +423,8 @@ impl Link {
             "pair": inner.pair,
             "problem": inner.problem,
             "busy": inner.busy,
+            "inAccount": self.accounts_on() && inner.account_info.is_some(),
+            "notice": (self.accounts_on() && inner.kept.signed_out).then_some(SIGNED_OUT),
         })
     }
 
@@ -270,27 +432,23 @@ impl Link {
         if self.generation.load(Ordering::SeqCst) != generation {
             return false;
         }
-        self.inner.lock().unwrap().pair = step;
+        self.inner().pair = step;
         true
     }
 }
 
 // ------------------------------------------------------------------------------------------------ the sync service
 
-/// A refusal from the sync service: its HTTP status and `error.code`.
-#[derive(Debug)]
-pub(crate) struct Refused {
-    pub(crate) status: u16,
-    pub(crate) code: String,
-    pub(crate) message: String,
+/// The sync service over HTTP (ureq): one call, the answer whatever its status.
+pub(crate) struct Http {
+    base: String,
 }
 
-impl std::fmt::Display for Refused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {}: {}", self.status, self.code, self.message)
+impl Http {
+    pub(crate) fn new(base: &str) -> Http {
+        Http { base: base.trim_end_matches('/').to_string() }
     }
 }
-impl std::error::Error for Refused {}
 
 fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
@@ -305,45 +463,68 @@ fn agent() -> &'static ureq::Agent {
     })
 }
 
-/// One call to the sync service: `(status, body)` for a 2xx, else [`Refused`]. Not reached at all is an `io` error.
-pub(crate) fn call(method: &str, path: &str, auth: Option<&str>, body: Option<&Value>) -> Result<(u16, Value)> {
-    let url = format!("{}/v1{path}", base());
-    let agent = agent();
-    let mut response = match (method, body) {
-        ("GET", _) => {
-            let mut r = agent.get(&url);
-            if let Some(a) = auth {
-                r = r.header("authorization", a);
-            }
-            r.call()?
-        }
-        ("DELETE", _) => {
-            let mut r = agent.delete(&url);
-            if let Some(a) = auth {
-                r = r.header("authorization", a);
-            }
-            r.call()?
-        }
-        (_, body) => {
-            let mut r = if method == "PUT" { agent.put(&url) } else { agent.post(&url) };
-            if let Some(a) = auth {
-                r = r.header("authorization", a);
-            }
-            r.header("content-type", "application/json").send(serde_json::to_vec(body.unwrap_or(&json!({})))?)?
-        }
-    };
-    let status = response.status().as_u16();
-    let text = response.body_mut().with_config().limit(4 << 20).read_to_string().unwrap_or_default();
-    let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    if (200..300).contains(&status) {
-        return Ok((status, value));
+fn with_headers<B>(mut r: ureq::RequestBuilder<B>, request: &SyncRequest<'_>) -> ureq::RequestBuilder<B> {
+    r = r.header("accept", "application/json");
+    if let Some(a) = request.auth {
+        r = r.header("authorization", a);
     }
-    Err(Refused {
-        status,
-        code: value["error"]["code"].as_str().unwrap_or("unavailable").to_string(),
-        message: value["error"]["message"].as_str().unwrap_or("").to_string(),
+    if let Some(s) = request.space {
+        r = r.header("x-stash-space", s);
     }
-    .into())
+    if let Some(m) = request.if_match {
+        r = r.header("if-match", m);
+    }
+    r
+}
+
+impl Transport for Http {
+    fn send(&self, request: &SyncRequest<'_>) -> std::result::Result<SyncAnswer, Unreached> {
+        let url = format!("{}/v1{}", self.base, request.path);
+        let agent = agent();
+        let body = || serde_json::to_vec(request.body.unwrap_or(&json!({}))).unwrap_or_default();
+        let sent = match request.method {
+            "GET" => with_headers(agent.get(&url), request).call(),
+            "DELETE" if request.body.is_none() => with_headers(agent.delete(&url), request).call(),
+            "DELETE" => with_headers(agent.delete(&url), request)
+                .force_send_body()
+                .header("content-type", "application/json")
+                .send(body()),
+            "PUT" => with_headers(agent.put(&url), request).header("content-type", "application/json").send(body()),
+            _ => with_headers(agent.post(&url), request).header("content-type", "application/json").send(body()),
+        };
+        let mut response = sent.map_err(|e| Unreached(e.to_string()))?;
+        let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(|v| v.trim().to_string());
+        let server_time = header("x-stash-server-time").and_then(|t| t.parse::<i64>().ok());
+        let retry_after = header("retry-after").and_then(|t| t.parse::<u64>().ok());
+        let status = response.status().as_u16();
+        let text = response.body_mut().with_config().limit(4 << 20).read_to_string().map_err(|e| Unreached(e.to_string()))?;
+        Ok(SyncAnswer { status, body: serde_json::from_str(&text).unwrap_or(Value::Null), retry_after, server_time })
+    }
+}
+
+impl Link {
+    pub(crate) fn client(&self) -> Arc<SyncClient> {
+        Arc::clone(&self.client.read().unwrap())
+    }
+
+    /// One call: `(status, body)` for a 2xx, else [`Refused`] (or [`Unreached`] when there was no answer) as the error.
+    pub(crate) fn send(&self, request: SyncRequest<'_>) -> Result<(u16, Value)> {
+        self.client().call(&request).map_err(|e| match e {
+            SyncError::Refused(r) => anyhow::Error::new(r),
+            SyncError::Unreached(u) => anyhow::Error::new(u),
+        })
+    }
+
+    pub(crate) fn call(&self, method: &str, path: &str, auth: Option<&str>, body: Option<&Value>) -> Result<(u16, Value)> {
+        let mut request = SyncRequest::new(method, path).auth_opt(auth);
+        request.body = body;
+        self.send(request)
+    }
+
+    /// The server's time now, as well as this computer can tell (its clock and the samples' offset).
+    pub(crate) fn server_now(&self) -> i64 {
+        self.client().server_now()
+    }
 }
 
 /// The `error.code` of a refusal, when it is one.
@@ -351,24 +532,37 @@ pub(crate) fn code_of(e: &anyhow::Error) -> Option<&str> {
     e.downcast_ref::<Refused>().map(|r| r.code.as_str())
 }
 
+/// This computer may not rotate there: the words why.
+#[derive(Debug)]
+pub(crate) struct CantRotate(pub(crate) &'static str);
+
+impl std::fmt::Display for CantRotate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for CantRotate {}
+
 /// What the listener reads for an error.
 fn message_of(e: &anyhow::Error) -> String {
+    if let Some(c) = e.downcast_ref::<CantRotate>() {
+        return c.0.into();
+    }
     match e.downcast_ref::<Refused>() {
         Some(r) => match r.code.as_str() {
             "used" => "This code was already used. Show a new one.".into(),
             "expired" => "This code expired. Show a new one.".into(),
             "rate_limited" | "daily_limit" => "Too many tries. Try again in a few minutes.".into(),
             "full" | "member" => r.message.clone(),
+            _ if r.status >= 500 => "Can't reach Stash's link service. Check the connection and try again.".into(),
             _ => "Something went wrong. Try again.".into(),
         },
-        None if e.downcast_ref::<stash_core::link::crypto::CryptoError>().is_some() => {
-            "Linking didn't finish. Show a new code.".into()
-        }
+        None if e.downcast_ref::<CryptoError>().is_some() => "Linking didn't finish. Show a new code.".into(),
         None => "Can't reach Stash's link service. Check the connection and try again.".into(),
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
@@ -379,16 +573,11 @@ impl Link {
     fn start(self: &Arc<Self>, renewals: u32) {
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner();
             inner.pair = PairStep::Opening;
             inner.answer = None;
-            if inner.kept.device.is_none() {
-                inner.kept.device = Some(Device::new(computer_name()));
-                let kept = std::mem::take(&mut inner.kept);
-                self.save(&kept);
-                inner.kept = kept;
-            }
         }
+        self.device();
         let link = Arc::clone(self);
         let _ = std::thread::Builder::new().name("stash-link-pair".into()).spawn(move || {
             if let Err(e) = link.pairing(generation, renewals) {
@@ -398,12 +587,12 @@ impl Link {
     }
 
     fn pairing(self: &Arc<Self>, generation: u64, renewals: u32) -> Result<()> {
-        let device = self.inner.lock().unwrap().kept.device.clone().expect("made above");
+        let device = self.device();
         let secret = random_bytes(16);
         let e_b = KeyPair::generate();
         let label_ct = seal(&pair_label_key(&secret), "pair", 0, &place::label(&device.id), &label_doc(&device.label()))?;
         let started = now_ms();
-        let (_, body) = call("POST", "/desktop/pair", None, Some(&json!({ "device": device.record(&label_ct) })))?;
+        let (_, body) = self.call("POST", "/desktop/pair", None, Some(&json!({ "device": device.record(&label_ct) })))?;
         let pair_id = body["pairId"].as_str().unwrap_or_default().to_string();
         // A code lives 3 minutes; its end is counted on this computer's clock, from when it was asked for.
         let expires_at = started + 3 * 60_000;
@@ -417,7 +606,7 @@ impl Link {
             if self.generation.load(Ordering::SeqCst) != generation {
                 return Ok(());
             }
-            match call("GET", &format!("/pair/{pair_id}"), Some(&device.auth()), None) {
+            match self.call("GET", &format!("/pair/{pair_id}"), Some(&device.auth()), None) {
                 Ok((200, answer)) => return self.answered(generation, &device, &pair_id, &secret, &e_b, &answer),
                 Ok(_) => {}
                 Err(e) if code_of(&e) == Some("expired") => {
@@ -449,19 +638,19 @@ impl Link {
         let kpair = pair_key(e_b, &phone_pub, secret, pair_id, &device.id, &device.pub_bytes())?;
         let ct: Envelope = serde_json::from_value(body["ct"].clone())?;
         if ct.e != 0 {
-            anyhow::bail!(stash_core::link::crypto::CryptoError("bad answer"));
+            anyhow::bail!(CryptoError("bad answer"));
         }
         let (phone, space) = read_pair_answer(&open(&kpair, "pair", &place::pair_answer(pair_id), &ct)?)?;
         if phone.device_id == device.id {
-            anyhow::bail!(stash_core::link::crypto::CryptoError("bad answer"));
+            anyhow::bail!(CryptoError("bad answer"));
         }
         // The phone always names the space (it holds one, or minted one): this computer never hands its key to a phone.
-        let space = space.ok_or(stash_core::link::crypto::CryptoError("no space"))?;
+        let space = space.ok_or(CryptoError("no space"))?;
         let code = pair_code(&kpair);
         if self.generation.load(Ordering::SeqCst) != generation {
             return Ok(());
         }
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner();
         inner.pair = PairStep::Confirm { code: format!("{} {}", &code[..3], &code[3..]), phone_name: phone.name.clone() };
         inner.answer = Some(Answer { pair_id: pair_id.into(), kpair, phone, space });
         Ok(())
@@ -471,7 +660,7 @@ impl Link {
     fn confirm(self: &Arc<Self>) {
         let generation = self.generation.load(Ordering::SeqCst);
         let answer = {
-            let mut inner = self.inner.lock().unwrap();
+            let mut inner = self.inner();
             if !matches!(inner.pair, PairStep::Confirm { .. }) {
                 return;
             }
@@ -483,23 +672,28 @@ impl Link {
         let link = Arc::clone(self);
         let _ = std::thread::Builder::new().name("stash-link-join".into()).spawn(move || {
             let name = answer.phone.name.clone();
-            let step = match link.join(&answer) {
+            let joined = {
+                let _op = link.op();
+                link.join(&answer)
+            };
+            let step = match joined {
                 Ok(()) => PairStep::Done { phone_name: name },
                 Err(e) => PairStep::Error { message: message_of(&e) },
             };
             link.set_pair(generation, step);
-            link.inner.lock().unwrap().busy = false;
+            link.inner().busy = false;
             let _ = link.refresh();
         });
     }
 
+    /// Joins the phone's space. The caller holds the sync lock.
     fn join(&self, a: &Answer) -> Result<()> {
-        let device = self.inner.lock().unwrap().kept.device.clone().expect("a device showed the code");
+        let device = self.device();
         let reply = seal(&a.kpair, "pair", 0, &place::pair_reply(&a.pair_id), &json!({ "kind": "stash-pair-reply", "v": 1 }))?;
         // One reply: a lost answer is tried again, and `used` after a lost try means that try landed.
         let mut lost = false;
         for attempt in 0.. {
-            match call("POST", &format!("/pair/{}/reply", a.pair_id), Some(&device.auth()), Some(&json!({ "ct": reply }))) {
+            match self.call("POST", &format!("/pair/{}/reply", a.pair_id), Some(&device.auth()), Some(&json!({ "ct": reply }))) {
                 Ok(_) => break,
                 Err(e) if lost && code_of(&e) == Some("used") => break,
                 Err(e) if e.downcast_ref::<Refused>().is_none() && attempt < 2 => {
@@ -512,7 +706,7 @@ impl Link {
         // The phone now adds this computer to its space (or makes the space): wait until the space lets it in.
         let until = std::time::Instant::now() + JOIN_WAIT;
         loop {
-            match call("GET", &format!("/spaces/{}", a.space.id), Some(&device.auth()), None) {
+            match self.call("GET", &format!("/spaces/{}", a.space.id), Some(&device.auth()), None) {
                 Ok(_) => break,
                 Err(e) if code_of(&e) == Some("revoked") && std::time::Instant::now() < until => {
                     std::thread::sleep(Duration::from_millis(1_500));
@@ -520,32 +714,22 @@ impl Link {
                 Err(e) => return Err(e),
             }
         }
-        let old = {
-            let mut inner = self.inner.lock().unwrap();
-            let old = inner.kept.space.take();
-            let mut roster = BTreeMap::new();
-            roster.insert(
+        let old = self.with_kept(|kept| {
+            let old = kept.space.take();
+            let mut space = Space::new(&a.space.id, a.space.epoch, &BTreeMap::from([(a.space.epoch, a.space.k.clone())]), &device);
+            space.roster.insert(
                 a.phone.device_id.clone(),
                 RosterEntry { kind: "phone".into(), name: a.phone.name.clone(), public: b64u(&a.phone.public) },
             );
-            roster.insert(
-                device.id.clone(),
-                RosterEntry { kind: "desktop".into(), name: device.name.clone(), public: device.public.clone() },
-            );
-            inner.kept.space = Some(Space {
-                id: a.space.id.clone(),
-                epoch: a.space.epoch,
-                keys: BTreeMap::from([(a.space.epoch, b64u(&a.space.k))]),
-                roster,
-                linked_at: now_ms(),
-            });
-            let kept = std::mem::take(&mut inner.kept);
-            self.save(&kept);
-            inner.kept = kept;
+            kept.space = Some(space);
+            // A link the old way: an account this computer was signed in to belonged to the space it left.
+            if kept.account.as_ref().is_some_and(|acc| acc.space_id != a.space.id) {
+                kept.account = None;
+            }
             old
-        };
+        });
         if let Some(old) = old.filter(|o| o.id != a.space.id) {
-            let _ = call("DELETE", &format!("/spaces/{}/devices/me", old.id), Some(&device.auth()), None);
+            let _ = self.call("DELETE", &format!("/spaces/{}/devices/me", old.id), Some(&device.auth()), None);
         }
         self.changed.fetch_add(1, Ordering::SeqCst);
         Ok(())
@@ -553,7 +737,7 @@ impl Link {
 
     fn stop(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner();
         inner.answer = None;
         if !matches!(inner.pair, PairStep::Done { .. }) {
             inner.pair = PairStep::Idle;
@@ -563,26 +747,348 @@ impl Link {
 
 // ------------------------------------------------------------------------------------------------ the space
 
+/// How a walk of the key envelopes ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Walk {
+    /// At the target epoch.
+    Done,
+    /// The last step's envelope isn't there yet, and a rotation is due: whoever makes it will seal one for this computer.
+    Waiting,
+    /// A step is missing or doesn't open: this computer can't read the space any more.
+    Broken,
+}
+
 impl Link {
-    /// Walks the key envelopes up to the space's epoch (§3.5). False when a step is missing: the link can't be read any more.
-    /// A rotation that is due is left to the phone, which makes them: until then this computer waits.
-    pub(crate) fn catch_up(&self, device: &Device, space: &mut Space, target: i64) -> Result<bool> {
+    /// The space as kept now (the caller holds the sync lock).
+    fn space_now(&self) -> Result<Space> {
+        self.inner().kept.space.clone().ok_or_else(|| anyhow::anyhow!("not linked"))
+    }
+
+    /// Runs `f` under the sync lock with the busy flag; a `401 revoked` forgets the link (and says so once, when an account
+    /// was signed in here), any other error is the problem the window shows.
+    fn guarded(&self, f: impl FnOnce() -> Result<()>) -> Result<()> {
+        let _op = self.op();
+        {
+            let mut inner = self.inner();
+            inner.busy = true;
+            inner.problem = None;
+        }
+        let result = match f() {
+            Err(e) if code_of(&e) == Some("revoked") => {
+                self.forget(true);
+                Ok(())
+            }
+            other => other,
+        };
+        let mut inner = self.inner();
+        if let Err(e) = &result {
+            inner.problem = Some(message_of(e));
+        }
+        inner.busy = false;
+        result
+    }
+
+    /// `GET /spaces/{sid}`, checked: what the space is now.
+    pub(crate) fn info(&self, device: &Device, space_id: &str) -> Result<Value> {
+        let (_, info) = self.call("GET", &format!("/spaces/{space_id}"), Some(&device.auth()), None)?;
+        if !info["devices"].is_array() || info["epoch"].as_i64().is_none() {
+            anyhow::bail!(CryptoError("bad space"));
+        }
+        Ok(info)
+    }
+
+    /// What the space says of its account, with accounts on.
+    fn account_of(&self, info: &Value) -> Option<AccountInfo> {
+        if !self.accounts_on() {
+            return None;
+        }
+        AccountInfo::read(&info["account"])
+    }
+
+    /// Walks the key envelopes from this computer's epoch to `target`, one epoch at a time (sync-v1 §3.5), and keeps what it
+    /// opened. The caller holds the sync lock.
+    pub(crate) fn catch_up_locked(&self, device: &Device, target: i64, rotation_due: bool) -> Result<Walk> {
+        let mut space = self.space_now()?;
         let key = device.key().ok_or_else(|| anyhow::anyhow!("no device key"))?;
         while space.epoch < target {
             let next = space.epoch + 1;
-            let env = match call("GET", &format!("/spaces/{}/key/{next}", space.id), Some(&device.auth()), None) {
-                Ok((_, body)) => serde_json::from_value::<Envelope>(body["ct"].clone())?,
-                Err(e) if code_of(&e) == Some("no_key") => return Ok(false),
+            let env = match self.call("GET", &format!("/spaces/{}/key/{next}", space.id), Some(&device.auth()), None) {
+                Ok((_, body)) => serde_json::from_value::<Envelope>(body["ct"].clone()).ok(),
+                Err(e) if code_of(&e) == Some("no_key") => {
+                    return Ok(if rotation_due && next == target { Walk::Waiting } else { Walk::Broken });
+                }
                 Err(e) => return Err(e),
             };
-            let prev = unb64(space.keys.get(&space.epoch).map(String::as_str).unwrap_or_default())?;
-            let (k, epoch, _) = open_key_envelope(&env, &space.id, &device.id, &key, &prev, space.epoch)?;
+            let opened = env.and_then(|env| {
+                let prev = space.key_at(space.epoch)?;
+                open_key_envelope(&env, &space.id, &device.id, &key, &prev, space.epoch).ok()
+            });
+            let Some((k, epoch, _)) = opened else { return Ok(Walk::Broken) };
             space.keys.insert(epoch, b64u(&k));
             space.epoch = epoch;
         }
-        let keep_from = space.epoch - 1;
-        space.keys.retain(|e, _| *e >= keep_from);
-        Ok(true)
+        space.trim_keys();
+        self.put_space(space);
+        Ok(Walk::Done)
+    }
+
+    /// "Can't read your other devices: link again": leave the space (best effort) and forget it.
+    fn drop_broken(&self, device: &Device, space_id: &str) {
+        let _ = self.call("DELETE", &format!("/spaces/{space_id}/devices/me"), Some(&device.auth()), None);
+        self.forget(true);
+    }
+
+    /// Walks this computer's keys up to `epoch` (the remote heard of a rotation): the space as kept afterwards.
+    pub(crate) fn advance(&self, epoch: i64) -> Option<Space> {
+        let _op = self.op();
+        let (device, space) = self.linked()?;
+        if epoch > space.epoch {
+            match self.catch_up_locked(&device, epoch, true) {
+                Ok(Walk::Done) | Ok(Walk::Waiting) | Err(_) => {}
+                // A step that doesn't open: the space is read again, which drops the link if it is past saving.
+                Ok(Walk::Broken) => {
+                    let _ = self.refresh_locked();
+                }
+            }
+        }
+        self.linked().map(|(_, s)| s)
+    }
+
+    /// Brings this computer to the space's epoch and makes a due rotation (with accounts on; without, rotations are left to
+    /// the phone, as before). The space as it now is, or None when the link was dropped or must wait. The caller holds the
+    /// sync lock.
+    pub(crate) fn settle_locked(&self, device: &Device, info: Value) -> Result<Option<Value>> {
+        let mut info = info;
+        for _ in 0..ATTEMPTS {
+            let space = self.space_now()?;
+            let epoch = info["epoch"].as_i64().unwrap_or(space.epoch);
+            let due = info["rotationDue"].as_bool() == Some(true);
+            if epoch > space.epoch {
+                match self.catch_up_locked(device, epoch, due)? {
+                    Walk::Done => {}
+                    Walk::Waiting => {
+                        self.inner().problem = Some("Finishing the link. This takes a moment.".into());
+                        return Ok(None);
+                    }
+                    Walk::Broken => {
+                        self.drop_broken(device, &space.id);
+                        return Ok(None);
+                    }
+                }
+            }
+            if !due || !self.accounts_on() {
+                return Ok(Some(info));
+            }
+            self.rotate_once_locked(device, &info)?;
+            info = self.info(device, &space.id)?;
+        }
+        Ok(Some(info))
+    }
+
+    /// A listed device's label, opened under the data key of its epoch, checked against the pinned key.
+    fn label_for(&self, space: &Space, me: &Device, d: &Value) -> (Option<Label>, Status) {
+        let id = d["id"].as_str().unwrap_or_default();
+        if id == me.id {
+            return (Some(me.label()), Status::Ok);
+        }
+        let pinned = space.roster.get(id);
+        let env = serde_json::from_value::<Envelope>(d["labelCt"].clone()).ok();
+        let Some((env, key)) = env.and_then(|env| space.data_key_at(env.e).map(|k| (env, k))) else {
+            // A label under a key this computer no longer has: the roster still holds what it once opened for this id.
+            return match pinned {
+                Some(p) => (
+                    Some(Label { name: p.name.clone(), kind: p.kind.clone(), device_id: id.into(), public: unb64(&p.public).unwrap_or_default() }),
+                    Status::Ok,
+                ),
+                None => (None, Status::Unverified),
+            };
+        };
+        let Some(label) = open(&key, &space.id, &place::label(id), &env).ok().and_then(|doc| read_label(&doc, id).ok()) else {
+            return (None, Status::Unverified);
+        };
+        if label.kind != d["type"].as_str().unwrap_or_default() {
+            return (None, Status::Unverified);
+        }
+        if pinned.is_some_and(|p| p.public != b64u(&label.public)) {
+            return (Some(label), Status::KeyChanged);
+        }
+        (Some(label), Status::Ok)
+    }
+
+    /// Opens every label, pins new keys, drops roster entries of devices that left, and shows the list. The caller holds the
+    /// sync lock.
+    pub(crate) fn show_locked(&self, device: &Device, info: &Value) -> Result<()> {
+        let mut space = self.space_now()?;
+        let mut roster = BTreeMap::new();
+        let mut devices = Vec::new();
+        for d in info["devices"].as_array().cloned().unwrap_or_default() {
+            let id = d["id"].as_str().unwrap_or_default().to_string();
+            let kind = d["type"].as_str().unwrap_or_default().to_string();
+            let (label, status) = self.label_for(&space, device, &d);
+            let pinned = space.roster.get(&id).cloned();
+            match (&label, status) {
+                (Some(l), Status::Ok) => {
+                    let public = pinned.as_ref().map(|p| p.public.clone()).unwrap_or_else(|| b64u(&l.public));
+                    roster.insert(id.clone(), RosterEntry { kind: l.kind.clone(), name: l.name.clone(), public });
+                }
+                _ => {
+                    if let Some(p) = &pinned {
+                        roster.insert(id.clone(), p.clone());
+                    }
+                }
+            }
+            let me = id == device.id;
+            let name = if me {
+                device.name.clone()
+            } else {
+                label.as_ref().map(|l| l.name.clone()).or_else(|| pinned.as_ref().map(|p| p.name.clone())).unwrap_or_else(|| {
+                    match kind.as_str() {
+                        "phone" => "Phone",
+                        "desktop" => "Computer",
+                        _ => "Browser",
+                    }
+                    .into()
+                })
+            };
+            devices.push(DeviceView {
+                id,
+                kind,
+                name,
+                me,
+                status,
+                last_seen_at: d["lastSeenAt"].as_i64().unwrap_or(0),
+                added_at: d["addedAt"].as_i64().unwrap_or(0),
+            });
+        }
+        // Phones first; this computer first among its kind; then in the order they were added.
+        devices.sort_by(|a, b| {
+            let rank = |d: &DeviceView| (d.kind != "phone", !d.me, d.added_at);
+            rank(a).cmp(&rank(b))
+        });
+        space.roster = roster;
+        // The roster is read: the members a sign-in kept until now have done their work.
+        space.members = None;
+        let account_info = self.account_of(info);
+        self.with_kept(|kept| {
+            let id = space.id.clone();
+            kept.space = Some(space);
+            account::seen(kept, &id, account_info.as_ref());
+        });
+        let mut inner = self.inner();
+        inner.devices = devices;
+        inner.account_info = account_info;
+        Ok(())
+    }
+
+    /// One rotation attempt from `info` (sync-v1 §3.5; the web's `rotateOnce`): every listed device this computer can't seal
+    /// to (no label it can open, a changed key) is removed first; then a new key for epoch + 1, sealed to each device's
+    /// pinned key with the proof under the current key, every label and the config sealed again under it. In an account's
+    /// space only with the account's current key, and sealed to the account too (`envelopes.acct`, `accountEpoch`). No
+    /// snapshot inline: with old data on the server the space reports `compactDue`, and a device that still holds the old key
+    /// writes one. `409 devices_changed`, `409 epoch` and `409 account_envelope` return to the caller, which reads the space
+    /// again. The caller holds the sync lock.
+    fn rotate_once_locked(&self, device: &Device, info: &Value) -> Result<()> {
+        let space = self.space_now()?;
+        let account_info = self.account_of(info);
+        if let Some(ai) = &account_info
+            && !self.with_kept(|kept| account::holds(kept, &space.id, ai.key_epoch))
+        {
+            return Err(CantRotate(FINISH_HERE).into());
+        }
+        let mut sealable: Vec<(String, Label, Vec<u8>)> = Vec::new();
+        let mut removed = false;
+        for d in info["devices"].as_array().cloned().unwrap_or_default() {
+            let id = d["id"].as_str().unwrap_or_default().to_string();
+            if id == device.id {
+                sealable.push((id, device.label(), device.pub_bytes()));
+                continue;
+            }
+            match self.label_for(&space, device, &d) {
+                (Some(label), Status::Ok) => {
+                    let public = space.roster.get(&id).and_then(|p| unb64(&p.public).ok()).unwrap_or_else(|| label.public.clone());
+                    sealable.push((id, label, public));
+                }
+                _ => {
+                    match self.call("DELETE", &format!("/spaces/{}/devices/{id}", space.id), Some(&device.auth()), None) {
+                        Ok(_) => {}
+                        Err(e) if code_of(&e) == Some("not_found") => {}
+                        Err(e) => return Err(e),
+                    }
+                    removed = true;
+                }
+            }
+        }
+        if removed {
+            // The list changed: the caller reads it again.
+            return Ok(());
+        }
+        let k = random_bytes(32);
+        let epoch = space.epoch + 1;
+        let prev = space.key_at(space.epoch).ok_or_else(|| anyhow::anyhow!("no key for the space's epoch"))?;
+        let members = sorted_ids(&sealable.iter().map(|(id, _, _)| id.clone()).collect::<Vec<_>>());
+        let next_data = data_key(&k, &space.id);
+        let mut envelopes = Map::new();
+        let mut labels = Map::new();
+        for (id, label, public) in &sealable {
+            let env = seal_key_envelope(&k, &space.id, epoch, id, public, &members, &prev)?;
+            envelopes.insert(id.clone(), serde_json::to_value(env)?);
+            labels.insert(id.clone(), serde_json::to_value(seal(&next_data, &space.id, epoch, &place::label(id), &label_doc(label))?)?);
+        }
+        let mut body = json!({ "epoch": epoch, "labels": labels });
+        if let Some(ai) = &account_info {
+            let sealed = { self.inner().kept.clone() };
+            let Some(env) = account::seal(&sealed, &space.id, epoch, &k, &members, ai.key_epoch)? else {
+                return Err(CantRotate(FINISH_HERE).into());
+            };
+            envelopes.insert(stash_core::link::account::ACCOUNT_KEY_ID.into(), serde_json::to_value(env)?);
+            body["accountEpoch"] = json!(ai.key_epoch);
+        }
+        body["envelopes"] = Value::Object(envelopes);
+        let (status, cfg) = self.call("GET", &format!("/spaces/{}/slots/config", space.id), Some(&device.auth()), None)?;
+        if status == 200 && !cfg["env"].is_null() {
+            // A config this computer can't open (a key it doesn't hold, bad gzip or JSON) must not block the rotation for good:
+            // it is replaced by the default, every kind off, with a fresh stamp.
+            let doc = serde_json::from_value::<Envelope>(cfg["env"].clone())
+                .ok()
+                .and_then(|env| open(&space.data_key_at(env.e)?, &space.id, place::CONFIG, &env).ok())
+                .unwrap_or_else(|| default_mirror_config(&device.id, self.server_now()));
+            body["config"] = serde_json::to_value(seal(&next_data, &space.id, epoch, place::CONFIG, &doc)?)?;
+        }
+        match self.call("POST", &format!("/spaces/{}/rotate", space.id), Some(&device.auth()), Some(&body)) {
+            Ok(_) => {}
+            Err(e) if matches!(code_of(&e), Some("devices_changed" | "epoch" | "account_envelope")) => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        let mut next = space.clone();
+        next.keys.insert(epoch, b64u(&k));
+        next.epoch = epoch;
+        next.trim_keys();
+        next.roster = sealable
+            .iter()
+            .map(|(id, label, public)| {
+                (id.clone(), RosterEntry { kind: label.kind.clone(), name: label.name.clone(), public: b64u(public) })
+            })
+            .collect();
+        self.put_space(next);
+        Ok(())
+    }
+
+    /// A write sealed under the current key: rotates first on `409 rotation_due`, walks keys on `409 epoch`, then again.
+    fn sealed_write_locked(&self, device: &Device, write: impl Fn(&Space) -> Result<()>) -> Result<()> {
+        for attempt in 0..ATTEMPTS {
+            let space = self.space_now()?;
+            match write(&space) {
+                Ok(()) => return Ok(()),
+                Err(e) if attempt + 1 < ATTEMPTS && matches!(code_of(&e), Some("rotation_due" | "epoch")) => {
+                    let info = self.info(device, &space.id)?;
+                    if self.settle_locked(device, info)?.is_none() {
+                        return Ok(());
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     /// Reads the space again (the remote heard of a device it doesn't know, or was refused).
@@ -590,78 +1096,116 @@ impl Link {
         self.refresh()
     }
 
-    /// Reads the space: walks keys forward, opens every device's label (pinning new keys), and shows the list.
-    fn refresh(&self) -> Result<()> {
-        let Some((device, mut space)) = self.linked() else { return Ok(()) };
-        let info = match call("GET", &format!("/spaces/{}", space.id), Some(&device.auth()), None) {
-            Ok((_, info)) => info,
-            Err(e) if code_of(&e) == Some("revoked") => {
-                self.forget();
-                return Ok(());
-            }
+    /// Reads the space: walks keys forward, rotates when due, opens every device's label (pinning new keys), shows the list.
+    pub(crate) fn refresh(&self) -> Result<()> {
+        self.guarded(|| self.refresh_locked())
+    }
+
+    /// [`Link::refresh`] for a caller that holds the sync lock.
+    pub(crate) fn refresh_locked(&self) -> Result<()> {
+        let Some((device, space)) = self.linked() else {
+            let mut inner = self.inner();
+            inner.devices.clear();
+            inner.account_info = None;
+            return Ok(());
+        };
+        let read = self.info(&device, &space.id)?;
+        let (info, waits) = match self.settle_locked(&device, read) {
+            Ok(info) => (info, None),
+            // This computer can't rotate there: the list still shows, with what to do about it.
+            Err(e) if e.downcast_ref::<CantRotate>().is_some() => (Some(self.info(&device, &space.id)?), Some(message_of(&e))),
             Err(e) => return Err(e),
         };
-        let epoch = info["epoch"].as_i64().unwrap_or(space.epoch);
-        if epoch > space.epoch && !self.catch_up(&device, &mut space, epoch)? {
-            if info["rotationDue"].as_bool() != Some(true) {
-                // No key for this computer: it can't read the space any more. Leave it, to be linked again.
-                let _ = call("DELETE", &format!("/spaces/{}/devices/me", space.id), Some(&device.auth()), None);
-                self.forget();
-                return Ok(());
-            }
-            self.inner.lock().unwrap().problem = Some("Finishing the link. This takes a moment.".into());
+        let Some(info) = info else { return Ok(()) };
+        self.show_locked(&device, &info)?;
+        if let Some(waits) = waits {
+            self.inner().problem = Some(waits);
         }
-        let mut roster = BTreeMap::new();
-        let mut devices = Vec::new();
-        for d in info["devices"].as_array().cloned().unwrap_or_default() {
-            let id = d["id"].as_str().unwrap_or_default().to_string();
-            let kind = d["type"].as_str().unwrap_or_default().to_string();
-            let last_seen_at = d["lastSeenAt"].as_i64().unwrap_or(0);
-            if id == device.id {
-                devices.push(DeviceView { id, kind, name: device.name.clone(), me: true, status: "ok", last_seen_at });
-                roster.insert(device.id.clone(), RosterEntry { kind: "desktop".into(), name: device.name.clone(), public: device.public.clone() });
-                continue;
-            }
-            let pinned = space.roster.get(&id).cloned();
-            let label = serde_json::from_value::<Envelope>(d["labelCt"].clone()).ok().and_then(|env| {
-                let key = space.data_key_at(env.e)?;
-                read_label(&open(&key, &space.id, &place::label(&id), &env).ok()?, &id).ok()
-            });
-            let (status, name) = match (&label, &pinned) {
-                (Some(l), Some(p)) if b64u(&l.public) != p.public => ("keyChanged", l.name.clone()),
-                (Some(l), _) if l.kind != kind => ("unverified", l.name.clone()),
-                (Some(l), p) => {
-                    let public = p.as_ref().map(|p| p.public.clone()).unwrap_or_else(|| b64u(&l.public));
-                    roster.insert(id.clone(), RosterEntry { kind: l.kind.clone(), name: l.name.clone(), public });
-                    ("ok", l.name.clone())
-                }
-                (None, Some(p)) => {
-                    roster.insert(id.clone(), p.clone());
-                    ("ok", p.name.clone())
-                }
-                (None, None) => ("unverified", if kind == "phone" { "Phone".into() } else { "Browser".into() }),
-            };
-            devices.push(DeviceView { id, kind, name, me: false, status, last_seen_at });
-        }
-        space.roster = roster;
-        self.put_space(space);
-        let mut inner = self.inner.lock().unwrap();
-        inner.devices = devices;
         Ok(())
     }
 
-    fn unlink(&self) -> Result<()> {
+    /// Signs another device out: it is cut off at once, then the key is rotated so it can't read what comes next (by this
+    /// computer when it may: otherwise another device finishes it).
+    fn remove(&self, id: &str) -> Result<()> {
+        self.guarded(|| {
+            let Some((device, space)) = self.linked() else { return Ok(()) };
+            if id == device.id {
+                return Ok(());
+            }
+            match self.call("DELETE", &format!("/spaces/{}/devices/{id}", space.id), Some(&device.auth()), None) {
+                Ok(_) => {}
+                Err(e) if code_of(&e) == Some("not_found") => {}
+                Err(e) => return Err(e),
+            }
+            let info = self.info(&device, &space.id)?;
+            let waits = match self.settle_locked(&device, info) {
+                Ok(_) => None,
+                Err(e) if e.downcast_ref::<CantRotate>().is_some() => Some(OTHER_FINISHES),
+                Err(e) => return Err(e),
+            };
+            if self.linked().is_some() {
+                self.show_locked(&device, &self.info(&device, &space.id)?)?;
+            }
+            if let Some(waits) = waits {
+                self.inner().problem = Some(waits.into());
+            }
+            Ok(())
+        })
+    }
+
+    /// Renames this computer: its label, sealed again under the current key (`PUT …/devices/me/label`).
+    fn rename(&self, name: &str) -> Result<()> {
+        self.guarded(|| {
+            let Some((device, space)) = self.linked() else { return Ok(()) };
+            let renamed = Device { name: clean_name(name, &device.name), ..device.clone() };
+            self.sealed_write_locked(&device, |space| {
+                let k = space.key_at(space.epoch).ok_or_else(|| anyhow::anyhow!("no key for the space's epoch"))?;
+                let label_ct = renamed.label_ct(&space.id, space.epoch, &k)?;
+                self.call("PUT", &format!("/spaces/{}/devices/me/label", space.id), Some(&device.auth()), Some(&json!({ "labelCt": label_ct })))?;
+                Ok(())
+            })?;
+            self.with_kept(|kept| {
+                kept.device = Some(renamed.clone());
+                if let Some(s) = kept.space.as_mut() {
+                    s.roster.insert(renamed.id.clone(), renamed.roster_entry());
+                }
+            });
+            if self.linked().is_some() {
+                self.show_locked(&renamed, &self.info(&renamed, &space.id)?)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Leaves the space; the library stays as it is. The caller holds the sync lock.
+    pub(crate) fn unlink_locked(&self) -> Result<()> {
         if let Some((device, space)) = self.linked() {
-            match call("DELETE", &format!("/spaces/{}/devices/me", space.id), Some(&device.auth()), None) {
+            match self.call("DELETE", &format!("/spaces/{}/devices/me", space.id), Some(&device.auth()), None) {
                 Ok(_) => {}
                 Err(e) if code_of(&e) == Some("revoked") => {}
                 Err(e) => return Err(e),
             }
         }
-        self.forget();
-        self.inner.lock().unwrap().pair = PairStep::Idle;
+        self.forget(false);
+        self.inner().pair = PairStep::Idle;
         Ok(())
     }
+
+    fn unlink(&self) -> Result<()> {
+        self.guarded(|| self.unlink_locked())
+    }
+}
+
+/// The mirror settings with every kind off (sync-v1 §5.2), stamped `wall`: what replaces a config nobody can open.
+pub(crate) fn default_mirror_config(device_id: &str, wall: i64) -> Value {
+    json!({
+        "kind": "stash-mirror-config",
+        "v": 1,
+        "at": [wall, 0, device_id],
+        "likes": { "dir": "off" },
+        "plays": { "dir": "off" },
+        "playlists": { "dir": "off", "ids": [], "newOnes": false },
+    })
 }
 
 // ------------------------------------------------------------------------------------------------ routes
@@ -673,15 +1217,24 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
     let link = &state.link;
     let method = request.method().clone();
     let offline = state.offline.load(Ordering::Relaxed);
-    let busy_reply = |link: &Arc<Link>, e: anyhow::Error| {
-        link.inner.lock().unwrap().problem = Some(message_of(&e));
+    let accounts = link.accounts_on();
+    let after = |link: &Arc<Link>, done: Result<()>| {
+        if let Err(e) = done {
+            link.inner().problem = Some(message_of(&e));
+        }
         reply_json(200, link.view())
     };
     Ok(Some(match (method, path) {
         (Method::Get, "/api/link") => reply_json(200, link.view()),
         (Method::Post, "/api/link/pair") if offline => {
-            link.inner.lock().unwrap().pair =
+            link.inner().pair =
                 PairStep::Error { message: "Stash is set to work offline. Linking your phone needs the internet.".into() };
+            reply_json(200, link.view())
+        }
+        // Signed in to an account: a code would have this computer join whichever phone scans it and leave the account's
+        // space. A phone is added by signing in there instead (D16).
+        (Method::Post, "/api/link/pair") if accounts && link.inner().kept.account.is_some() => {
+            link.inner().pair = PairStep::Error { message: "To use a phone as the remote, sign in to your Stash on it.".into() };
             reply_json(200, link.view())
         }
         (Method::Post, "/api/link/pair") => {
@@ -700,17 +1253,58 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
             link.start(0);
             reply_json(200, link.view())
         }
-        (Method::Post, "/api/link/refresh") => {
-            link.inner.lock().unwrap().problem = None;
-            match link.refresh() {
-                Ok(()) => reply_json(200, link.view()),
-                Err(e) => busy_reply(link, e),
-            }
+        (Method::Post, "/api/link/refresh") => after(link, link.refresh()),
+        (Method::Post, "/api/link/unlink") => after(link, link.unlink()),
+        (Method::Post, "/api/link/rename") if accounts => {
+            let body = crate::serve::body_json(request)?;
+            let name = body["name"].as_str().unwrap_or_default().to_string();
+            after(link, link.rename(&name))
         }
-        (Method::Post, "/api/link/unlink") => match link.unlink() {
-            Ok(()) => reply_json(200, link.view()),
-            Err(e) => busy_reply(link, e),
-        },
+        (Method::Post, "/api/link/remove") if accounts => {
+            let body = crate::serve::body_json(request)?;
+            let id = body["id"].as_str().unwrap_or_default().to_string();
+            after(link, link.remove(&id))
+        }
+        (Method::Post, "/api/link/notice/seen") if accounts => {
+            link.notice_seen();
+            reply_json(200, link.view())
+        }
         _ => return Ok(None),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn at_most_the_newest_keys_are_kept() {
+        let me = Device::new("Stash on test".into());
+        let keys: BTreeMap<i64, Vec<u8>> = (1..=40).map(|e| (e, vec![e as u8; 32])).collect();
+        let mut space = Space::new("s_test", 40, &keys, &me);
+        space.trim_keys();
+        assert_eq!(space.keys.len(), KEPT_EPOCHS);
+        assert_eq!(space.keys.keys().next(), Some(&(40 - KEPT_EPOCHS as i64 + 1)));
+        assert_eq!(space.key_at(40), Some(vec![40u8; 32]));
+        assert_eq!(space.key_at(8), None);
+    }
+
+    #[test]
+    fn a_kept_link_from_before_accounts_still_reads() {
+        // What an earlier build wrote: no account, no members, no notice.
+        let me = Device::new("Stash on test".into());
+        let space = Space::new("s_test", 3, &BTreeMap::from([(2, vec![2u8; 32]), (3, vec![3u8; 32])]), &me);
+        let mut old = serde_json::to_value(Kept { device: Some(me), space: Some(space), ..Kept::default() }).unwrap();
+        assert!(old.get("account").is_none() && old["space"].get("members").is_none() && old.get("signed_out").is_none());
+        old["space"]["keys"] = json!({ "2": b64u(&[2u8; 32]), "3": b64u(&[3u8; 32]) });
+        let kept: Kept = serde_json::from_value(old).unwrap();
+        assert!(kept.account.is_none() && !kept.signed_out);
+        assert_eq!(kept.space.unwrap().key_at(2), Some(vec![2u8; 32]));
+    }
+
+    #[test]
+    fn the_live_socket_is_where_the_service_is() {
+        assert_eq!(ws_of("https://sync.example.test/"), "wss://sync.example.test");
+        assert_eq!(ws_of("http://127.0.0.1:8796"), "ws://127.0.0.1:8796");
+    }
 }

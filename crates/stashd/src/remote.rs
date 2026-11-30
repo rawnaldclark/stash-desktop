@@ -135,12 +135,6 @@ struct Session<'s> {
     seek_after_start: Option<(u64, Instant)>,
 }
 
-fn sync_ws(space_id: &str) -> String {
-    let base = std::env::var("STASH_SYNC_URL").unwrap_or_else(|_| "https://sync.stashfm.app".into());
-    let ws = base.replacen("https://", "wss://", 1).replacen("http://", "ws://", 1);
-    format!("{ws}/v1/spaces/{space_id}/ws")
-}
-
 /// Opens a WebSocket to `address` (ws or wss), reads timing out every 250 ms.
 fn connect(address: &str) -> Result<WebSocket<Conn>, String> {
     let url = url::Url::parse(address).map_err(|_| "a wrong address".to_string())?;
@@ -173,7 +167,7 @@ fn sid() -> String {
 impl<'s> Session<'s> {
     fn open(state: &'s State, player: &'s Player, device: Device, space: Space) -> Result<Session<'s>, String> {
         let generation = state.link.changed.load(Ordering::SeqCst);
-        let mut socket = connect(&sync_ws(&space.id))?;
+        let mut socket = connect(&state.link.ws_url(&space.id))?;
         socket
             .send(Message::text(json!({ "t": "hello", "device": device.id, "token": device.token }).to_string()))
             .map_err(|e| e.to_string())?;
@@ -285,13 +279,22 @@ impl<'s> Session<'s> {
                     self.catch_up(epoch);
                 }
             }
-            // A rotation the server says happened: walk the keys and say the state again. (A rotation that is due is the
-            // phone's to make; a command to a phone that went needs nothing.)
+            // A rotation the server says happened: walk the keys and say the state again. (A command to a phone that went
+            // needs nothing.)
             "error" if f["code"] == "epoch" => {
                 if let Some(epoch) = f["epoch"].as_i64() {
                     self.catch_up(epoch);
                     self.due = Some(Instant::now());
                 }
+            }
+            // A device was removed and the key not yet rotated. Before accounts that was the phone's to make; with them this
+            // computer manages the space's devices too, and the link makes it when it may (a new key comes as `epoch`).
+            "error" if f["code"] == "rotation_due" && self.state.link.accounts_on() => {
+                let _ = self.state.link.check();
+                if let Some((_, space)) = self.state.link.linked() {
+                    self.adopt(space);
+                }
+                self.due = Some(Instant::now());
             }
             _ => {}
         }
@@ -302,12 +305,16 @@ impl<'s> Session<'s> {
         if epoch <= self.space.epoch {
             return;
         }
-        let mut space = self.space.clone();
-        if let Ok(true) = self.state.link.catch_up(&self.device, &mut space, epoch) {
-            self.state.link.put_space(space.clone());
+        if let Some(space) = self.state.link.advance(epoch) {
+            self.adopt(space);
+        }
+    }
+
+    /// The space as the link now keeps it, when it is still this socket's: a new key changes nothing else, so the socket
+    /// carries on. (Another space, or none, bumps the link's change counter and the socket is opened again.)
+    fn adopt(&mut self, space: Space) {
+        if space.id == self.space.id && space.epoch >= self.space.epoch {
             self.space = space;
-            // Keeping the new key changes nothing else: this socket carries on.
-            self.generation = self.state.link.changed.load(Ordering::SeqCst);
         }
     }
 

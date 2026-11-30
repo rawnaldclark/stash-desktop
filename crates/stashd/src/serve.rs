@@ -1594,6 +1594,25 @@ impl Core {
         self
     }
 
+    /// The sync service at `base` (its calls and its live socket) in place of the one `STASH_SYNC_URL` names or
+    /// sync.stashfm.app: a test's stand-in, or one run on this computer (see [`crate::link`]).
+    pub fn with_sync(self, base: &str) -> Self {
+        self.state.link.use_service(base);
+        self
+    }
+
+    /// Calls to the sync service through `transport` (a test's, that loses answers on purpose), the live socket at `base`.
+    pub fn with_sync_transport(self, transport: Arc<dyn stash_core::link::transport::Transport>, base: &str) -> Self {
+        self.state.link.use_transport(transport, base);
+        self
+    }
+
+    /// Stash accounts on or off, whatever this build says (`STASH_ACCOUNTS`): a test's.
+    pub fn with_accounts(self, on: bool) -> Self {
+        self.state.link.set_accounts(on);
+        self
+    }
+
     /// Reads Stash's config (which names Stash's Tidal) at `url`, checked with `public_key`, in place of the one this
     /// build names: a test's, or another to try.
     pub fn with_stash_config(self, url: &str, public_key: &str) -> Self {

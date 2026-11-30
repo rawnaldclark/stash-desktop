@@ -9,6 +9,7 @@
 //! - [`passwords`]: the password rules.
 //! - [`mirror`]: the mirror's rules (clocks first).
 //! - [`remote`]: what this computer says it plays, and the phone's commands.
+//! - [`transport`]: one call to the sync service, and the clock samples.
 
 pub mod account;
 pub mod crypto;
@@ -16,3 +17,4 @@ pub mod keys;
 pub mod mirror;
 pub mod passwords;
 pub mod remote;
+pub mod transport;
