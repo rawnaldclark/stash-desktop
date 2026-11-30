@@ -21,6 +21,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 stash-core = { version = "0.1.0", path = "../stash-core" }
 stash-mornye = { version = "0.1.0", path = "../stash-mornye" }
+stash-tuning = { version = "0.1.0", path = "../stash-tuning" }
 tiny_http = "0.12.0"
 tungstenite = { version = "0.27", default-features = false, features = ["handshake"] }
 ureq = "3.5.2"

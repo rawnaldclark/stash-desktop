@@ -2,6 +2,7 @@
 //! shell talks to, and has the tools the measurements are made with.
 
 mod output_check;
+mod retune;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -20,6 +21,23 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Retune a WAV file to another A (Tuning), the way the phone does: glide, Signalsmith stage, limiter. The output
+    /// lines up with the input and is as long, as 32-bit float WAV.
+    Retune {
+        /// The WAV to read (8/16/24/32-bit integer or 32-bit float).
+        input: PathBuf,
+        /// The WAV to write.
+        output: PathBuf,
+        /// The reference A in Hz, 392 to 494 (440 leaves the music as it is).
+        #[arg(long, default_value_t = 440.0)]
+        hz: f64,
+        /// How far the song itself sits from the 440 grid, in cents (-50 to 50); 0 for a standard recording.
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        cents: f64,
+        /// Keep the engine's delay (the output is that much longer and later) instead of cutting it off.
+        #[arg(long)]
+        keep_latency: bool,
+    },
     /// Make a library of made-up tracks (the same for the same seed) to measure with.
     Synth {
         /// The database file to create. It must not exist yet.
@@ -247,6 +265,13 @@ fn import(db: &Path, file: &Path) -> Result<()> {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Retune {
+            input,
+            output,
+            hz,
+            cents,
+            keep_latency,
+        } => retune::run(&input, &output, hz, cents, keep_latency),
         Command::Synth { db, tracks, seed } => synth_library(&db, tracks, seed),
         Command::Bench { db, json } => bench(&db, json),
         Command::CheckAddon { link, query } => check_addon(&link, &query),
