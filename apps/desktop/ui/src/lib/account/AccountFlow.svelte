@@ -201,7 +201,8 @@
 	async function warnSkip() {
 		skipAsk = true;
 		await tick();
-		document.querySelector('dialog.af .af-caution')?.scrollIntoView({ block: 'nearest' });
+		// 'end' with the warning's scroll margin (the dock's height): above the dock. ('nearest' takes it as in view under the dock.)
+		document.querySelector('dialog.af .af-caution')?.scrollIntoView({ block: 'end' });
 	}
 	function skip() {
 		if (!skipAsk) return void warnSkip();
@@ -860,7 +861,7 @@
 	}
 	/* A window wider than the 520 px column: the art fades out at its sides instead of stopping at a hard edge. */
 	@media (min-width: 521px) and (max-width: 899.98px) {
-		.af-wall, .af-glow { -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 13%, #000 87%, transparent 100%); mask-image: linear-gradient(90deg, transparent 0, #000 13%, #000 87%, transparent 100%); }
+		.af-wall-fade::after, .af-glow-fade::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, #06060c 0, rgb(6 6 12 / 0) 14%, rgb(6 6 12 / 0) 86%, #06060c 100%); }
 	}
 	@media (max-width: 899.98px) and (max-height: 720px) {
 		.af-grow { min-height: 150px; }
