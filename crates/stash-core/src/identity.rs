@@ -52,7 +52,7 @@ pub fn fold(text: &str) -> String {
 
 /// JavaScript's `\s`: its WhiteSpace (tab, vertical tab, form feed, U+FEFF and every space separator) and its line
 /// terminators. Not Rust's `char::is_whitespace`, which takes U+0085 and leaves U+FEFF.
-fn js_space(c: char) -> bool {
+pub(crate) fn js_space(c: char) -> bool {
     matches!(
         c,
         '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'

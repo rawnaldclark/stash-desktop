@@ -5,10 +5,14 @@
 //!
 //! - [`crypto`]: base64url, HKDF, AES-GCM, gzip and envelopes.
 //! - [`keys`]: device keys, labels, the QR link, Kpair and the code, key envelopes.
+//! - [`account`]: a Stash account's secrets: Argon2id, the recovery code, vaults, the account's key envelope.
+//! - [`passwords`]: the password rules.
 //! - [`mirror`]: the mirror's rules (clocks first).
 //! - [`remote`]: what this computer says it plays, and the phone's commands.
 
+pub mod account;
 pub mod crypto;
 pub mod keys;
 pub mod mirror;
+pub mod passwords;
 pub mod remote;

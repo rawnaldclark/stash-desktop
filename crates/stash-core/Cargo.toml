@@ -15,7 +15,10 @@ regex = "1.13.1"
 # Already in the build (rustls uses it): ECDSA P-256 for the signed config, HMAC-SHA256 for Stash's own signature.
 ring = "0.17.14"
 # P-256 key agreement with a key kept between runs (link/keys.rs; ring only does ephemeral ones).
-p256 = { version = "0.13", default-features = false, features = ["ecdh", "std"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdh", "pkcs8", "std"] }
+# Stash accounts (link/account.rs): Argon2id (RFC 9106, version 0x13) derives the keys a password opens; secrets are wiped.
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
+zeroize = "1"
 rusqlite = { version = "0.42.0", features = ["bundled", "functions"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

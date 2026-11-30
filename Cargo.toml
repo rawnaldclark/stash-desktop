@@ -13,6 +13,14 @@ repository = "https://github.com/rawnaldclark/stash-desktop"
 [profile.dev.package.rquickjs-sys]
 opt-level = 3
 
+# Argon2id (Stash accounts, stash-core link/account.rs) runs 64 MiB derivations: unoptimized, each takes many seconds, too
+# slow for the account tests in a debug build.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"

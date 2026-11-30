@@ -6,7 +6,8 @@ use stash_core::link::crypto::{
     Envelope, MAX_PLAINTEXT, aad, aes_open, b64u, data_key, gunzip, hkdf, open, seal_gz_with, token_hash, unb64,
 };
 use stash_core::link::keys::{
-    KeyPair, open_key_envelope, pair_code, pair_info, pair_key, pair_label_key, qr_link, read_label, read_pair_answer,
+    KeyPair, key_info, open_key_envelope, pair_code, pair_info, pair_key, pair_label_key, proof_input, qr_link, read_label,
+    read_pair_answer, rotate_key, rotation_proof, seal_key_envelope, seal_key_envelope_with, stash_key_doc,
 };
 
 fn vectors() -> Value {
@@ -177,4 +178,41 @@ fn a_key_envelope_after_a_rotation_opens_with_this_device_s_key_and_proves_itsel
     // Under another previous key the proof fails; for another epoch it isn't tried.
     assert!(open_key_envelope(&e, s(r, "spaceId"), s(r, "deviceId"), &device, &[9u8; 32], r["prevEpoch"].as_i64().unwrap()).is_err());
     assert!(open_key_envelope(&e, s(r, "spaceId"), s(r, "deviceId"), &device, &bytes(r, "prevKey"), 7).is_err());
+}
+
+/// The writer's side of the same rotation: this computer seals the fixture's new key to the fixture's device with the fixture's
+/// ephemeral key and nonce, and gets the fixture's envelope (what the phone and the web open).
+#[test]
+fn this_computer_writes_a_rotation_s_key_envelope_byte_for_byte() {
+    let v = vectors();
+    let r = &v["rotation"];
+    let (space, device_id) = (s(r, "spaceId"), s(r, "deviceId"));
+    let epoch = r["epoch"].as_i64().unwrap();
+    let (k, prev) = (bytes(r, "newKey"), bytes(r, "prevKey"));
+    let members: Vec<String> = r["members"].as_array().unwrap().iter().map(|m| m.as_str().unwrap().to_string()).collect();
+    let device = KeyPair::from_secret(&bytes(&r["device"], "d")).unwrap();
+    let eph = KeyPair::from_secret(&bytes(&r["ephemeral"], "d")).unwrap();
+    assert_eq!(b64u(&eph.public), s(&r["ephemeral"], "pub"));
+    assert_eq!(b64u(&eph.ecdh(&device.public).unwrap()), s(r, "shared"));
+    assert_eq!(key_info(space, epoch, device_id, &eph.public, &device.public), s(r, "info"));
+    assert_eq!(b64u(&hkdf(&bytes(r, "shared"), space.as_bytes(), s(r, "info").as_bytes(), 32)), s(r, "key"));
+    assert_eq!(b64u(&rotate_key(&prev, space, r["prevEpoch"].as_i64().unwrap())), s(r, "proofKey"));
+    assert_eq!(proof_input(space, epoch, device_id, &k, &members), s(r, "proofInput"));
+    let proof = rotation_proof(&prev, space, epoch, device_id, &k, &members);
+    assert_eq!(b64u(&proof), s(r, "proof"));
+    // The document it writes is the fixture's, and so are the gzip bytes' contents.
+    let doc = stash_key_doc(epoch, &k, &members, &proof);
+    assert_eq!(doc, serde_json::from_str::<Value>(s(r, "json")).unwrap());
+    assert_eq!(serde_json::from_slice::<Value>(&gunzip(&bytes(r, "gz"), MAX_PLAINTEXT).unwrap()).unwrap(), doc);
+    assert_eq!(aad(space, epoch, s(r, "place")), s(r, "aad"));
+    let sealed = seal_key_envelope_with(&k, space, epoch, device_id, &device.public, &members, &prev, &eph, &bytes(r, "nonce"), Some(&bytes(r, "gz")))
+        .unwrap();
+    assert_eq!(sealed, env(&r["env"]));
+    // Sealed for real (its own ephemeral key, nonce and gzip), it opens on the device with the proof checked.
+    let fresh = seal_key_envelope(&k, space, epoch, device_id, &device.public, &members, &prev).unwrap();
+    let (got, e, m) = open_key_envelope(&fresh, space, device_id, &device, &prev, epoch - 1).unwrap();
+    assert_eq!((got, e, m), (k.clone(), epoch, members.clone()));
+    // Never to a device outside the members, never for epoch 1.
+    assert!(seal_key_envelope(&k, space, epoch, "d_NotAMember0001", &device.public, &members, &prev).is_err());
+    assert!(seal_key_envelope(&k, space, 1, device_id, &device.public, &members, &prev).is_err());
 }
