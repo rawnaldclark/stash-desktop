@@ -30,6 +30,7 @@ use stash_core::link::keys::{
 pub(crate) use stash_core::link::transport::Refused;
 use stash_core::link::transport::{SyncAnswer, SyncClient, SyncError, SyncRequest, Transport, Unreached};
 use tiny_http::{Method, Request};
+use zeroize::Zeroizing;
 
 use crate::account::{self, AccountInfo, AccountRecord};
 use crate::serve::{Reply, State, reply_json};
@@ -192,14 +193,14 @@ impl Space {
         }
     }
     /// The space key of `epoch`.
-    pub(crate) fn key_at(&self, epoch: i64) -> Option<Vec<u8>> {
-        unb64(self.keys.get(&epoch)?).ok()
+    pub(crate) fn key_at(&self, epoch: i64) -> Option<Zeroizing<Vec<u8>>> {
+        unb64(self.keys.get(&epoch)?).ok().map(Zeroizing::new)
     }
     /// The data key of the current epoch.
-    pub(crate) fn data_key(&self) -> Option<Vec<u8>> {
+    pub(crate) fn data_key(&self) -> Option<Zeroizing<Vec<u8>>> {
         self.data_key_at(self.epoch)
     }
-    pub(crate) fn data_key_at(&self, epoch: i64) -> Option<Vec<u8>> {
+    pub(crate) fn data_key_at(&self, epoch: i64) -> Option<Zeroizing<Vec<u8>>> {
         Some(data_key(&self.key_at(epoch)?, &self.id))
     }
     /// At most [`KEPT_EPOCHS`] keys, the newest.
@@ -287,7 +288,7 @@ pub(crate) struct DeviceView {
 /// The phone's answer, held until the listener clicks Link (nothing of it is kept before).
 struct Answer {
     pair_id: String,
-    kpair: Vec<u8>,
+    kpair: Zeroizing<Vec<u8>>,
     phone: Label,
     space: stash_core::link::keys::SpaceGrant,
 }
@@ -1449,7 +1450,7 @@ impl Link {
             // The list changed: the caller reads it again.
             return Ok(());
         }
-        let k = random_bytes(32);
+        let k = Zeroizing::new(random_bytes(32));
         let epoch = space.epoch + 1;
         let prev = space.key_at(space.epoch).ok_or_else(|| anyhow::anyhow!("no key for the space's epoch"))?;
         let members = sorted_ids(&sealable.iter().map(|(id, _, _)| id.clone()).collect::<Vec<_>>());
@@ -1936,7 +1937,7 @@ mod tests {
         space.trim_keys();
         assert_eq!(space.keys.len(), KEPT_EPOCHS);
         assert_eq!(space.keys.keys().next(), Some(&(40 - KEPT_EPOCHS as i64 + 1)));
-        assert_eq!(space.key_at(40), Some(vec![40u8; 32]));
+        assert_eq!(space.key_at(40).map(|k| k.to_vec()), Some(vec![40u8; 32]));
         assert_eq!(space.key_at(8), None);
     }
 
@@ -1950,7 +1951,7 @@ mod tests {
         old["space"]["keys"] = json!({ "2": b64u(&[2u8; 32]), "3": b64u(&[3u8; 32]) });
         let kept: Kept = serde_json::from_value(old).unwrap();
         assert!(kept.account.is_none() && !kept.signed_out);
-        assert_eq!(kept.space.unwrap().key_at(2), Some(vec![2u8; 32]));
+        assert_eq!(kept.space.unwrap().key_at(2).map(|k| k.to_vec()), Some(vec![2u8; 32]));
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -1977,7 +1978,7 @@ mod tests {
         let (device, space) = link.linked().expect("still linked after the move");
         let was = before.device.as_ref().unwrap();
         assert_eq!((device.id.as_str(), device.token.as_str()), (was.id.as_str(), was.token.as_str()));
-        assert_eq!(space.key_at(1), Some(vec![1u8; 32]));
+        assert_eq!(space.key_at(1).map(|k| k.to_vec()), Some(vec![1u8; 32]));
         assert!(!dir.join(PLAIN_FILE).exists(), "the plain file goes once the sealed one is written");
         let sealed = std::fs::read(dir.join(SEALED_FILE)).unwrap();
         if cfg!(windows) {
@@ -1988,7 +1989,7 @@ mod tests {
         let again = Link::default();
         again.keep_in(dir.clone());
         let (device, space) = again.linked().unwrap();
-        assert_eq!((device.id, space.epoch, space.key_at(2)), (was.id.clone(), 2, Some(vec![2u8; 32])));
+        assert_eq!((device.id, space.epoch, space.key_at(2).map(|k| k.to_vec())), (was.id.clone(), 2, Some(vec![2u8; 32])));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2101,7 +2102,7 @@ mod tests {
         let phone = Device::new("Test phone".into());
         let answer = Answer {
             pair_id: "p".repeat(22),
-            kpair: vec![7u8; 32],
+            kpair: Zeroizing::new(vec![7u8; 32]),
             phone: Label { name: phone.name.clone(), kind: "phone".into(), device_id: phone.id.clone(), public: phone.pub_bytes() },
             space: stash_core::link::keys::SpaceGrant { id: "s_phones".into(), k: vec![3u8; 32], epoch: 1 },
         };

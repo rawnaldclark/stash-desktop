@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 use super::{AccountRecord, PendingKey, RecordChoice, promoted, reconciled};
 use crate::link::{Device, Link, NOT_KEPT, NotKept, OwnEnding, Refused, Space, code_of, is_answer};
-use crate::serve::{Reply, State, reply_json};
+use crate::serve::{Reply, SecretBody, State, reply_json};
 
 /// Which wording of the listening choice the window shows ("Share my listening" / "Keep it private"), stored with the answer:
 /// the web's, whose words the window uses.
@@ -501,8 +501,9 @@ impl Accounts {
             draft.sent = Some(Sent { name: name.into(), share, space: space_tag, body, fresh });
         }
         let sent = draft.sent.as_ref().expect("set above");
-        let mut body = sent.body.clone();
-        body["authKey"] = json!(b64u(&draft.keys.auth_key));
+        // The proof goes in a copy of the request wiped as it drops.
+        let mut body = SecretBody(sent.body.clone());
+        body.0["authKey"] = json!(b64u(&draft.keys.auth_key));
         let answered = call(link, "POST", "/account", Some(&d.auth()), None, Some(&body));
         drop(body);
         let r = match answered {
@@ -591,7 +592,7 @@ impl Accounts {
             let kdf = start(link, &cur.name)?;
             let rec = derive_recovery(&code, &kdf.salt)?;
             let vault_rc = seal_vault(&rec.rec_wrap, &unb64(&cur.pkcs8)?, &cur.name, VaultKind::Recovery)?;
-            let body = json!({ "recAuth": b64u(&rec.rec_auth), "vaultRc": vault_rc });
+            let body = SecretBody(json!({ "recAuth": b64u(&rec.rec_auth), "vaultRc": vault_rc }));
             call(link, "PUT", "/account/recovery", Some(&d.auth()), Some(&cur.space_id), Some(&body))?;
             put_account(link, &AccountRecord { recovery: true, ..cur });
             Ok(())
@@ -601,7 +602,7 @@ impl Accounts {
     }
 
     /// The code on screen as a text file (the web's `saveCodeFile` words), for the core's save dialog.
-    fn code_file(&self, state: &State) -> Option<String> {
+    fn code_file(&self, state: &State) -> Option<Zeroizing<String>> {
         let code = self.shown.lock().unwrap().clone()?;
         let name = state.link.kept().account.map(|a| a.name).unwrap_or_default();
         Some(code_text(&name, &code))
@@ -662,11 +663,11 @@ impl Accounts {
     fn sign_in_once(&self, link: &Link, name: &str, secret: Secret, proof: &[u8], wrap: &[u8]) -> Result<bool> {
         let d = link.device()?;
         let proof_field = if secret == Secret::Code { "recAuth" } else { "authKey" };
-        let body = json!({
+        let body = SecretBody(json!({
             "name": name,
             proof_field: b64u(proof),
             "device": { "id": d.id, "type": "desktop", "pub": d.public, "tokenHash": d.token_hash() },
-        });
+        }));
         let b = call(link, "POST", "/account/login", None, None, Some(&body))?;
         // The server accepted the proof: what it handed over must now open and prove itself, or nothing is kept or joined.
         let couldnt = || anyhow::Error::from(AccountError::new("failed", COULDNT_OPEN));
@@ -862,7 +863,7 @@ impl Accounts {
             let (a, d, _) = mine(link)?;
             let cur = current(link, &a, &d)?;
             let vault_pw = seal_vault(&keys.wrap_key, &unb64(&cur.pkcs8)?, &cur.name, VaultKind::Password)?;
-            let body = json!({ "kdf": kdf, "authKey": b64u(&keys.auth_key), "vaultPw": vault_pw });
+            let body = SecretBody(json!({ "kdf": kdf, "authKey": b64u(&keys.auth_key), "vaultPw": vault_pw }));
             let r = call(link, "PUT", "/account/password", Some(&d.auth()), Some(&cur.space_id), Some(&body))?;
             // This computer's own change: the time is kept, so it isn't read back as "changed on another device".
             let at = num(&r["pwChangedAt"]).unwrap_or_else(|| link.server_now());
@@ -960,7 +961,7 @@ impl Accounts {
         }
         let pending = rec.pending.clone().expect("set above");
         let account = account_key_from_pkcs8(&unb64(&pending.pkcs8)?)?;
-        let body = json!({
+        let body = SecretBody(json!({
             "pub": b64u(&account.public),
             "kdf": kdf,
             "authKey": b64u(&keys.auth_key),
@@ -968,7 +969,7 @@ impl Accounts {
             // The current key, sealed to the new account key: a sign-in can open the space before this computer rotated.
             "envelope": seal_account_key(&k, &s.id, s.epoch, std::slice::from_ref(&d.id), &account)?,
             "keep": d.id,
-        });
+        }));
         let r = match call(link, "POST", "/account/reset", Some(&d.auth()), Some(&s.id), Some(&body)) {
             Ok(r) => r,
             Err(e) => {
@@ -1017,7 +1018,8 @@ impl Accounts {
             // refusal changed nothing: the mark goes back to what it was (an earlier try's answer may still be lost).
             let before = link.kept().ending;
             link.mark_own_ending(OwnEnding::Delete)?;
-            match call(link, "DELETE", "/account", Some(&d.auth()), Some(&a.space_id), Some(&json!({ "authKey": b64u(&keys.auth_key) }))) {
+            let body = SecretBody(json!({ "authKey": b64u(&keys.auth_key) }));
+            match call(link, "DELETE", "/account", Some(&d.auth()), Some(&a.space_id), Some(&body)) {
                 Ok(_) => {}
                 // No account behind the space any more: an earlier try stopped half way (the account went, the space stayed). The
                 // deletion is done; this computer leaves the space, as the deletion would have taken it.
@@ -1121,10 +1123,15 @@ impl Accounts {
     }
 }
 
-/// The recovery code as a file holds it (the web's words; the Stash name inside, not in the file's name).
-pub(crate) fn code_text(name: &str, code: &str) -> String {
+/// The recovery code as a file holds it (the web's words; the Stash name inside, not in the file's name). Made in room taken at
+/// the start (never moved, its old copy left behind, as it grows), wiped as it drops.
+pub(crate) fn code_text(name: &str, code: &str) -> Zeroizing<String> {
+    use std::fmt::Write as _;
     let advice = "Keep this somewhere safe. With your Stash name, it opens your Stash if you forget your password. Anyone who has it can open your Stash too.";
-    format!("Stash recovery code\n\nStash name: {name}\nRecovery code: {}\n\n{advice}\n", written_code(code).as_str())
+    let written = written_code(code);
+    let mut out = Zeroizing::new(String::with_capacity(64 + name.len() + written.len() + advice.len()));
+    let _ = write!(out, "Stash recovery code\n\nStash name: {name}\nRecovery code: {}\n\n{advice}\n", written.as_str());
+    out
 }
 
 // ------------------------------------------------------------------------------------------------ routes
@@ -1181,7 +1188,7 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
             answer(accounts.save_code(state, typed.as_deref().map(String::as_str)))
         }
         (Method::Post, "/api/account/recovery/file") => {
-            let Some(text) = accounts.code_file(state).map(Zeroizing::new) else {
+            let Some(text) = accounts.code_file(state) else {
                 return Ok(Some(AccountError::new("failed", FAILED).reply()));
             };
             let saved = match accounts.code_file_target() {

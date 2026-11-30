@@ -25,7 +25,7 @@ use super::crypto::{
     CryptoError, Envelope, KEY_BYTES, NONCE_BYTES, aes_open, aes_seal, b64u, hkdf, hmac_sha256, open, place, random_bytes,
     same_bytes, unb64,
 };
-use super::keys::{KeyPair, key_info, proof_input, seal_stash_key, sorted_ids, stash_key_doc};
+use super::keys::{KeyPair, key_info, opened_k, proof_input, seal_stash_key_wiping, sorted_ids, stash_key_doc};
 
 pub const INFO_AUTH: &str = "stash-account v1 auth";
 pub const INFO_WRAP: &str = "stash-account v1 wrap";
@@ -267,9 +267,15 @@ pub fn recovery_groups(code: &str) -> Vec<String> {
     code.as_bytes().chunks(4).filter(|g| g.len() == 4).map(|g| String::from_utf8_lossy(g).into_owned()).collect()
 }
 
-/// What was typed, reduced to the code's own characters (any case; JavaScript's white space and dashes dropped).
-pub fn typed_recovery(typed: &str) -> String {
-    typed.to_uppercase().chars().filter(|c| !crate::identity::js_space(*c) && *c != '-').collect()
+/// What was typed, reduced to the code's own characters (any case; JavaScript's white space and dashes dropped). Wiped as it
+/// goes, as the upper-cased copy it is made from (room for both taken at the start: neither is moved as it grows).
+pub fn typed_recovery(typed: &str) -> Zeroizing<String> {
+    // A character upper-cases to at most 3, of no more bytes each than it has.
+    let mut upper = Zeroizing::new(String::with_capacity(typed.len() * 3));
+    upper.extend(typed.chars().flat_map(char::to_uppercase));
+    let mut clean = Zeroizing::new(String::with_capacity(upper.len()));
+    clean.extend(upper.chars().filter(|c| !crate::identity::js_space(*c) && *c != '-'));
+    clean
 }
 
 /// Whether what was typed is a whole recovery code (24 of `A–Z 2–7` once case, spaces and dashes are set aside).
@@ -283,7 +289,7 @@ pub fn recovery_bytes(typed: &str) -> Result<Zeroizing<Vec<u8>>> {
     if !is_recovery_code(typed) {
         return Err(AccountCryptoError("not a recovery code"));
     }
-    let clean = Zeroizing::new(typed_recovery(typed));
+    let clean = typed_recovery(typed);
     let mut out = Zeroizing::new(Vec::with_capacity(RECOVERY_BYTES));
     let (mut acc, mut bits) = (0u32, 0u32);
     for ch in clean.bytes() {
@@ -400,8 +406,7 @@ pub fn seal_account_key_with(
     }
     let members = sorted_ids(members);
     let proof = account_proof(space_id, epoch, k, &members, account)?;
-    let doc = stash_key_doc(epoch, k, &members, &proof);
-    Ok(seal_stash_key(&doc, space_id, epoch, ACCOUNT_KEY_ID, &account.public, eph, nonce, None)?)
+    Ok(seal_stash_key_wiping(stash_key_doc(epoch, k, &members, &proof), space_id, epoch, ACCOUNT_KEY_ID, &account.public, eph, nonce, None)?)
 }
 
 /// What an account's key envelope opened to: the space key of its epoch, and the members that hold it.
@@ -429,7 +434,8 @@ pub fn open_account_key(env: &Value, space_id: &str, account: &KeyPair) -> Resul
         key_info(space_id, e.e, ACCOUNT_KEY_ID, &eph, &account.public).as_bytes(),
         KEY_BYTES,
     ));
-    let d = open(&key, space_id, &place::key(ACCOUNT_KEY_ID), &e).map_err(cant)?;
+    let mut d = open(&key, space_id, &place::key(ACCOUNT_KEY_ID), &e).map_err(cant)?;
+    let k_text = opened_k(&mut d);
     let bad = || AccountCryptoError("bad key document");
     if d.get("kind").and_then(Value::as_str) != Some("stash-key")
         || d.get("v").and_then(Value::as_i64) != Some(1)
@@ -437,7 +443,7 @@ pub fn open_account_key(env: &Value, space_id: &str, account: &KeyPair) -> Resul
     {
         return Err(bad());
     }
-    let k = Zeroizing::new(unb64(d.get("k").and_then(Value::as_str).ok_or_else(bad)?).map_err(|_| bad())?);
+    let k = Zeroizing::new(unb64(k_text.as_deref().ok_or_else(bad)?).map_err(|_| bad())?);
     let proof = unb64(d.get("proof").and_then(Value::as_str).ok_or_else(bad)?).map_err(|_| bad())?;
     let members: Vec<String> = d
         .get("members")

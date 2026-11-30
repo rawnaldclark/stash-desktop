@@ -155,8 +155,8 @@ pub fn qr_link(pair_id: &str, pair_secret: &[u8], e_pub: &[u8]) -> String {
 }
 
 /// The key both devices' pairing labels are sealed with.
-pub fn pair_label_key(pair_secret: &[u8]) -> Vec<u8> {
-    hkdf(pair_secret, &[], INFO_PAIR_LABEL.as_bytes(), KEY_BYTES)
+pub fn pair_label_key(pair_secret: &[u8]) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(hkdf(pair_secret, &[], INFO_PAIR_LABEL.as_bytes(), KEY_BYTES))
 }
 
 /// Kpair's HKDF info: `stash-sync pair v1|<pairId>|<eB.pub>|<eP.pub>|<shower's deviceId>|<shower's pub>`.
@@ -172,10 +172,10 @@ pub fn pair_key(
     pair_id: &str,
     shower_id: &str,
     shower_pub: &[u8],
-) -> Result<Vec<u8>> {
+) -> Result<Zeroizing<Vec<u8>>> {
     let shared = e_b.ecdh(e_p_pub)?;
     let info = pair_info(pair_id, &e_b.public, e_p_pub, shower_id, shower_pub);
-    Ok(hkdf(&shared, pair_secret, info.as_bytes(), KEY_BYTES))
+    Ok(Zeroizing::new(hkdf(&shared, pair_secret, info.as_bytes(), KEY_BYTES)))
 }
 
 /// The six digits both screens show: HKDF(Kpair, "stash-sync pair sas", 4 bytes), big-endian, mod 1,000,000, zero-padded.
@@ -235,13 +235,49 @@ pub fn key_info(space_id: &str, epoch: i64, device_id: &str, eph_pub: &[u8], dev
 }
 
 /// The proof key: HKDF(K of the previous epoch, salt = UTF-8 spaceId, info = "stash-sync rotate v1|<previous epoch>").
-pub fn rotate_key(prev_key: &[u8], space_id: &str, prev_epoch: i64) -> Vec<u8> {
-    hkdf(prev_key, space_id.as_bytes(), format!("{INFO_ROTATE}|{prev_epoch}").as_bytes(), KEY_BYTES)
+pub fn rotate_key(prev_key: &[u8], space_id: &str, prev_epoch: i64) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(hkdf(prev_key, space_id.as_bytes(), format!("{INFO_ROTATE}|{prev_epoch}").as_bytes(), KEY_BYTES))
 }
 
-/// What the proof covers: `<spaceId>|<epoch>|<deviceId>|<k>|<members joined by ",">`.
-pub fn proof_input(space_id: &str, epoch: i64, device_id: &str, k: &[u8], members: &[String]) -> String {
-    format!("{space_id}|{epoch}|{device_id}|{}|{}", b64u(k), members.join(","))
+/// What the proof covers: `<spaceId>|<epoch>|<deviceId>|<k>|<members joined by ",">`. It holds the key: made in room taken
+/// at the start (never moved, its old copy left behind, as it grows) and wiped as it goes, with the key's own text.
+pub fn proof_input(space_id: &str, epoch: i64, device_id: &str, k: &[u8], members: &[String]) -> Zeroizing<String> {
+    use std::fmt::Write as _;
+    let key = Zeroizing::new(b64u(k));
+    let members = members.join(",");
+    let mut out = Zeroizing::new(String::with_capacity(space_id.len() + device_id.len() + key.len() + members.len() + 24));
+    let _ = write!(out, "{space_id}|{epoch}|{device_id}|{}|{members}", key.as_str());
+    out
+}
+
+/// Takes a `stash-key` document's key text out of it (left empty): the caller's to wipe, and the document holds no copy.
+fn take_k(doc: &mut Value) -> Option<Zeroizing<String>> {
+    match doc.get_mut("k") {
+        Some(Value::String(k)) => Some(Zeroizing::new(std::mem::take(k))),
+        _ => None,
+    }
+}
+
+/// Seals a `stash-key` document ([`seal_stash_key`]), then wipes the key text it holds.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn seal_stash_key_wiping(
+    mut doc: Value,
+    space_id: &str,
+    epoch: i64,
+    to_id: &str,
+    to_pub: &[u8],
+    eph: &KeyPair,
+    nonce: &[u8],
+    gz: Option<&[u8]>,
+) -> Result<Envelope> {
+    let sealed = seal_stash_key(&doc, space_id, epoch, to_id, to_pub, eph, nonce, gz);
+    drop(take_k(&mut doc));
+    sealed
+}
+
+/// The key text of an opened `stash-key` document, taken out of it (see [`take_k`]).
+pub(crate) fn opened_k(doc: &mut Value) -> Option<Zeroizing<String>> {
+    take_k(doc)
 }
 
 /// Device ids sorted (plain byte order, as the web's code-unit order: ids are ASCII), each once.
@@ -271,18 +307,19 @@ pub fn seal_stash_key(
     nonce: &[u8],
     gz: Option<&[u8]>,
 ) -> Result<Envelope> {
-    let key = hkdf(
+    let key = Zeroizing::new(hkdf(
         &eph.ecdh(to_pub)?,
         space_id.as_bytes(),
         key_info(space_id, epoch, to_id, &eph.public, to_pub).as_bytes(),
         KEY_BYTES,
-    );
+    ));
     let made;
     let gz = match gz {
         Some(gz) => gz,
         None => {
-            made = gzip(&serde_json::to_vec(doc).map_err(|_| CryptoError("not JSON"))?);
-            &made
+            let json = Zeroizing::new(serde_json::to_vec(doc).map_err(|_| CryptoError("not JSON"))?);
+            made = Zeroizing::new(gzip(&json));
+            &made[..]
         }
     };
     let mut env = seal_gz_with(&key, space_id, epoch, &place::key(to_id), gz, nonce)?;
@@ -331,8 +368,7 @@ pub fn seal_key_envelope_with(
         return Err(CryptoError("device not a member"));
     }
     let proof = rotation_proof(prev_key, space_id, epoch, device_id, k, &members);
-    let doc = stash_key_doc(epoch, k, &members, &proof);
-    seal_stash_key(&doc, space_id, epoch, device_id, device_pub, eph, nonce, gz)
+    seal_stash_key_wiping(stash_key_doc(epoch, k, &members, &proof), space_id, epoch, device_id, device_pub, eph, nonce, gz)
 }
 
 /// The next space key from a key envelope: only for exactly the next epoch, only when this device is among the members, and
@@ -344,19 +380,20 @@ pub fn open_key_envelope(
     device: &KeyPair,
     prev_key: &[u8],
     prev_epoch: i64,
-) -> Result<(Vec<u8>, i64, Vec<String>)> {
+) -> Result<(Zeroizing<Vec<u8>>, i64, Vec<String>)> {
     let bad = || CryptoError("bad key document");
     if env.e != prev_epoch + 1 {
         return Err(CryptoError("wrong epoch"));
     }
     let eph = unb64(env.p.as_deref().ok_or_else(bad)?).map_err(|_| bad())?;
-    let key = hkdf(
+    let key = Zeroizing::new(hkdf(
         &device.ecdh(&eph)?,
         space_id.as_bytes(),
         key_info(space_id, env.e, device_id, &eph, &device.public).as_bytes(),
         KEY_BYTES,
-    );
-    let d = open(&key, space_id, &place::key(device_id), env)?;
+    ));
+    let mut d = open(&key, space_id, &place::key(device_id), env)?;
+    let k_text = take_k(&mut d);
     if d.get("kind").and_then(Value::as_str) != Some("stash-key")
         || d.get("v").and_then(Value::as_i64) != Some(1)
         || d.get("epoch").and_then(Value::as_i64) != Some(env.e)
@@ -376,7 +413,7 @@ pub fn open_key_envelope(
     if sorted != members || !sorted.iter().any(|m| m == device_id) {
         return Err(bad());
     }
-    let k = unb64(d.get("k").and_then(Value::as_str).ok_or_else(bad)?).map_err(|_| bad())?;
+    let k = Zeroizing::new(unb64(k_text.as_deref().ok_or_else(bad)?).map_err(|_| bad())?);
     if k.len() != KEY_BYTES {
         return Err(bad());
     }

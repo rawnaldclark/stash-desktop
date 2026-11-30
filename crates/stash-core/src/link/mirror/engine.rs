@@ -483,12 +483,12 @@ impl<'a, H: Host> Run<'a, H> {
         Ok(info)
     }
 
-    fn data_key(&self, epoch: i64) -> Option<Vec<u8>> {
+    fn data_key(&self, epoch: i64) -> Option<zeroize::Zeroizing<Vec<u8>>> {
         self.m.keys.get(&epoch).map(|k| data_key(k, self.sid()))
     }
 
     /// The data key of an envelope's epoch; a newer epoch than this computer holds means a rotation it hasn't caught up with.
-    fn key_or_settle(&self, epoch: i64) -> R<Option<Vec<u8>>> {
+    fn key_or_settle(&self, epoch: i64) -> R<Option<zeroize::Zeroizing<Vec<u8>>>> {
         let k = self.data_key(epoch);
         if k.is_none() && epoch > self.m.epoch {
             return Err(Stop::Settle);

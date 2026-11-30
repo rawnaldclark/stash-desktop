@@ -236,7 +236,7 @@ fn this_computer_writes_a_rotation_s_key_envelope_byte_for_byte() {
     assert_eq!(key_info(space, epoch, device_id, &eph.public, &device.public), s(r, "info"));
     assert_eq!(b64u(&hkdf(&bytes(r, "shared"), space.as_bytes(), s(r, "info").as_bytes(), 32)), s(r, "key"));
     assert_eq!(b64u(&rotate_key(&prev, space, r["prevEpoch"].as_i64().unwrap())), s(r, "proofKey"));
-    assert_eq!(proof_input(space, epoch, device_id, &k, &members), s(r, "proofInput"));
+    assert_eq!(proof_input(space, epoch, device_id, &k, &members).as_str(), s(r, "proofInput"));
     let proof = rotation_proof(&prev, space, epoch, device_id, &k, &members);
     assert_eq!(b64u(&proof), s(r, "proof"));
     // The document it writes is the fixture's, and so are the gzip bytes' contents.
@@ -250,7 +250,7 @@ fn this_computer_writes_a_rotation_s_key_envelope_byte_for_byte() {
     // Sealed for real (its own ephemeral key, nonce and gzip), it opens on the device with the proof checked.
     let fresh = seal_key_envelope(&k, space, epoch, device_id, &device.public, &members, &prev).unwrap();
     let (got, e, m) = open_key_envelope(&fresh, space, device_id, &device, &prev, epoch - 1).unwrap();
-    assert_eq!((got, e, m), (k.clone(), epoch, members.clone()));
+    assert_eq!((got.to_vec(), e, m), (k.to_vec(), epoch, members.clone()));
     // Never to a device outside the members, never for epoch 1.
     assert!(seal_key_envelope(&k, space, epoch, "d_NotAMember0001", &device.public, &members, &prev).is_err());
     assert!(seal_key_envelope(&k, space, 1, device_id, &device.public, &members, &prev).is_err());

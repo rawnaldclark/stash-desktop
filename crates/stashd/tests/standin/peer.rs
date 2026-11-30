@@ -67,7 +67,7 @@ impl Peer {
     /// The next space key from this device's envelope of `prev_epoch + 1`: `(k, epoch, members)`.
     pub fn open_key(&self, env: &Value, sid: &str, prev_k: &[u8], prev_epoch: i64) -> Result<(Vec<u8>, i64, Vec<String>), String> {
         let env: Envelope = serde_json::from_value(env.clone()).map_err(|e| e.to_string())?;
-        open_key_envelope(&env, sid, &self.id, &self.key, prev_k, prev_epoch).map_err(|e| e.to_string())
+        open_key_envelope(&env, sid, &self.id, &self.key, prev_k, prev_epoch).map(|(k, e, m)| (k.to_vec(), e, m)).map_err(|e| e.to_string())
     }
 
     /// The envelope of `epoch` the stand-in holds for this device, opened.

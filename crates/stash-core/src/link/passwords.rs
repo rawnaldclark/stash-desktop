@@ -95,18 +95,20 @@ pub fn password_length(password: &str) -> usize {
 /// Why `password` can't be used with the Stash name `name`, or None when it can. Checked in this order: too short, the name
 /// itself (compared without case), one of the commonest passwords (compared lower-cased) or one character repeated.
 pub fn password_problem(password: &str, name: &str) -> Option<PasswordProblem> {
-    let p: String = password.nfc().collect();
+    // Its copies are wiped as they go (the NFC form in room taken at the start: NFC makes a string at most 3 times longer).
+    let mut p = zeroize::Zeroizing::new(String::with_capacity(password.len() * 3));
+    p.extend(password.nfc());
     if p.chars().count() < MIN_PASSWORD {
         return Some(PasswordProblem::Short);
     }
-    let low = p.to_lowercase();
-    if !name.is_empty() && low == name.to_lowercase() {
+    let low = zeroize::Zeroizing::new(p.to_lowercase());
+    if !name.is_empty() && *low == name.to_lowercase() {
         return Some(PasswordProblem::Name);
     }
     let mut chars = low.chars();
     let first = chars.next();
     let one_character = chars.all(|c| Some(c) == first);
-    if COMMON.contains(&low) || one_character {
+    if COMMON.contains(low.as_str()) || one_character {
         return Some(PasswordProblem::Common);
     }
     None

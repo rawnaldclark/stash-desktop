@@ -305,8 +305,8 @@ pub fn open_parts(key: &[u8], space_id: &str, place_of: impl Fn(usize, usize) ->
 }
 
 /// A space's data key: HKDF(K, salt = UTF-8 spaceId, info = "stash-sync v1 data").
-pub fn data_key(space_key: &[u8], space_id: &str) -> Vec<u8> {
-    hkdf(space_key, space_id.as_bytes(), INFO_DATA.as_bytes(), KEY_BYTES)
+pub fn data_key(space_key: &[u8], space_id: &str) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(hkdf(space_key, space_id.as_bytes(), INFO_DATA.as_bytes(), KEY_BYTES))
 }
 
 /// Seals gzip bytes already made, with the nonce given: the golden tests' entry. App code calls [seal].
