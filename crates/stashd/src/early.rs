@@ -310,18 +310,21 @@ impl Early {
         if piece.is_some() {
             self.fetched.fetch_add(1, Ordering::Relaxed);
         }
+        // A slot that is let go leaves the map before anyone is told, so nobody who wakes finds it still there.
+        if piece.is_none() {
+            let mut slots = self.slots.lock().unwrap();
+            // Only this slot: a newer one under the same key is another fetch's.
+            if slots.get(key).is_some_and(|kept| Arc::ptr_eq(kept, slot)) {
+                slots.remove(key);
+            }
+        }
         {
             let mut state = slot.state.lock().unwrap();
             *state = State::Done(piece.clone());
         }
         slot.ready.notify_all();
-        let mut slots = self.slots.lock().unwrap();
-        if piece.is_none() {
-            // Only this slot: a newer one under the same key is another fetch's.
-            if slots.get(key).is_some_and(|kept| Arc::ptr_eq(kept, slot)) {
-                slots.remove(key);
-            }
-        } else {
+        if piece.is_some() {
+            let mut slots = self.slots.lock().unwrap();
             self.tidy(&mut slots);
         }
     }
