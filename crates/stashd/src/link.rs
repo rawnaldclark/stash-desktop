@@ -1447,7 +1447,8 @@ impl Link {
             }
             let listed = self.info(&device, &space.id)?;
             if !listed["devices"].as_array().is_some_and(|ds| ds.iter().any(|d| d["id"].as_str() == Some(id))) {
-                return self.show_locked(&device, &listed);
+                // Shown as a refresh shows it: caught up first, so no label is "not verified" for a key not held yet.
+                return self.refresh_locked();
             }
             match self.call("DELETE", &format!("/spaces/{}/devices/{id}", space.id), Some(&device.auth()), None) {
                 Ok(_) => {}

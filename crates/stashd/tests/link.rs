@@ -656,3 +656,17 @@ fn this_computer_s_own_label_left_under_an_older_key_is_sealed_again_when_the_li
     post(&base, "/api/link/refresh", json!({}));
     assert_eq!(t.standin.calls("PUT", &format!("/spaces/{}/devices/me/label", t.sid)).len(), puts);
 }
+
+#[test]
+fn a_device_list_shown_after_a_removal_that_found_nothing_is_read_caught_up() {
+    let t = three("shown-behind");
+    let base = core(&t.dir, &t.standin, true, None, "http://127.0.0.1:9");
+    post(&base, "/api/link/refresh", json!({}));
+    // The phone rotates; this computer hasn't read the space since, and is asked to sign out a device that isn't listed.
+    t.phone.rotate(&t.standin, &t.sid, &t.k1);
+    let (status, view) = post(&base, "/api/link/remove", json!({ "id": "d_NotListedHere00" }));
+    assert_eq!(status, 200);
+    // Shown with the labels opened under the key now: no device "not verified" for a key this computer hadn't caught up with.
+    assert_eq!(names(&view), vec!["Test phone", "Stash on test", "Test browser"]);
+    assert!(view["devices"].as_array().unwrap().iter().all(|d| d["status"] == "ok"), "{view}");
+}
