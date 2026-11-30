@@ -61,6 +61,9 @@ enum Command {
         /// Leave YouTube Music out: only the listener's add-ons are asked for songs.
         #[arg(long)]
         no_youtube: bool,
+        /// Write a recovery code saved "as a file" to this file, without showing the save dialog (tests, local runs).
+        #[arg(long, hide = true)]
+        recovery_file_to: Option<PathBuf>,
     },
     /// Play a moment of silence at several formats and report what the sound card opened at for each.
     OutputCheck {
@@ -324,6 +327,7 @@ fn main() -> Result<()> {
             silent,
             lastfm_proxy,
             no_youtube,
+            recovery_file_to,
         } => {
             let mut core = stashd::serve::Core::bind(stashd::serve::Options {
                 db,
@@ -346,6 +350,9 @@ fn main() -> Result<()> {
             }
             if !no_youtube {
                 core = core.with_youtube(Default::default(), stash_core::reach::Reach::Internet);
+            }
+            if let Some(file) = recovery_file_to {
+                core = core.with_recovery_file_at(file);
             }
             println!("listening on http://127.0.0.1:{}", core.port());
             core.run()

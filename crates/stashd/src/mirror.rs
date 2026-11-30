@@ -217,7 +217,17 @@ pub(crate) fn run(state: &State, stop: &AtomicBool) {
     let mut next = Instant::now() + Duration::from_secs(10);
     let mut backoff = RETRY_FIRST;
     let mut generation = None;
+    // The space is read once as the core starts (when linked and online): what it says of its account now (a phone may have
+    // made one, or added this computer to one, while the core was off) is what the window is told, without waiting for a
+    // screen to ask. Until then, what was kept from the last read.
+    let mut read_at_start = false;
     while !stop.load(Ordering::Relaxed) {
+        if !read_at_start && !crate::serve::offline(state) {
+            read_at_start = true;
+            if state.link.linked().is_some() {
+                let _ = state.link.read_unless_read();
+            }
+        }
         {
             let w = state.mirror.wake.lock().unwrap();
             let until = w.due.map_or(next, |d| d.min(next));

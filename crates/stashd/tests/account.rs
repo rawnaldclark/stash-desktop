@@ -14,7 +14,7 @@ use stash_core::link::account::{
 use stash_core::link::crypto::{Envelope, data_key, open, place, random_bytes};
 use stash_core::link::keys::read_label;
 
-use standin::harness::{account_key, core, core_without_accounts, get, post, post_and_leave, scratch};
+use standin::harness::{account_key, core, core_saving_code_to, core_without_accounts, get, post, post_and_leave, scratch};
 use standin::peer::seed_computer;
 use standin::{Peer, Standin, seed_space};
 
@@ -162,6 +162,71 @@ fn a_space_that_already_has_an_account_is_signed_in_to_not_made_into_another() {
     let (status, err) = create(&base, "listener_two", PASSWORD);
     assert_eq!((status, err["code"].clone()), (400, json!("linked")), "{err}");
     assert_eq!(err["message"], "This computer is linked to devices that already have an account. Sign in to it instead.");
+}
+
+#[test]
+fn a_computer_added_to_an_account_s_space_by_a_code_is_told_so_without_a_refresh() {
+    // The window is never asked to read the space first: the core reads it as it starts, and keeps what it said.
+    let standin = Standin::new();
+    let (_, sid) = made("known-a", &standin, "listener_one");
+    let dir = scratch("account", "known-b");
+    let other = Peer::new("desktop", "Stash on another");
+    let (k, _, _) = space_key(&standin, "listener_one", PASSWORD);
+    {
+        let mut w = standin.world();
+        let time = w.time;
+        w.spaces.get_mut(&sid).unwrap().devices.push(other.dev(&sid, 1, &k, time));
+    }
+    seed_computer(&dir, &other, &sid, 1, &[(1, &k)], &[], None);
+    let base = core(&dir, &standin);
+    wait_until("the space's account is known", || get(&base, "/api/account").1["spaceAccount"] == "listener_one");
+    let (_, view) = get(&base, "/api/account");
+    assert_eq!((view["linkedOldWay"].clone(), view["signedIn"].clone()), (json!(false), json!(false)));
+}
+
+#[test]
+fn a_computer_linked_the_old_way_is_told_so_without_a_refresh() {
+    let standin = Standin::new();
+    let dir = scratch("account", "old-known");
+    let sid = format!("s_{}", stash_core::link::crypto::b64u(&random_bytes(16)));
+    let k1 = random_bytes(32);
+    let (me, phone) = (Peer::new("desktop", "Stash on test"), Peer::new("phone", "Test phone"));
+    seed_space(&standin, &sid, 1, &k1, &[&me, &phone]);
+    seed_computer(&dir, &me, &sid, 1, &[(1, &k1)], &[&phone], None);
+    let base = core(&dir, &standin);
+    let (_, view) = get(&base, "/api/account");
+    assert_eq!((view["linkedOldWay"].clone(), view["phoneName"].clone()), (json!(true), json!("Test phone")));
+    // The core read the space as it started (nobody asked it to): what it says of its account is kept with the link.
+    wait_until("the space was read at start", || !standin.calls("GET", &format!("/spaces/{sid}")).is_empty());
+}
+
+#[test]
+fn the_recovery_code_is_saved_as_a_file_where_the_listener_chose() {
+    let standin = Standin::new();
+    let dir = scratch("account", "code-file");
+    let file = dir.join("picked").join("stash-recovery-code.txt");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let base = core_saving_code_to(&dir, &standin, &file);
+    // Nothing on screen: nothing to save.
+    let (status, err) = post(&base, "/api/account/recovery/file", json!({}));
+    assert_eq!((status, err["code"].clone()), (400, json!("failed")));
+    assert!(!file.exists());
+
+    assert_eq!(create(&base, "listener_one", PASSWORD).0, 200);
+    let (_, shown) = post(&base, "/api/account/recovery/new", json!({}));
+    let code = shown["code"].as_str().unwrap().to_string();
+    let (status, view) = post(&base, "/api/account/recovery/file", json!({}));
+    assert_eq!((status, view["saved"].clone(), view["codeShown"].clone()), (200, json!(true), json!(true)), "{view}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("Stash recovery code\n\nStash name: listener_one\n"), "{text}");
+    assert!(text.contains(&format!("Recovery code: {code}\n")), "the code as shown, in its groups");
+    // Saving the file registers nothing: only "I've saved it" does.
+    assert!(standin.world().accounts.by_name["listener_one"].rec_hash.is_none());
+    assert_eq!(post(&base, "/api/account/recovery/save", json!({})).0, 200);
+    // Registered: the code is no longer held, so there is nothing to write again.
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(post(&base, "/api/account/recovery/file", json!({})).0, 400);
+    assert!(!file.exists());
 }
 
 #[test]

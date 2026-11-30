@@ -208,6 +208,8 @@ pub(crate) struct Accounts {
     /// The Argon2id parameters a new account (or a "sign out everywhere") uses, and the least a new password is derived with.
     /// Tests pass the smallest the server allows.
     kdf_base: Mutex<Option<(u32, u32, u32)>>,
+    /// Where "Save as a file" writes the recovery code without asking (tests and local runs): no dialog is shown then.
+    save_to: Mutex<Option<std::path::PathBuf>>,
 }
 
 fn call(link: &Link, method: &str, path: &str, auth: Option<&str>, space: Option<&str>, body: Option<&Value>) -> Result<Value> {
@@ -341,6 +343,24 @@ impl Accounts {
     /// The Argon2id parameters new keys are made with (tests: the smallest the server allows).
     pub(crate) fn set_kdf_base(&self, base: (u32, u32, u32)) {
         *self.kdf_base.lock().unwrap() = Some(base);
+    }
+
+    /// "Save as a file" writes to `file` without showing the save dialog (tests, local runs).
+    pub(crate) fn set_save_to(&self, file: std::path::PathBuf) {
+        *self.save_to.lock().unwrap() = Some(file);
+    }
+
+    /// Where the listener chose to save the recovery code: the system's own save dialog, on the computer the core runs on
+    /// (None: cancelled), or the file a test named.
+    fn code_file_target(&self) -> Option<std::path::PathBuf> {
+        if let Some(file) = self.save_to.lock().unwrap().clone() {
+            return Some(file);
+        }
+        rfd::FileDialog::new()
+            .set_title("Save your recovery code")
+            .set_file_name("stash-recovery-code.txt")
+            .add_filter("Text", &["txt"])
+            .save_file()
     }
 
     /// Runs `f` with the busy flag, refused while Stash works offline; every failure comes out as an [`AccountError`].
@@ -1116,13 +1136,7 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
             let Some(text) = accounts.code_file(state).map(Zeroizing::new) else {
                 return Ok(Some(AccountError::new("failed", FAILED).reply()));
             };
-            // Asks where with the system's own dialog, on the computer the core runs on.
-            let picked = rfd::FileDialog::new()
-                .set_title("Save your recovery code")
-                .set_file_name("stash-recovery-code.txt")
-                .add_filter("Text", &["txt"])
-                .save_file();
-            let saved = match picked {
+            let saved = match accounts.code_file_target() {
                 Some(file) => std::fs::write(file, text.as_bytes()).is_ok(),
                 None => false,
             };

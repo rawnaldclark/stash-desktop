@@ -145,6 +145,10 @@ pub(crate) struct Space {
     /// alone (the likes wait, sync-v1 §11.6). Gone once the labels were read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) members: Option<Vec<String>>,
+    /// What the space said of its account when its device list was last read (with accounts on): None, no account then (or
+    /// not read yet). Kept, so the window knows it as the core starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) account: Option<AccountInfo>,
 }
 
 impl Space {
@@ -156,6 +160,7 @@ impl Space {
             roster: BTreeMap::from([(me.id.clone(), me.roster_entry())]),
             linked_at: now_ms(),
             members: None,
+            account: None,
         }
     }
     /// The space key of `epoch`.
@@ -249,8 +254,6 @@ struct Inner {
     devices: Vec<DeviceView>,
     problem: Option<String>,
     busy: bool,
-    /// What the space said of its account when it was last read (only with accounts on).
-    account_info: Option<AccountInfo>,
 }
 
 /// The link, shared by the routes, the pairing thread, the remote (`crate::remote`) and the account (`crate::account`).
@@ -271,6 +274,8 @@ pub(crate) struct Link {
     accounts: AtomicBool,
     /// This computer is ending its own link (its sign-out, a deletion, a sign out everywhere): no [`SIGNED_OUT`].
     pub(crate) ending_own: AtomicBool,
+    /// The space's device list has been read since the core started.
+    read: AtomicBool,
 }
 
 impl Default for Link {
@@ -284,7 +289,6 @@ impl Default for Link {
                 devices: Vec::new(),
                 problem: None,
                 busy: false,
-                account_info: None,
             }),
             file: OnceLock::new(),
             generation: AtomicU64::new(0),
@@ -294,6 +298,7 @@ impl Default for Link {
             ws_base: RwLock::new(ws_of(&base)),
             accounts: AtomicBool::new(account::built_on()),
             ending_own: AtomicBool::new(false),
+            read: AtomicBool::new(false),
         }
     }
 }
@@ -461,9 +466,12 @@ impl Link {
         self.with_kept(|kept| kept.space = Some(space));
     }
 
-    /// What the space said of its account when it was last read.
+    /// What the space said of its account when it was last read (kept with the space, so this is known from the start).
     pub(crate) fn account_info(&self) -> Option<AccountInfo> {
-        self.inner().account_info.clone()
+        if !self.accounts_on() {
+            return None;
+        }
+        self.inner().kept.space.as_ref().and_then(|s| s.account.clone())
     }
 
     /// The link is gone (this device was removed, the space deleted, or this computer left): forget it and the account
@@ -478,7 +486,6 @@ impl Link {
                 inner.kept.signed_out = true;
             }
             inner.devices.clear();
-            inner.account_info = None;
             self.save(&inner.kept);
         }
         self.changed.fetch_add(1, Ordering::SeqCst);
@@ -500,7 +507,7 @@ impl Link {
             "pair": inner.pair,
             "problem": inner.problem,
             "busy": inner.busy,
-            "inAccount": self.accounts_on() && inner.account_info.is_some(),
+            "inAccount": self.accounts_on() && inner.kept.space.as_ref().is_some_and(|s| s.account.is_some()),
             "notice": (self.accounts_on() && inner.kept.signed_out).then_some(SIGNED_OUT),
         })
     }
@@ -1065,14 +1072,14 @@ impl Link {
         // The roster is read: the members a sign-in kept until now have done their work.
         space.members = None;
         let account_info = self.account_of(info);
+        space.account = account_info.clone();
+        self.read.store(true, Ordering::SeqCst);
         self.with_kept(|kept| {
             let id = space.id.clone();
             kept.space = Some(space);
             account::seen(kept, &id, account_info.as_ref());
         });
-        let mut inner = self.inner();
-        inner.devices = devices;
-        inner.account_info = account_info;
+        self.inner().devices = devices;
         Ok(())
     }
 
@@ -1197,12 +1204,26 @@ impl Link {
         self.guarded(|| self.refresh_locked())
     }
 
+    /// Reads the space, unless it was read since the core started: the core's own first look at what the space says now. It
+    /// leaves the window's busy flag and problem line alone (they are an action's), but a `401 revoked` forgets the link.
+    pub(crate) fn read_unless_read(&self) -> Result<()> {
+        let _op = self.op();
+        if self.read.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        match self.refresh_locked() {
+            Err(e) if code_of(&e) == Some("revoked") => {
+                self.forget(true);
+                Ok(())
+            }
+            other => other,
+        }
+    }
+
     /// [`Link::refresh`] for a caller that holds the sync lock.
     pub(crate) fn refresh_locked(&self) -> Result<()> {
         let Some((device, space)) = self.linked() else {
-            let mut inner = self.inner();
-            inner.devices.clear();
-            inner.account_info = None;
+            self.inner().devices.clear();
             return Ok(());
         };
         let read = self.info(&device, &space.id)?;
@@ -1586,6 +1607,31 @@ mod tests {
         again.keep_in(dir.clone());
         let (device, space) = again.linked().unwrap();
         assert_eq!((device.id, space.epoch, space.key_at(2)), (was.id.clone(), 2, Some(vec![2u8; 32])));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_the_space_said_of_its_account_is_known_at_the_next_start() {
+        let dir = scratch("account-info");
+        let info = AccountInfo { name: "listener_one".into(), key_epoch: 2, pw_changed_at: 500 };
+        let first = Link::default();
+        first.keep_in(dir.clone());
+        first.with_kept(|k| {
+            *k = linked_kept("Stash on test");
+            k.space.as_mut().unwrap().account = Some(info.clone());
+        });
+        let again = Link::default();
+        again.set_accounts(true);
+        again.keep_in(dir.clone());
+        assert_eq!(again.account_info(), Some(info));
+        assert_eq!(again.view()["inAccount"], true);
+        // Accounts off: nothing of it is said.
+        again.set_accounts(false);
+        assert_eq!(again.account_info(), None);
+        assert_eq!(again.view()["inAccount"], false);
+        // An earlier build's space (no word of an account) reads as none.
+        let plain = serde_json::to_value(linked_kept("Old")).unwrap();
+        assert!(plain["space"].get("account").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

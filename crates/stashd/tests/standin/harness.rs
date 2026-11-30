@@ -63,6 +63,23 @@ pub fn core_cut(dir: &Path, standin: &Arc<Standin>, part_bytes: usize) -> String
     base
 }
 
+/// [`core`] whose "Save as a file" of a recovery code writes to `file`, with no save dialog.
+pub fn core_saving_code_to(dir: &Path, standin: &Arc<Standin>, file: &Path) -> String {
+    quiet();
+    standin.world().accounts.kdf_default = KDF_SMALL;
+    let db = dir.join("library.db");
+    Library::open(&db).unwrap().set_setting("downloads.folder", &dir.join("Music").to_string_lossy()).unwrap();
+    let core = Core::bind(Options { db, ui: None, port: 0, bench_out: None, audio: None, mpv: None, play_counts_between_seconds: None })
+        .unwrap()
+        .with_sync_transport(Arc::new(Via(Arc::clone(standin))), "http://127.0.0.1:9")
+        .with_accounts(true)
+        .with_account_kdf(KDF_SMALL.0, KDF_SMALL.1, KDF_SMALL.2)
+        .with_recovery_file_at(file.to_path_buf());
+    let base = format!("http://127.0.0.1:{}", core.port());
+    std::thread::spawn(move || core.run());
+    base
+}
+
 /// A core with accounts off.
 pub fn core_without_accounts(dir: &Path, standin: &Arc<Standin>) -> String {
     quiet();

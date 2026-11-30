@@ -95,8 +95,11 @@ pub(crate) struct AccountRecord {
     pub(crate) stale: bool,
 }
 
-/// What a space says about its account in `GET /spaces/{sid}` (sync-v1 §11.4).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a space says about its account in `GET /spaces/{sid}` (sync-v1 §11.4). Kept with the space as last read, so what the
+/// window is told of it (linked the old way, or in an account's space by a phone's code) is right from the start, before the
+/// space is read again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct AccountInfo {
     pub(crate) name: String,
     pub(crate) key_epoch: i64,

@@ -1629,6 +1629,12 @@ impl Core {
         self
     }
 
+    /// "Save as a file" of a recovery code writes to `file` without showing the save dialog: a test's, or a local run's.
+    pub fn with_recovery_file_at(self, file: std::path::PathBuf) -> Self {
+        self.state.account.set_save_to(file);
+        self
+    }
+
     /// Stash accounts on or off, whatever this build says (`STASH_ACCOUNTS`): a test's.
     pub fn with_accounts(self, on: bool) -> Self {
         self.state.link.set_accounts(on);
