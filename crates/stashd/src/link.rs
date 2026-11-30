@@ -44,8 +44,9 @@ const JOIN_WAIT: Duration = Duration::from_secs(60);
 pub(crate) const SEALED_FILE: &str = "stash-sync.dat";
 /// What builds before accounts kept, in plain JSON: read once, sealed into [`SEALED_FILE`], then deleted.
 pub(crate) const PLAIN_FILE: &str = "phone-link.json";
-/// Where a sealed file that doesn't open here is moved aside (nothing is destroyed; signing in again brings everything back).
-const UNREADABLE_FILE: &str = "stash-sync.unreadable.dat";
+/// Where a sealed file that doesn't open here is moved aside, `stash-sync.unreadable-<ms>.dat`: a new name each time, so no copy
+/// set aside earlier is ever replaced (nothing is destroyed; signing in again brings everything back).
+const UNREADABLE_PREFIX: &str = "stash-sync.unreadable";
 /// Attempts at a write that a rotation or a key walk can make stale.
 const ATTEMPTS: usize = 4;
 /// Space keys kept: every epoch whose data may still be unread here (a sign-in's older envelopes, a log or snapshot not
@@ -284,6 +285,9 @@ pub(crate) struct Link {
     pub(crate) ending_own: AtomicBool,
     /// The space's device list has been read since the core started.
     read: AtomicBool,
+    /// The kept file is there and couldn't be read (an error of the disk, not a seal that doesn't open here): it is left as it
+    /// is and nothing is written over it until the core starts again.
+    unread: AtomicBool,
 }
 
 impl Default for Link {
@@ -307,8 +311,17 @@ impl Default for Link {
             accounts: AtomicBool::new(account::built_on()),
             ending_own: AtomicBool::new(false),
             read: AtomicBool::new(false),
+            unread: AtomicBool::new(false),
         }
     }
+}
+
+/// A name in `folder` for a sealed file set aside at `at` (ms) that no file has yet.
+fn aside_name(folder: &std::path::Path, at: i64) -> PathBuf {
+    (0..)
+        .map(|n: u32| folder.join(if n == 0 { format!("{UNREADABLE_PREFIX}-{at}.dat") } else { format!("{UNREADABLE_PREFIX}-{at}-{n}.dat") }))
+        .find(|p| !p.exists())
+        .expect("a free name")
 }
 
 fn ws_of(base: &str) -> String {
@@ -332,7 +345,8 @@ impl Link {
     ///
     /// The sealed file first. With none, a link an earlier build kept in plain JSON is moved: sealed into the new file, and
     /// the plain one deleted only once that write succeeded. A sealed file that doesn't open on this computer means "not
-    /// linked, not signed in": it is moved aside and the library is left as it is.
+    /// linked, not signed in": it is moved aside and the library is left as it is. A file that couldn't be read at all (the
+    /// disk, a lock) is neither: it stays where it is, and nothing is written over it until the next start.
     pub(crate) fn keep_in(&self, folder: PathBuf) {
         let file = folder.join(SEALED_FILE);
         let plain = folder.join(PLAIN_FILE);
@@ -356,9 +370,10 @@ impl Link {
             return;
         }
         let aside = || {
-            let unreadable = folder.join(UNREADABLE_FILE);
-            let _ = std::fs::remove_file(&unreadable);
-            let _ = std::fs::rename(&file, &unreadable);
+            if let Err(e) = std::fs::rename(&file, aside_name(&folder, now_ms())) {
+                eprintln!("link: {SEALED_FILE} couldn't be set aside ({:?}): nothing is written over it until the next start", e.kind());
+                self.unread.store(true, Ordering::SeqCst);
+            }
         };
         match stash_core::secrets::read(&file) {
             Ok(Some(bytes)) => match serde_json::from_slice::<Kept>(&bytes) {
@@ -373,9 +388,13 @@ impl Link {
                 }
             },
             Ok(None) => {}
-            Err(e) => {
+            Err(stash_core::secrets::SecretsError::Unreadable(e)) => {
                 eprintln!("link: {SEALED_FILE} doesn't open on this computer ({e}): not linked, not signed in");
                 aside();
+            }
+            Err(stash_core::secrets::SecretsError::Io(e)) => {
+                eprintln!("link: {SEALED_FILE} couldn't be read ({:?}): left as it is, nothing is written over it until the next start", e.kind());
+                self.unread.store(true, Ordering::SeqCst);
             }
         }
     }
@@ -392,9 +411,13 @@ impl Link {
         }
     }
 
-    /// Seals what is kept into the file: true when it was written.
+    /// Seals what is kept into the file: true when it was written. Never over a kept file that couldn't be read.
     fn write_sealed(&self, kept: &Kept) -> bool {
         let Some(file) = self.file.get() else { return false };
+        if self.unread.load(Ordering::SeqCst) {
+            eprintln!("link: {SEALED_FILE} couldn't be read as the core started: not written over");
+            return false;
+        }
         let Ok(text) = serde_json::to_vec(kept) else { return false };
         let text = zeroize::Zeroizing::new(text);
         match stash_core::secrets::write(file, &text) {
@@ -1662,12 +1685,56 @@ mod tests {
         let link = Link::default();
         link.keep_in(dir.clone());
         assert!(link.linked().is_none());
-        assert!(dir.join(UNREADABLE_FILE).exists() && !dir.join(SEALED_FILE).exists(), "kept aside, not destroyed");
+        assert_eq!(set_aside(&dir), vec![b"sealed for someone else".to_vec()], "kept aside, not destroyed");
+        assert!(!dir.join(SEALED_FILE).exists());
         // Linking again starts from a new device, in a new sealed file.
         let device = link.device();
         let again = Link::default();
         again.keep_in(dir.clone());
         assert_eq!(again.inner().kept.device.as_ref().map(|d| d.id.clone()), Some(device.id));
+        // Another one that doesn't open: set aside beside the first, which is never replaced.
+        std::fs::write(dir.join(SEALED_FILE), b"sealed on another computer").unwrap();
+        Link::default().keep_in(dir.clone());
+        let mut copies = set_aside(&dir);
+        copies.sort();
+        assert_eq!(copies, vec![b"sealed for someone else".to_vec(), b"sealed on another computer".to_vec()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the sealed files set aside in `dir` hold.
+    fn set_aside(dir: &std::path::Path) -> Vec<Vec<u8>> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(UNREADABLE_PREFIX))
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_kept_file_that_could_not_be_read_stays_and_is_never_written_over() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = scratch("locked");
+        let first = Link::default();
+        first.keep_in(dir.clone());
+        first.with_kept(|k| *k = linked_kept("Stash on test"));
+        let good = std::fs::read(dir.join(SEALED_FILE)).unwrap();
+        // Another program holds the file with no sharing as the core starts: it can't be read (not "doesn't open here").
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join(SEALED_FILE)).unwrap();
+        let link = Link::default();
+        link.keep_in(dir.clone());
+        drop(lock);
+        assert!(link.linked().is_none(), "nothing read");
+        assert!(set_aside(&dir).is_empty(), "not set aside");
+        // What this run changes is never written over the file it couldn't read.
+        link.device();
+        link.with_kept(|k| k.signed_out = true);
+        assert!(std::fs::read(dir.join(SEALED_FILE)).unwrap() == good, "written over");
+        // The next start reads it whole.
+        let again = Link::default();
+        again.keep_in(dir.clone());
+        assert_eq!(again.linked().map(|(d, _)| d.name), Some("Stash on test".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

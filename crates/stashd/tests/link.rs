@@ -567,6 +567,7 @@ fn a_sealed_file_that_does_not_open_here_is_signed_out_and_the_library_is_kept()
     assert_eq!(view["linked"], false);
     assert_eq!(view["inAccount"], false);
     assert_eq!(get(&base, "/api/counts").1["tracks"], 1, "the library is as it was");
-    assert!(dir.join("stash-sync.unreadable.dat").exists(), "set aside, not destroyed");
+    let aside: Vec<String> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    assert!(aside.iter().any(|n| n.starts_with("stash-sync.unreadable-") && n.ends_with(".dat")), "set aside, not destroyed: {aside:?}");
     assert!(standin.world().calls.is_empty(), "nothing was asked of the service");
 }
