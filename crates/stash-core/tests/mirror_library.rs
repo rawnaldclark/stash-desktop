@@ -593,3 +593,34 @@ fn a_mirrored_playlist_written_from_elsewhere_keeps_the_rows_the_mirror_doesn_t_
     assert_eq!(rows.len(), MAX_PL_ITEMS + 2, "only the song taken off went");
     assert_eq!(rows.last().unwrap().id, *ids.last().unwrap());
 }
+
+#[test]
+fn a_row_the_mirror_doesn_t_carry_stays_after_the_copy_of_a_song_it_followed() {
+    use stash_core::scan::UNKNOWN_ARTIST;
+    let mut library = Library::open_in_memory().unwrap();
+    library
+        .add_tracks([
+            file_track("One", "A", "C:/m/1.flac", None),
+            file_track("Two", "A", "C:/m/2.flac", None),
+            file_track("untitled 07", UNKNOWN_ARTIST, "C:/m/7.flac", None),
+        ])
+        .unwrap();
+    let (one, two, seven) = (id_of(&library, "One"), id_of(&library, "Two"), id_of(&library, "untitled 07"));
+    let pl = library.create_playlist("Road", NOW).unwrap();
+    library.add_to_playlist(pl, &[one, two, seven], NOW).unwrap();
+    // A version from elsewhere holds One twice; the file with no tags is then moved after the second copy.
+    let twice = LocalVersion { name: "Road".into(), items: vec![wire("One", "A", None), wire("Two", "A", None), wire("One", "A", None)], ..LocalVersion::default() };
+    library.mirror_put_playlist(Some(pl), "m_AAAAAAAAAAAAAAAA", &twice).unwrap();
+    let rows = |library: &Library| -> Vec<String> { library.playlist_tracks_at(pl, 0, 10).unwrap().into_iter().map(|t| t.title).collect() };
+    assert_eq!(rows(&library), vec!["One", "Two", "untitled 07", "One"]);
+    library.move_in_playlist(pl, 2, 3, NOW).unwrap();
+    assert_eq!(rows(&library), vec!["One", "Two", "One", "untitled 07"]);
+    // Another version arrives (a song added at the end): the file stays after the second One, not the first.
+    let more = LocalVersion {
+        name: "Road".into(),
+        items: vec![wire("One", "A", None), wire("Two", "A", None), wire("One", "A", None), wire("New", "Z", None)],
+        ..LocalVersion::default()
+    };
+    library.mirror_put_playlist(Some(pl), "m_AAAAAAAAAAAAAAAA", &more).unwrap();
+    assert_eq!(rows(&library), vec!["One", "Two", "One", "untitled 07", "New"]);
+}

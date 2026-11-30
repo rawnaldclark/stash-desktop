@@ -131,23 +131,28 @@ fn playlist_rows(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<(Vec<
 
 /// The songs a version from elsewhere names (`tracks`, this library's rows) with the rows here the mirror doesn't carry kept
 /// (`rows`: the playlist now, each row and whether it is carried): each goes right after the carried row it followed when
-/// that row is still in, else after the nearest carried one before it that is, else first.
+/// that row is still in, else after the nearest carried one before it that is, else first. A song in the playlist more than
+/// once is matched copy by copy, in order: the second copy here is the second in `tracks` (a row that followed it stays after
+/// it, never moves to the first).
 fn keep_held(tracks: &[i64], rows: &[(i64, bool)]) -> Vec<i64> {
     if rows.iter().all(|(_, carried)| *carried) {
         return tracks.to_vec();
     }
-    let mut first_at: HashMap<i64, usize> = HashMap::new();
+    let mut copies_at: HashMap<i64, Vec<usize>> = HashMap::new();
     for (i, t) in tracks.iter().enumerate() {
-        first_at.entry(*t).or_insert(i);
+        copies_at.entry(*t).or_default().push(i);
     }
     // after[0]: first; after[i + 1]: right after tracks[i].
     let mut after: Vec<Vec<i64>> = vec![Vec::new(); tracks.len() + 1];
     let mut slot = 0usize;
+    let mut copies_seen: HashMap<i64, usize> = HashMap::new();
     for (t, carried) in rows {
         if *carried {
-            if let Some(i) = first_at.get(t) {
+            let copy = copies_seen.entry(*t).or_insert(0);
+            if let Some(i) = copies_at.get(t).and_then(|at| at.get(*copy)) {
                 slot = i + 1;
             }
+            *copy += 1;
         } else {
             after[slot].push(*t);
         }
