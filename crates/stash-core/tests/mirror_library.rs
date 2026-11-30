@@ -231,6 +231,10 @@ fn plays_from_another_device_are_in_history_and_nowhere_else() {
         .mirror_add_plays(&[phone(wire("Mine", "A", None), NOW - 1000), phone(wire("Elsewhere", "D", None), NOW - 500), phone(wire("Mine", "A", None), NOW - 1000)])
         .unwrap();
     assert_eq!(added, 2);
+    // This computer's own plays coming back under another device id (sent before a sign-in as a new device): skipped, the
+    // library's and the heard alike.
+    let again = library.mirror_add_plays(&[phone(wire("Mine", "A", None), NOW - 3000), phone(wire("Heard Here", "C", None), NOW - 2000)]).unwrap();
+    assert_eq!(again, 0);
     let m = library.mirrored_plays_at(0, 10).unwrap();
     assert_eq!(m.iter().map(|p| (p.title.as_str(), p.device.as_str())).collect::<Vec<_>>(), vec![("Elsewhere", PHONE), ("Mine", PHONE)]);
     assert_eq!(m[1].row.as_ref().map(|r| r.id), Some(mine));

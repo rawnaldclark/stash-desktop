@@ -966,3 +966,47 @@ fn a_playlist_holding_a_file_with_no_tags_is_never_the_same_songs_as_one_in_the_
     assert_ne!(ids.iter().find(|(_, p)| **p == mine.id).map(|(m, _)| m.as_str()), Some(a_mid.as_str()), "adopted as the space's");
     assert_eq!(ids.len(), 2, "{ids:?}");
 }
+
+#[test]
+fn a_library_signed_in_again_under_a_new_device_id_never_takes_its_own_plays_as_another_device_s() {
+    let standin = Standin::new();
+    let (_, a, _) = made("own-plays-a", &standin, "mirror_own_plays", |d| seeded(d, &[], &[], &[("Alpha", PLAYED)]));
+    synced(&a);
+    let (b_dir, b) = signed_in("own-plays-b", &standin, "mirror_own_plays", |d| seeded(d, &[], &[], &[("Beta", PLAYED + 10)]));
+    synced(&b);
+    synced(&a);
+    let mirrored = |dir: &Path| -> Vec<String> {
+        let mut t: Vec<String> = rusqlite::Connection::open(dir.join("library.db"))
+            .unwrap()
+            .prepare("SELECT title FROM mirror_plays")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        t.sort();
+        t
+    };
+    assert_eq!(mirrored(&b_dir), ["Alpha"]);
+    // Signed out, and the library taken to a new computer (or this one's link file lost): it signs in as a new device, and
+    // its own play, sent under the id it had, is in the space as that device's.
+    let (status, _) = post(&b, "/api/account/signout", json!({}));
+    assert_eq!(status, 200);
+    wait_until("the signed-out computer forgets the mirror", || lib(&b_dir).mirror_space().unwrap().is_none());
+    let c_dir = scratch("mirror", "own-plays-c");
+    {
+        let conn = rusqlite::Connection::open(b_dir.join("library.db")).unwrap();
+        conn.execute("VACUUM INTO ?1", [c_dir.join("library.db").to_string_lossy()]).unwrap();
+    }
+    let c = core(&c_dir, &standin);
+    let (status, view) = post(&c, "/api/account/signin", json!({ "name": "mirror_own_plays", "password": PASSWORD }));
+    assert_eq!(status, 200, "{view}");
+    synced(&c);
+    synced(&c);
+    // Only the other computer's play is another device's there: its own Beta is in its own plays, once.
+    assert_eq!(mirrored(&c_dir), ["Alpha"]);
+    let (_, history) = get(&c, "/api/history/mirrored?offset=0&limit=10");
+    assert_eq!(history["rows"].as_array().unwrap().len(), 1, "{history}");
+    let (_, own) = get(&c, "/api/history?offset=0&limit=10");
+    assert_eq!(own["rows"].as_array().unwrap().len(), 1, "{own}");
+}

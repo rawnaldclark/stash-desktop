@@ -335,8 +335,10 @@ impl Library {
         Ok(at.unwrap_or(0))
     }
 
-    /// Plays from other devices (`origin` set), into `mirror_plays`; one already here (same words and start) is skipped. Linked
-    /// to the library's row when it has the song; nothing is added to the library for it.
+    /// Plays from other devices (`origin` set), into `mirror_plays`; one already here (same words and start) is skipped, and
+    /// so is one this computer played itself (in `plays` or `heard`): its own plays, sent under the device id it had before a
+    /// sign-out, come back from the space under that id and are never another device's. Linked to the library's row when it
+    /// has the song; nothing is added to the library for it.
     pub fn mirror_add_plays(&mut self, plays: &[PlayRec<MSong>]) -> Result<usize> {
         if plays.is_empty() {
             return Ok(0);
@@ -349,10 +351,23 @@ impl Library {
                                                     art_url, source, ref, song)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             )?;
+            let mut own = tx.prepare_cached(
+                "SELECT t.words_key, t.title, a.name FROM plays p JOIN tracks t ON t.id = p.track_id JOIN artists a ON a.id = t.artist_id
+                 WHERE p.played_at_ms = ?1
+                 UNION ALL SELECT NULL, title, artist FROM heard WHERE played_at_ms = ?1",
+            )?;
             for p in plays {
                 let Some(device) = p.origin.as_deref() else { continue };
                 let s = &p.s;
                 let words = words_key(&s.title, &s.artist);
+                let played_here = own
+                    .query_map([p.played_at], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+                    .into_iter()
+                    .any(|(key, title, artist)| key.as_deref() == Some(words.as_str()) || words_key(&title, &artist) == words);
+                if played_here {
+                    continue;
+                }
                 let track = crate::import::same_song(&tx, &words, isrc_of(s).as_deref())?;
                 let (source, theirs) = match s.refs.first() {
                     Some((k, v)) => (Some(k.as_str()), Some(v.as_str())),
