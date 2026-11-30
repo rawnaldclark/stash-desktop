@@ -346,11 +346,15 @@ impl Link {
     /// The sealed file first. With none, a link an earlier build kept in plain JSON is moved: sealed into the new file, and
     /// the plain one deleted only once that write succeeded. A sealed file that doesn't open on this computer means "not
     /// linked, not signed in": it is moved aside and the library is left as it is. A file that couldn't be read at all (the
-    /// disk, a lock) is neither: it stays where it is, and nothing is written over it until the next start.
+    /// disk, a lock) is neither: it stays where it is, and nothing is written over it until the next start. A plain file this
+    /// build can't read hides nothing: the sealed file is read as if it weren't there.
     pub(crate) fn keep_in(&self, folder: PathBuf) {
         let file = folder.join(SEALED_FILE);
         let plain = folder.join(PLAIN_FILE);
         let _ = self.file.set(file.clone());
+        // What an earlier build was writing when it stopped (it wrote the plain file beside it, then renamed): its secrets in
+        // the clear, never read.
+        let _ = std::fs::remove_file(folder.join(format!("{PLAIN_FILE}.part")));
         let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
         // The plain file is moved when there is no sealed one, or when it is the newer (a build before accounts ran since).
         let move_plain = match (modified(&plain), modified(&file)) {
@@ -358,15 +362,13 @@ impl Link {
             (Some(_), None) => true,
             (Some(p), Some(f)) => p > f,
         };
-        if move_plain {
-            if let Some(kept) = Self::read_plain(&plain) {
-                if self.write_sealed(&kept) {
-                    let _ = std::fs::remove_file(&plain);
-                } else {
-                    eprintln!("link: {PLAIN_FILE} couldn't be sealed yet: it stays until the next start");
-                }
-                self.inner().kept = kept;
+        if move_plain && let Some(kept) = Self::read_plain(&plain) {
+            if self.write_sealed(&kept) {
+                let _ = std::fs::remove_file(&plain);
+            } else {
+                eprintln!("link: {PLAIN_FILE} couldn't be sealed yet: it stays until the next start");
             }
+            self.inner().kept = kept;
             return;
         }
         let aside = || {
@@ -379,8 +381,11 @@ impl Link {
             Ok(Some(bytes)) => match serde_json::from_slice::<Kept>(&bytes) {
                 Ok(kept) => {
                     self.inner().kept = kept;
-                    // Sealed from it, or written since: the plain one is out of date.
-                    let _ = std::fs::remove_file(&plain);
+                    // Sealed from it, or written since: the plain one is out of date (one newer that this build couldn't
+                    // read is left as it is).
+                    if !move_plain {
+                        let _ = std::fs::remove_file(&plain);
+                    }
                 }
                 Err(e) => {
                     eprintln!("link: {SEALED_FILE} opened but isn't what this build keeps ({e}): not linked");
@@ -405,7 +410,7 @@ impl Link {
         match serde_json::from_slice::<Kept>(&text) {
             Ok(kept) => Some(kept),
             Err(_) => {
-                eprintln!("link: {PLAIN_FILE} isn't what this build reads: left as it is, not linked");
+                eprintln!("link: {PLAIN_FILE} isn't what this build reads: left as it is");
                 None
             }
         }
@@ -1760,6 +1765,29 @@ mod tests {
         last.keep_in(dir.clone());
         assert_eq!(last.linked().unwrap().0.name, "Newer");
         assert!(!dir.join(PLAIN_FILE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_newer_plain_file_this_build_can_t_read_hides_nothing_and_a_half_written_one_goes() {
+        let dir = scratch("bad-plain");
+        let sealed = Link::default();
+        sealed.keep_in(dir.clone());
+        sealed.with_kept(|k| *k = linked_kept("Sealed"));
+        std::thread::sleep(Duration::from_millis(50));
+        // Newer than the sealed file, and not a link this build reads; and what an earlier build was writing when it stopped.
+        std::fs::write(dir.join(PLAIN_FILE), b"{ \"device\": ").unwrap();
+        std::fs::write(dir.join(format!("{PLAIN_FILE}.part")), br#"{"device":{"token":"a-test-token-not-a-real-one"}}"#).unwrap();
+        let link = Link::default();
+        link.keep_in(dir.clone());
+        assert_eq!(link.linked().map(|(d, _)| d.name), Some("Sealed".to_string()), "the sealed file is read");
+        assert!(!dir.join(format!("{PLAIN_FILE}.part")).exists(), "the half-written plain file goes");
+        assert!(dir.join(PLAIN_FILE).exists(), "the one it can't read is left as it is");
+        // A write keeps the link (it isn't replaced by an empty one).
+        link.with_kept(|k| k.signed_out = false);
+        let again = Link::default();
+        again.keep_in(dir.clone());
+        assert_eq!(again.linked().map(|(d, _)| d.name), Some("Sealed".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
