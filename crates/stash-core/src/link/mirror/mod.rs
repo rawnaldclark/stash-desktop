@@ -2,6 +2,16 @@
 //! computer and every device of a Stash account. Pure ports of the web player's `src/lib/sync/` rules, each passing its vector
 //! file under `tests/fixtures/`.
 //!
-//! - [`clock`]: the hybrid logical clock and the server-time offset.
+//! - [`clock`]: the hybrid logical clock and the server-time offset (`clock.ts`).
+//! - [`song`]: a Song on the wire, read and written exactly as the web does (`wire.ts`, `backup.ts`).
+//! - [`wire`]: the settings, batch and snapshot documents (`mirror-wire.ts`).
+//! - [`view`]: the space as read from the log (`mirror-view.ts`).
+//! - [`merge`]: likes, plays and playlists merges, and the hashes (`merge.ts`, `hash.ts`).
+//! - [`first`]: the first merge's counts, names and wait (`first-merge.ts`).
 
 pub mod clock;
+pub mod first;
+pub mod merge;
+pub mod song;
+pub mod view;
+pub mod wire;
