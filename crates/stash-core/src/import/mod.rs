@@ -181,6 +181,24 @@ pub(crate) fn same_song(
     Ok(None)
 }
 
+/// [`Library::adopt_songs`] inside a transaction the caller holds (and commits).
+pub(crate) fn adopt_in(tx: &rusqlite::Transaction<'_>, songs: &[Song]) -> crate::Result<Vec<i64>> {
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let mut merger = Merger {
+        tx,
+        writer: Writer::new(tx)?,
+        met: HashMap::new(),
+        new_rows: HashSet::new(),
+        played: HashSet::new(),
+        now_s,
+        summary: Summary::default(),
+    };
+    songs.iter().map(|song| merger.track(song)).collect()
+}
+
 struct Merger<'t> {
     tx: &'t rusqlite::Transaction<'t>,
     writer: Writer<'t>,
@@ -443,30 +461,12 @@ impl Library {
     /// The library's rows for `songs`, in their order: for each the row the library has for that song, or a new one
     /// known by its description. Another connection writing (a scan's) is waited for, as it reads before it writes.
     pub fn adopt_songs(&mut self, songs: &[Song]) -> crate::Result<Vec<i64>> {
-        let now_s = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
         // Writing from the start: one that only read first could not wait its turn to write (SQLite says busy at
         // once), so a scan writing meanwhile would fail it.
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let ids = {
-            let mut merger = Merger {
-                tx: &tx,
-                writer: Writer::new(&tx)?,
-                met: HashMap::new(),
-                new_rows: HashSet::new(),
-                played: HashSet::new(),
-                now_s,
-                summary: Summary::default(),
-            };
-            songs
-                .iter()
-                .map(|song| merger.track(song))
-                .collect::<crate::Result<Vec<i64>>>()?
-        };
+        let ids = adopt_in(&tx, songs)?;
         tx.commit()?;
         Ok(ids)
     }

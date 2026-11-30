@@ -1984,6 +1984,21 @@ impl Library {
                     history.push(json!({ "item": item, "playedAt": row.get::<_, i64>(9)? }));
                 }
             }
+            // Plays mirrored from another device are this listener's history too (as the web writes them): each as the
+            // song it came as, without the device.
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT song, played_at_ms FROM mirror_plays ORDER BY played_at_ms DESC, id LIMIT {MAX_PLAYS}"
+            ))?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let kept: String = row.get(0)?;
+                let song = serde_json::from_str(&kept).ok().and_then(|v| crate::link::mirror::record::song_kept(&v));
+                if let Some(s) = song {
+                    history.push(json!({ "item": crate::link::mirror::song::song_out(&s), "playedAt": row.get::<_, i64>(1)? }));
+                }
+            }
+            history.sort_by_key(|h| std::cmp::Reverse(h["playedAt"].as_i64().unwrap_or(0)));
+            history.truncate(MAX_PLAYS);
         }
 
         Ok(json!({

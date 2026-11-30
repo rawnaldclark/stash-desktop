@@ -6,7 +6,11 @@ use crate::{Error, Result};
 
 /// The schema this build writes. A database with a higher number was written by a newer build and is refused:
 /// a library is never opened by code that does not know its shape.
-pub const SCHEMA_VERSION: i64 = 28;
+pub const SCHEMA_VERSION: i64 = 29;
+
+/// The first version whose migration makes a safety copy of the library before it changes anything (see [`open`]): V29
+/// rewrites stored identity keys, which an earlier build can't put back.
+const COPY_BEFORE_FROM: i64 = 29;
 
 /// Settings for a library on a desktop disk: WAL so readers (the UI, a remote) never wait for a writer (a scan, an
 /// import), `synchronous = NORMAL` (safe with WAL: a power cut can lose the last transaction, never corrupt the file).
@@ -519,9 +523,104 @@ const V14: &str = "
     );
 ";
 
-/// Opens (or creates) the library at `path` and migrates it to [`SCHEMA_VERSION`].
+/// Version 29: Stash accounts' mirror (stash-core `link/mirror/`).
+///
+/// - `mirror_plays`: plays of the listener's other devices, shown in History ("on Pixel 6") and nowhere else: statistics,
+///   mixes, smart playlists, autoplay, play counts and scrobbles read `plays`, so they never see one. Each is linked to the
+///   library's row when the library had the song as it came (`track_id`), else kept by its description. One play per words and
+///   start (`words_key`, `played_at_ms`), as sync-v1 §7.2 identifies a play.
+/// - `playlists.mirror_id`: the id a playlist mirrors under (`m_…`), set only while it does; it lives and dies with its playlist.
+/// - `mirror_state` (one keyed value each) and `mirror_rows` (lists, one record a row): the mirror's own state. Kept in the
+///   library file, so a library copy put back brings the state it was made with; never in the library file's export.
+const V29: &str = "
+    CREATE TABLE mirror_plays(
+        id            INTEGER PRIMARY KEY,
+        track_id      INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
+        words_key     TEXT NOT NULL,
+        played_at_ms  INTEGER NOT NULL,
+        device        TEXT NOT NULL,
+        title         TEXT NOT NULL,
+        artist        TEXT NOT NULL,
+        album         TEXT,
+        duration_ms   INTEGER,
+        art_url       TEXT,
+        source        TEXT,
+        ref           TEXT,
+        song          TEXT NOT NULL,
+        UNIQUE (words_key, played_at_ms)
+    );
+    CREATE INDEX mirror_plays_time ON mirror_plays(played_at_ms DESC);
+    CREATE INDEX mirror_plays_track ON mirror_plays(track_id) WHERE track_id IS NOT NULL;
+    ALTER TABLE playlists ADD COLUMN mirror_id TEXT;
+    CREATE UNIQUE INDEX playlists_mirror ON playlists(mirror_id) WHERE mirror_id IS NOT NULL;
+    CREATE TABLE mirror_state(
+        key    TEXT PRIMARY KEY,
+        value  TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE mirror_rows(
+        part   TEXT NOT NULL,
+        pos    INTEGER NOT NULL,
+        value  TEXT NOT NULL,
+        PRIMARY KEY (part, pos)
+    ) WITHOUT ROWID;
+";
+
+/// Every stored identity key worked out again with [`crate::identity::fold`] as it now is (the web player's, step for step):
+/// each song's `words_key`, and each blocked song's and artist's key. A rare title keys differently than with the fold before
+/// (a featuring credit glued to what follows it, a symbol that isn't a letter), and a key a reader can no longer find is a
+/// like, a block or a match lost.
+fn rekey(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    let rows: Vec<(i64, String, String, String)> = tx
+        .prepare("SELECT t.id, t.title, a.name, t.words_key FROM tracks t JOIN artists a ON a.id = t.artist_id")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    {
+        let mut set = tx.prepare("UPDATE tracks SET words_key = ?2 WHERE id = ?1")?;
+        for (id, title, artist, had) in rows {
+            let key = crate::identity::words_key(&title, &artist);
+            if key != had {
+                set.execute(rusqlite::params![id, key])?;
+            }
+        }
+    }
+    let blocked: Vec<(String, String, String, String)> = tx
+        .prepare("SELECT kind, key, title, artist FROM blocked")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut move_to = tx.prepare("UPDATE OR IGNORE blocked SET key = ?3 WHERE kind = ?1 AND key = ?2")?;
+    let mut drop = tx.prepare("DELETE FROM blocked WHERE kind = ?1 AND key = ?2")?;
+    for (kind, had, title, artist) in blocked {
+        let block = if kind == "song" { crate::blocks::BlockKind::Song } else { crate::blocks::BlockKind::Artist };
+        let Some(key) = block.key(&title, &artist).filter(|k| *k != had) else { continue };
+        // Two blocks that are one under the new key: the one already there stays.
+        if move_to.execute(rusqlite::params![kind, had, key])? == 0 {
+            drop.execute(rusqlite::params![kind, had])?;
+        }
+    }
+    Ok(())
+}
+
+/// Where the safety copy of the library at `path` goes before it is brought up to `version`: beside it, `<name>.before-v<N>.db`
+/// (as the listener's own copies are named).
+pub fn safety_copy_of(path: &std::path::Path, version: i64) -> std::path::PathBuf {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "library".into());
+    path.with_file_name(format!("{stem}.before-v{version}.db"))
+}
+
+/// Opens (or creates) the library at `path` and migrates it to [`SCHEMA_VERSION`]. A library this build will change in a way
+/// an earlier build can't undo (version [`COPY_BEFORE_FROM`] on) is first copied whole beside itself ([`safety_copy_of`]; an
+/// earlier copy of that name is kept as it is); when the copy can't be made, nothing is changed and the open fails.
 pub fn open(path: &std::path::Path) -> Result<Connection> {
-    prepare(Connection::open(path)?)
+    let conn = Connection::open(path)?;
+    let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if (1..COPY_BEFORE_FROM).contains(&found) && SCHEMA_VERSION >= COPY_BEFORE_FROM {
+        let copy = safety_copy_of(path, SCHEMA_VERSION);
+        if !copy.exists() {
+            // A consistent copy of the whole file, what the write-ahead log holds included.
+            conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+        }
+    }
+    prepare(conn)
 }
 
 /// A library that lives only in memory: for tests.
@@ -741,6 +840,13 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         let tx = conn.transaction()?;
         tx.execute_batch("UPDATE tracks SET tags_read = 0 WHERE origin = 'file';")?;
         tx.pragma_update(None, "user_version", 28)?;
+        tx.commit()?;
+    }
+    if found < 29 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(V29)?;
+        rekey(&tx)?;
+        tx.pragma_update(None, "user_version", 29)?;
         tx.commit()?;
     }
     Ok(())

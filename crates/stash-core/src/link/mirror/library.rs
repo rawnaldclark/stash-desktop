@@ -1,0 +1,527 @@
+//! The library as the mirror reads and writes it (plan §2.4; the phone's `MirrorLibrary` / `RoomMirrorLibrary`).
+//!
+//! - A song is a `tracks` row: found as an import finds one (`import::same_song`: the ISRC, else the words with ISRCs that
+//!   agree), else added as a described row. Every song is held, repeats too, so nothing is left out of a mirrored playlist.
+//!   Written out as the library file writes a song, then read back through the web's own reader ([`song_in`]), so it is keyed
+//!   exactly as every other device keys it.
+//! - A like is `tracks.liked_at_ms`. An unlike clears every liked row of that song.
+//! - This computer's own plays are `plays` and `heard`; another device's go into `mirror_plays` (History shows them "on
+//!   ‹device›"; nothing that reads `plays` ever sees them).
+//! - A playlist is a plain playlist or a followed shared mix: never a smart playlist (rules, not songs) nor one that follows a
+//!   source's list (a service's, matched by its own id later).
+//!
+//! Every write is one transaction.
+
+use std::collections::{HashMap, HashSet};
+
+use rusqlite::{OptionalExtension, params};
+use serde_json::{Map, Value, json};
+
+use super::first::{MAX_PLAYLIST_NAME, cut_units};
+use super::merge::{Follow, PlayRec, newest_first};
+use super::record::song_keep;
+use super::song::{MSong, song_in};
+use super::wire::MAX_PL_ITEMS;
+use crate::identity::{SongLike, isrc_of, key_of, text_key, words_key};
+use crate::import::Song;
+use crate::{Library, Result};
+
+/// One of this computer's playlists as the mirror sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalPlaylist {
+    pub id: i64,
+    pub name: String,
+    pub created_at: i64,
+    pub follow: Option<Follow>,
+    pub songs: usize,
+}
+
+/// A playlist's content now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalVersion {
+    pub name: String,
+    pub items: Vec<MSong>,
+    pub follow: Option<Follow>,
+}
+
+/// What a mirrored playlist is called here: trimmed, "Playlist" when empty, at most 100 UTF-16 units.
+pub fn name_of(name: &str) -> String {
+    let t = name.trim();
+    cut_units(if t.is_empty() { "Playlist" } else { t }, MAX_PLAYLIST_NAME)
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+const SONG: &str = "t.id, t.title, a.name, al.title, t.duration_ms, t.isrc, t.art_url, t.added_at, t.origin";
+const JOINS: &str = "JOIN artists a ON a.id = t.artist_id LEFT JOIN albums al ON al.id = t.album_id";
+
+/// A song as the library file writes it (`Library::export`), read back by the web's reader: None for a file with no tags
+/// (another device could not find it) or words that clean to nothing.
+fn song_of_row(row: &rusqlite::Row<'_>, refs: &mut rusqlite::CachedStatement<'_>) -> rusqlite::Result<Option<(i64, MSong)>> {
+    let (id, title, artist): (i64, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+    let origin: String = row.get(8)?;
+    if origin == "file" && artist == crate::scan::UNKNOWN_ARTIST {
+        return Ok(None);
+    }
+    let mut item = Map::new();
+    item.insert("title".into(), json!(title));
+    item.insert("artist".into(), json!(artist));
+    if let Some(album) = row.get::<_, Option<String>>(3)? {
+        item.insert("album".into(), json!(album));
+    }
+    let duration_ms: i64 = row.get(4)?;
+    if duration_ms > 0 {
+        item.insert("durationMs".into(), json!(duration_ms));
+    }
+    if let Some(isrc) = row.get::<_, Option<String>>(5)? {
+        item.insert("isrc".into(), json!(isrc));
+    }
+    let mut named = Map::new();
+    let mut rows = refs.query([id])?;
+    while let Some(r) = rows.next()? {
+        named.insert(r.get::<_, String>(0)?, json!(r.get::<_, String>(1)?));
+    }
+    if !named.is_empty() {
+        item.insert("refs".into(), Value::Object(named));
+    }
+    if let Some(cover) = row.get::<_, Option<String>>(6)?.filter(|c| c.starts_with("https://")) {
+        item.insert("artwork".into(), json!([{ "url": cover }]));
+    }
+    item.insert("addedAt".into(), json!(row.get::<_, i64>(7)? * 1000));
+    Ok(song_in(&Value::Object(item), 0).map(|s| (id, s)))
+}
+
+/// The library file's song (`import::Song`) for a mirrored one: what a new described row is made from.
+fn import_song(s: &MSong) -> Song {
+    Song {
+        title: s.title.clone(),
+        artist: s.artist.clone(),
+        album: s.album.clone(),
+        duration_ms: s.duration_ms.filter(|d| *d > 0).map(|d| d as u64),
+        isrc: isrc_of(s),
+        explicit: None,
+        refs: s.refs.clone(),
+        art_url: s.artwork.first().map(|a| a.url.clone()),
+        added_at_ms: (s.added_at > 0).then_some(s.added_at),
+    }
+}
+
+/// Rows by [`crate::identity::same_song`]: the same key, or the same words with ISRCs that don't disagree. Every row that is
+/// the song, not only the first.
+#[derive(Default)]
+struct Rows {
+    by_key: HashMap<String, Vec<i64>>,
+    by_text: HashMap<String, Vec<(Option<String>, i64)>>,
+}
+
+impl Rows {
+    fn add(&mut self, s: &impl SongLike, id: i64) {
+        self.by_key.entry(key_of(s)).or_default().push(id);
+        self.by_text.entry(text_key(s.title(), s.artist())).or_default().push((isrc_of(s), id));
+    }
+    fn all(&self, s: &impl SongLike) -> Vec<i64> {
+        let mut out: Vec<i64> = self.by_key.get(&key_of(s)).cloned().unwrap_or_default();
+        let isrc = isrc_of(s);
+        for (theirs, id) in self.by_text.get(&text_key(s.title(), s.artist())).map(Vec::as_slice).unwrap_or_default() {
+            if (theirs.is_none() || isrc.is_none()) && !out.contains(id) {
+                out.push(*id);
+            }
+        }
+        out
+    }
+}
+
+impl Library {
+    /// Liked songs, newest like first, one per song, each with its row.
+    pub fn mirror_liked(&self) -> Result<Vec<(i64, MSong)>> {
+        let sql = format!(
+            "SELECT {SONG} FROM tracks t {JOINS} WHERE t.liked_at_ms IS NOT NULL ORDER BY t.liked_at_ms DESC, t.id"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut refs = self.conn.prepare_cached("SELECT source, ref FROM track_refs WHERE track_id = ?1 ORDER BY source")?;
+        let mut rows = stmt.query([])?;
+        let mut seen = crate::identity::SongIndex::new();
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            if let Some((id, s)) = song_of_row(row, &mut refs)?
+                && !seen.has(&s)
+            {
+                seen.add(&s, ());
+                out.push((id, s));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Likes `on` (liked at `at`; a song the library lacks is added as a described row) and unlikes `off` (every liked row of
+    /// each), in one transaction. Says how many rows changed.
+    pub fn mirror_set_likes(&mut self, on: &[MSong], off: &[MSong], at: i64) -> Result<usize> {
+        let liked = if off.is_empty() { Vec::new() } else { self.mirror_liked_rows()? };
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut changed = 0;
+        if !on.is_empty() {
+            let songs: Vec<Song> = on.iter().map(import_song).collect();
+            let ids = crate::import::adopt_in(&tx, &songs)?;
+            let mut like = tx.prepare_cached("UPDATE tracks SET liked_at_ms = ?2 WHERE id = ?1 AND liked_at_ms IS NULL")?;
+            for id in ids {
+                changed += like.execute(params![id, at])?;
+            }
+        }
+        if !off.is_empty() {
+            let mut index = Rows::default();
+            for (id, s) in &liked {
+                index.add(s, *id);
+            }
+            let mut clear = tx.prepare_cached("UPDATE tracks SET liked_at_ms = NULL WHERE id = ?1 AND liked_at_ms IS NOT NULL")?;
+            let mut done = HashSet::new();
+            for s in off {
+                for id in index.all(s) {
+                    if done.insert(id) {
+                        changed += clear.execute([id])?;
+                    }
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Every liked row with its song (repeats of one song too).
+    fn mirror_liked_rows(&self) -> Result<Vec<(i64, MSong)>> {
+        let sql = format!("SELECT {SONG} FROM tracks t {JOINS} WHERE t.liked_at_ms IS NOT NULL");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut refs = self.conn.prepare_cached("SELECT source, ref FROM track_refs WHERE track_id = ?1 ORDER BY source")?;
+        let mut rows = stmt.query([])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            if let Some(x) = song_of_row(row, &mut refs)? {
+                out.push(x);
+            }
+        }
+        Ok(out)
+    }
+
+    /// This computer's own plays (the library's songs' and the ones heard from a source) that started at or after `since`,
+    /// newest first, at most `limit`.
+    pub fn mirror_own_plays(&self, since: i64, limit: usize) -> Result<Vec<PlayRec<MSong>>> {
+        let mut out = Vec::new();
+        {
+            let sql = format!(
+                "SELECT {SONG}, p.played_at_ms FROM plays p JOIN tracks t ON t.id = p.track_id {JOINS}
+                 WHERE p.played_at_ms >= ?1 ORDER BY p.played_at_ms DESC, t.id LIMIT ?2"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let mut refs = self.conn.prepare_cached("SELECT source, ref FROM track_refs WHERE track_id = ?1 ORDER BY source")?;
+            let mut rows = stmt.query(params![since, limit as i64])?;
+            while let Some(row) = rows.next()? {
+                if let Some((_, s)) = song_of_row(row, &mut refs)? {
+                    out.push(PlayRec { s, played_at: row.get(9)?, origin: None });
+                }
+            }
+        }
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT source, ref, title, artist, album, duration_ms, art_url, played_at_ms FROM heard
+                 WHERE played_at_ms >= ?1 ORDER BY played_at_ms DESC LIMIT ?2",
+            )?;
+            let mut rows = stmt.query(params![since, limit as i64])?;
+            while let Some(row) = rows.next()? {
+                let mut item = json!({ "title": row.get::<_, String>(2)?, "artist": row.get::<_, String>(3)? });
+                let (source, theirs): (String, String) = (row.get(0)?, row.get(1)?);
+                item["refs"] = Value::Object(Map::from_iter([(source, json!(theirs))]));
+                if let Some(album) = row.get::<_, Option<String>>(4)? {
+                    item["album"] = json!(album);
+                }
+                if let Some(d) = row.get::<_, Option<i64>>(5)?.filter(|d| *d > 0) {
+                    item["durationMs"] = json!(d);
+                }
+                if let Some(cover) = row.get::<_, Option<String>>(6)?.filter(|c| c.starts_with("https://")) {
+                    item["artwork"] = json!([{ "url": cover }]);
+                }
+                if let Some(s) = song_in(&item, 0) {
+                    out.push(PlayRec { s, played_at: row.get(7)?, origin: None });
+                }
+            }
+        }
+        newest_first(&mut out, |p| p.played_at);
+        out.truncate(limit);
+        Ok(out)
+    }
+
+    /// When the `n`-th newest own play started (1-based), or 0 when there are fewer.
+    pub fn mirror_own_play_at(&self, n: usize) -> Result<i64> {
+        if n < 1 {
+            return Ok(0);
+        }
+        let at: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT played_at_ms FROM (SELECT played_at_ms FROM plays UNION ALL SELECT played_at_ms FROM heard)
+                 ORDER BY played_at_ms DESC LIMIT 1 OFFSET ?1",
+                [(n - 1) as i64],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(at.unwrap_or(0))
+    }
+
+    /// Plays from other devices (`origin` set), into `mirror_plays`; one already here (same words and start) is skipped. Linked
+    /// to the library's row when it has the song; nothing is added to the library for it.
+    pub fn mirror_add_plays(&mut self, plays: &[PlayRec<MSong>]) -> Result<usize> {
+        if plays.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut added = 0;
+        {
+            let mut put = tx.prepare_cached(
+                "INSERT OR IGNORE INTO mirror_plays(track_id, words_key, played_at_ms, device, title, artist, album, duration_ms,
+                                                    art_url, source, ref, song)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            )?;
+            for p in plays {
+                let Some(device) = p.origin.as_deref() else { continue };
+                let s = &p.s;
+                let words = words_key(&s.title, &s.artist);
+                let track = crate::import::same_song(&tx, &words, isrc_of(s).as_deref())?;
+                let (source, theirs) = match s.refs.first() {
+                    Some((k, v)) => (Some(k.as_str()), Some(v.as_str())),
+                    None => (None, None),
+                };
+                added += put.execute(params![
+                    track,
+                    text_key(&s.title, &s.artist),
+                    p.played_at,
+                    device,
+                    s.title,
+                    s.artist,
+                    s.album,
+                    s.duration_ms,
+                    s.artwork.first().map(|a| a.url.as_str()),
+                    source,
+                    theirs,
+                    song_keep(s).to_string(),
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+
+    /// Drops the plays that came from `origin` and started before `before`.
+    pub fn mirror_drop_plays_from(&mut self, origin: &str, before: i64) -> Result<usize> {
+        Ok(self.conn.execute("DELETE FROM mirror_plays WHERE device = ?1 AND played_at_ms < ?2", params![origin, before])?)
+    }
+
+    /// Drops every other device's plays that started before `before`; never this computer's own.
+    pub fn mirror_drop_others_before(&mut self, before: i64) -> Result<usize> {
+        Ok(self.conn.execute("DELETE FROM mirror_plays WHERE played_at_ms < ?1", [before])?)
+    }
+
+    /// "Clear on all your devices" from another device: every other device's play before `before`, and this computer's own from
+    /// `floor` on (the plays the mirror covers). A song's play count goes down by the plays it lost.
+    pub fn mirror_drop_plays_before(&mut self, before: i64, floor: i64) -> Result<()> {
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM mirror_plays WHERE played_at_ms < ?1", [before])?;
+        if before > floor {
+            let lost: Vec<(i64, i64)> = tx
+                .prepare("SELECT track_id, COUNT(*) FROM plays WHERE played_at_ms >= ?1 AND played_at_ms < ?2 GROUP BY track_id")?
+                .query_map(params![floor, before], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            tx.execute("DELETE FROM plays WHERE played_at_ms >= ?1 AND played_at_ms < ?2", params![floor, before])?;
+            tx.execute("DELETE FROM heard WHERE played_at_ms >= ?1 AND played_at_ms < ?2", params![floor, before])?;
+            let mut fix = tx.prepare_cached(
+                "UPDATE tracks SET play_count = MAX(play_count - ?2, 0),
+                                   last_played_at = (SELECT MAX(played_at_ms) / 1000 FROM plays WHERE track_id = ?1)
+                 WHERE id = ?1",
+            )?;
+            for (id, n) in lost {
+                fix.execute(params![id, n])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The playlists the mirror can carry: plain ones and followed shared mixes, in the library's order. Never a smart playlist
+    /// nor one that follows a source's list.
+    pub fn mirror_playlists(&self) -> Result<Vec<LocalPlaylist>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT p.id, p.name, p.created_at_ms, p.follow_id, p.follow_version,
+                    (SELECT COUNT(*) FROM playlist_items i WHERE i.playlist_id = p.id)
+             FROM playlists p WHERE p.rules IS NULL AND p.source_list IS NULL ORDER BY p.position, p.id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let follow = match r.get::<_, Option<String>>(3)? {
+                Some(id) => Some(Follow { id, version: r.get::<_, Option<i64>>(4)?.unwrap_or(1).max(1) }),
+                None => None,
+            };
+            Ok(LocalPlaylist {
+                id: r.get(0)?,
+                name: name_of(&r.get::<_, String>(1)?),
+                created_at: r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                follow,
+                songs: r.get::<_, i64>(5)? as usize,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Playlist `id`'s content now, or None when it is gone or not one the mirror carries.
+    pub fn mirror_playlist(&self, id: i64) -> Result<Option<LocalVersion>> {
+        let head: Option<(String, Option<String>, Option<i64>)> = self
+            .conn
+            .query_row(
+                "SELECT name, follow_id, follow_version FROM playlists WHERE id = ?1 AND rules IS NULL AND source_list IS NULL",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((name, follow_id, follow_version)) = head else { return Ok(None) };
+        let sql = format!(
+            "SELECT {SONG} FROM playlist_items i JOIN tracks t ON t.id = i.track_id {JOINS}
+             WHERE i.playlist_id = ?1 ORDER BY i.position LIMIT {MAX_PL_ITEMS}"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut refs = self.conn.prepare_cached("SELECT source, ref FROM track_refs WHERE track_id = ?1 ORDER BY source")?;
+        let mut rows = stmt.query([id])?;
+        let mut items = Vec::new();
+        while let Some(row) = rows.next()? {
+            if let Some((_, s)) = song_of_row(row, &mut refs)? {
+                items.push(s);
+            }
+        }
+        Ok(Some(LocalVersion {
+            name: name_of(&name),
+            items,
+            follow: follow_id.map(|id| Follow { id, version: follow_version.unwrap_or(1).max(1) }),
+        }))
+    }
+
+    /// Writes a mirrored playlist in one transaction: `id`'s name, follow and songs (a song the library lacks is added as a
+    /// described row), or a new playlist (the next position, in no folder) when `id` is None or gone. The playlist then mirrors
+    /// as `mirror_id`. Its id.
+    pub fn mirror_put_playlist(&mut self, id: Option<i64>, mirror_id: &str, v: &LocalVersion) -> Result<i64> {
+        let now = now_ms();
+        let name = name_of(&v.name);
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let songs: Vec<Song> = v.items.iter().map(import_song).collect();
+        let tracks = crate::import::adopt_in(&tx, &songs)?;
+        let carried = "rules IS NULL AND source_list IS NULL";
+        let existing: Option<i64> = match id {
+            Some(id) => tx.query_row(&format!("SELECT id FROM playlists WHERE id = ?1 AND {carried}"), [id], |r| r.get(0)).optional()?,
+            None => None,
+        };
+        let existing = match existing {
+            Some(id) => Some(id),
+            None => tx
+                .query_row(&format!("SELECT id FROM playlists WHERE mirror_id = ?1 AND {carried}"), [mirror_id], |r| r.get(0))
+                .optional()?,
+        };
+        let pid = match existing {
+            Some(pid) => pid,
+            None => {
+                let next: i64 = tx.query_row("SELECT IFNULL(MAX(id), 0) + 1 FROM playlists", [], |r| r.get(0))?;
+                tx.execute(
+                    "INSERT INTO playlists(id, external_id, name, created_at_ms, updated_at_ms, position)
+                     VALUES (?1, ?2, ?3, ?4, ?4, (SELECT IFNULL(MAX(position), 0) + 1 FROM playlists))",
+                    params![next, format!("desk-{now}-{next}"), name, now],
+                )?;
+                next
+            }
+        };
+        tx.execute("UPDATE playlists SET mirror_id = NULL WHERE mirror_id = ?1 AND id <> ?2", params![mirror_id, pid])?;
+        let (follow_id, follow_version) = match &v.follow {
+            Some(f) => (Some(f.id.as_str()), Some(f.version)),
+            None => (None, None),
+        };
+        let changed = tx.execute(
+            "UPDATE playlists SET name = ?2, follow_id = ?3, follow_version = ?4, mirror_id = ?5
+             WHERE id = ?1 AND (name <> ?2 OR follow_id IS NOT ?3 OR follow_version IS NOT ?4 OR mirror_id IS NOT ?5)",
+            params![pid, name, follow_id, follow_version, mirror_id],
+        )?;
+        let had: Vec<i64> = tx
+            .prepare("SELECT track_id FROM playlist_items WHERE playlist_id = ?1 ORDER BY position")?
+            .query_map([pid], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if had != tracks {
+            tx.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [pid])?;
+            let mut put = tx.prepare_cached("INSERT INTO playlist_items(playlist_id, position, track_id) VALUES (?1, ?2, ?3)")?;
+            for (i, t) in tracks.iter().enumerate() {
+                put.execute(params![pid, i as i64, t])?;
+            }
+        }
+        if changed > 0 || had != tracks {
+            tx.execute("UPDATE playlists SET updated_at_ms = ?2 WHERE id = ?1", params![pid, now])?;
+        }
+        tx.commit()?;
+        Ok(pid)
+    }
+
+    /// A page of other devices' plays, newest first: what History merges with this computer's own. Each with the library's
+    /// row for its song when it has one (played as that row), else as it was described.
+    pub fn mirrored_plays_at(&self, offset: usize, limit: usize) -> Result<Vec<MirroredPlay>> {
+        let sql = "SELECT m.device, m.played_at_ms, m.title, m.artist, m.album, m.duration_ms, m.art_url, m.source, m.ref, m.track_id
+                   FROM mirror_plays m ORDER BY m.played_at_ms DESC, m.id LIMIT ?1 OFFSET ?2";
+        let plays: Vec<(MirroredPlay, Option<i64>)> = self
+            .conn
+            .prepare(sql)?
+            .query_map(params![limit as i64, offset as i64], |r| {
+                Ok((
+                    MirroredPlay {
+                        device: r.get(0)?,
+                        played_at_ms: r.get(1)?,
+                        title: r.get(2)?,
+                        artist: r.get(3)?,
+                        album: r.get(4)?,
+                        duration_ms: r.get::<_, Option<i64>>(5)?.map(|d| d.max(0) as u64),
+                        art: r.get(6)?,
+                        source: r.get(7)?,
+                        source_ref: r.get(8)?,
+                        row: None,
+                    },
+                    r.get(9)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let one = format!(
+            "SELECT {} FROM tracks t {} WHERE t.id = ?1",
+            crate::library::TRACK_COLUMNS,
+            crate::library::TRACK_JOINS
+        );
+        let mut row_of = self.conn.prepare_cached(&one)?;
+        let mut out = Vec::with_capacity(plays.len());
+        for (mut p, track) in plays {
+            if let Some(id) = track {
+                p.row = row_of.query_row([id], crate::library::track_row).optional()?.map(|mut row| {
+                    row.played_at_ms = Some(p.played_at_ms);
+                    row
+                });
+            }
+            out.push(p);
+        }
+        Ok(out)
+    }
+}
+
+/// A play from another device, as History shows it: "on ‹device›" (the window names the device).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MirroredPlay {
+    pub device: String,
+    pub played_at_ms: i64,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub art: Option<String>,
+    /// Where a source finds it, when it named one.
+    pub source: Option<String>,
+    #[serde(rename = "ref")]
+    pub source_ref: Option<String>,
+    /// The library's row for the song, when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row: Option<crate::library::TrackRow>,
+}

@@ -1,0 +1,449 @@
+//! The library as the mirror reads and writes it (stash-core `link/mirror/library.rs`, `record.rs`), and V29: on scratch
+//! libraries only.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+use stash_core::blocks::BlockKind;
+use stash_core::identity::{same_song, words_key};
+use stash_core::import::Song;
+use stash_core::link::mirror::clock::Hlc;
+use stash_core::link::mirror::library::LocalVersion;
+use stash_core::link::mirror::merge::{Follow, LikeRec, PlayRec};
+use stash_core::link::mirror::record::{BasePl, Choice, LikesAnswer, LikesQuestion, Record, Saved};
+use stash_core::link::mirror::song::{MSong, song_in};
+use stash_core::link::mirror::view::{ViewLike, ViewPlay, apply_batch};
+use stash_core::link::mirror::wire::{Kind, MirrorConfig, MirrorOp, PlOp};
+use stash_core::lists::Heard;
+use stash_core::smart::Rules;
+use stash_core::{Library, NewTrack, Origin};
+
+const NOW: i64 = 1_800_000_000_000;
+const PHONE: &str = "d_phonephonephone";
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("stash-mirror-lib-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn file_track(title: &str, artist: &str, path: &str, isrc: Option<&str>) -> NewTrack {
+    NewTrack {
+        title: title.into(),
+        artist: artist.into(),
+        album_artist: None,
+        album: Some("An Album".into()),
+        year: None,
+        disc_no: 1,
+        track_no: 0,
+        duration_ms: 200_000,
+        isrc: isrc.map(str::to_string),
+        origin: Origin::File,
+        addon_id: None,
+        locator: path.into(),
+        codec: Some("flac".into()),
+        sample_rate: Some(44_100),
+        bit_depth: Some(16),
+        added_at: 1_700_000_000,
+        file_size: Some(1),
+        file_mtime: Some(1),
+    }
+}
+
+fn id_of(library: &Library, title: &str) -> i64 {
+    library.search(title, 1).unwrap()[0].id
+}
+
+/// A song as another device sends it, read as this computer reads one.
+fn wire(title: &str, artist: &str, isrc: Option<&str>) -> MSong {
+    let mut v = json!({ "title": title, "artist": artist, "durationMs": 200_000, "refs": { "youtube": format!("yt-{title}") } });
+    if let Some(i) = isrc {
+        v["isrc"] = json!(i);
+    }
+    song_in(&v, NOW).unwrap()
+}
+
+fn liked_titles(library: &Library) -> Vec<String> {
+    library.mirror_liked().unwrap().into_iter().map(|(_, s)| s.title).collect()
+}
+
+// ------------------------------------------------------------------------------------------------ V29
+
+/// A version-28 library on disk, made the way an earlier build left one: V29's tables and column taken away again, a stored
+/// key that the fold as it now is works out differently, and a blocked song and artist under such keys.
+fn v28_library(dir: &std::path::Path) -> PathBuf {
+    let db = dir.join("library.db");
+    {
+        let mut library = Library::open(&db).unwrap();
+        library.add_tracks([file_track("One", "Artist A", "C:/m/1.flac", Some("USAAA0000001")), file_track("Two", "Artist A", "C:/m/2.flac", None)]).unwrap();
+        let one = id_of(&library, "One");
+        library.set_liked(one, true, NOW).unwrap();
+        let pl = library.create_playlist("Road", NOW).unwrap();
+        library.add_to_playlist(pl, &[one], NOW).unwrap();
+        library.record_play(one, NOW - 1000).unwrap();
+        library.set_blocked(BlockKind::Song, "Two", "Artist A", true, NOW).unwrap();
+        library.set_blocked(BlockKind::Artist, "", "Artist B", true, NOW).unwrap();
+    }
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "DROP TABLE mirror_plays; DROP TABLE mirror_state; DROP TABLE mirror_rows; DROP INDEX playlists_mirror;
+         ALTER TABLE playlists DROP COLUMN mirror_id;
+         UPDATE tracks SET words_key = 'stale|key' WHERE title = 'Two';
+         UPDATE blocked SET key = 'stale|song' WHERE kind = 'song';
+         UPDATE blocked SET key = 'stale artist' WHERE kind = 'artist';
+         INSERT INTO blocked(kind, key, title, artist, at_ms) VALUES ('song', 'older|copy', 'Two', 'Artist A', 1);
+         PRAGMA user_version = 28;",
+    )
+    .unwrap();
+    db
+}
+
+#[test]
+fn v29_copies_the_library_first_then_works_every_stored_key_out_again() {
+    let dir = scratch("v29");
+    let db = v28_library(&dir);
+    let library = Library::open(&db).unwrap();
+
+    // The safety copy, beside the library, as it was (version 28, its rows, its stale keys).
+    let copy = stash_core::db::safety_copy_of(&db, 29);
+    assert_eq!(copy.file_name().unwrap(), "library.before-v29.db");
+    let old = rusqlite::Connection::open(&copy).unwrap();
+    let (version, stale): (i64, i64) = old
+        .query_row("SELECT (SELECT user_version FROM pragma_user_version), (SELECT COUNT(*) FROM tracks WHERE words_key = 'stale|key')", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!((version, stale), (28, 1));
+    drop(old);
+
+    // Keys as the fold works them out now; two blocks that are one under the new key are one.
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let key: String = conn.query_row("SELECT words_key FROM tracks WHERE title = 'Two'", [], |r| r.get(0)).unwrap();
+    assert_eq!(key, words_key("Two", "Artist A"));
+    let blocks: Vec<(String, String)> = conn
+        .prepare("SELECT kind, key FROM blocked ORDER BY kind")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(blocks, vec![("artist".to_string(), "artist b".to_string()), ("song".to_string(), words_key("Two", "Artist A"))]);
+    assert!(library.words_blocked("Two", "Artist A").unwrap());
+    assert!(library.artist_blocked("Artist B").unwrap());
+
+    // The mirror's tables and column are there, nothing in them; everything else as it was.
+    let (state, plays, mids): (i64, i64, i64) = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM mirror_state), (SELECT COUNT(*) FROM mirror_plays), (SELECT COUNT(*) FROM playlists WHERE mirror_id IS NOT NULL)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((state, plays, mids), (0, 0, 0));
+    assert_eq!(liked_titles(&library), vec!["One"]);
+    assert_eq!(library.history_at(0, 10).unwrap().len(), 1);
+    drop(conn);
+    drop(library);
+
+    // Opened again: no second copy is made, and the first stays as it was.
+    let made = std::fs::metadata(&copy).unwrap().modified().unwrap();
+    Library::open(&db).unwrap();
+    assert_eq!(std::fs::metadata(&copy).unwrap().modified().unwrap(), made);
+    // A new library has nothing to copy.
+    let fresh = dir.join("fresh.db");
+    Library::open(&fresh).unwrap();
+    assert!(!stash_core::db::safety_copy_of(&fresh, 29).exists());
+}
+
+// ------------------------------------------------------------------------------------------------ likes
+
+#[test]
+fn likes_go_both_ways_one_per_song_and_an_unlike_clears_every_row_of_it() {
+    let mut library = Library::open_in_memory().unwrap();
+    library.add_tracks([file_track("Here", "A", "C:/m/here.flac", Some("USAAA0000002"))]).unwrap();
+    let here = id_of(&library, "Here");
+
+    // A like for a song the library has (by ISRC, other words) is that row; one it lacks becomes a described row.
+    let n = library.mirror_set_likes(&[wire("Here (Remastered)", "A", Some("USAAA0000002")), wire("Brand New", "B", None)], &[], NOW).unwrap();
+    assert_eq!(n, 2);
+    let liked = library.mirror_liked().unwrap();
+    assert_eq!(liked.len(), 2);
+    assert!(liked.iter().any(|(id, _)| *id == here));
+    let new = id_of(&library, "Brand New");
+    assert_eq!(library.search("Brand New", 5).unwrap().len(), 1);
+    // Liked again: nothing changes, and the first like's time stays.
+    assert_eq!(library.mirror_set_likes(&[wire("Brand New", "B", None)], &[], NOW + 5).unwrap(), 0);
+
+    // Two liked rows of one song (a file and a described copy, each liked here): read once, both cleared by one unlike.
+    library
+        .adopt(&Song { title: "Here".into(), artist: "A".into(), refs: vec![("some.addon".into(), "x1".into())], ..Song::default() })
+        .unwrap();
+    let rows: Vec<i64> = library.search("Here", 5).unwrap().iter().map(|r| r.id).collect();
+    for id in &rows {
+        library.set_liked(*id, true, NOW).unwrap();
+    }
+    assert_eq!(library.mirror_liked().unwrap().len(), 2, "one per song");
+    library.mirror_set_likes(&[], &[wire("Here", "A", None)], NOW + 10).unwrap();
+    assert_eq!(liked_titles(&library), vec!["Brand New"]);
+    assert!(library.mirror_liked().unwrap().iter().all(|(id, _)| *id == new));
+
+    // A song read back is the song sent (same_song), keyed exactly as the web keys it.
+    let (_, back) = &library.mirror_liked().unwrap()[0];
+    assert!(same_song(back, &wire("Brand New", "B", None)));
+    assert_eq!(back.key, words_key("Brand New", "B"));
+}
+
+// ------------------------------------------------------------------------------------------------ plays
+
+#[test]
+fn plays_from_another_device_are_in_history_and_nowhere_else() {
+    let mut library = Library::open_in_memory().unwrap();
+    library.add_tracks([file_track("Mine", "A", "C:/m/mine.flac", None)]).unwrap();
+    let mine = id_of(&library, "Mine");
+    library.record_play(mine, NOW - 3000).unwrap();
+    library
+        .record_heard(&Heard {
+            source: "youtube".into(),
+            track: "yt-heard".into(),
+            title: "Heard Here".into(),
+            artist: "C".into(),
+            album: None,
+            duration_ms: Some(1000),
+            art: None,
+            played_at_ms: NOW - 2000,
+        })
+        .unwrap();
+    let stats_before = serde_json::to_value(library.library_stats(10).unwrap()).unwrap();
+    let count_before: i64 = library.search("Mine", 1).unwrap().len() as i64;
+
+    // This computer's own plays: the library's and the heard, newest first.
+    let own = library.mirror_own_plays(0, 100).unwrap();
+    assert_eq!(own.iter().map(|p| (p.s.title.as_str(), p.played_at)).collect::<Vec<_>>(), vec![("Heard Here", NOW - 2000), ("Mine", NOW - 3000)]);
+    assert!(own.iter().all(|p| p.origin.is_none()));
+    assert_eq!(library.mirror_own_play_at(1).unwrap(), NOW - 2000);
+    assert_eq!(library.mirror_own_play_at(2).unwrap(), NOW - 3000);
+    assert_eq!(library.mirror_own_play_at(3).unwrap(), 0);
+    assert_eq!(library.mirror_own_plays(NOW - 2500, 100).unwrap().len(), 1);
+
+    // The phone's plays: one of a song the library has (linked to its row), one it lacks; a repeat is skipped.
+    let phone = |s: MSong, at: i64| PlayRec { s, played_at: at, origin: Some(PHONE.to_string()) };
+    let added = library
+        .mirror_add_plays(&[phone(wire("Mine", "A", None), NOW - 1000), phone(wire("Elsewhere", "D", None), NOW - 500), phone(wire("Mine", "A", None), NOW - 1000)])
+        .unwrap();
+    assert_eq!(added, 2);
+    let m = library.mirrored_plays_at(0, 10).unwrap();
+    assert_eq!(m.iter().map(|p| (p.title.as_str(), p.device.as_str())).collect::<Vec<_>>(), vec![("Elsewhere", PHONE), ("Mine", PHONE)]);
+    assert_eq!(m[1].row.as_ref().map(|r| r.id), Some(mine));
+    assert!(m[0].row.is_none());
+    assert_eq!(m[0].source.as_deref(), Some("youtube"));
+
+    // Never this computer's own: not in its plays, its play counts, its statistics, nor what it sends.
+    assert_eq!(library.history_at(0, 100).unwrap().len(), 1);
+    assert_eq!(library.search("Mine", 1).unwrap().len() as i64, count_before);
+    assert_eq!(serde_json::to_value(library.library_stats(10).unwrap()).unwrap(), stats_before);
+    assert_eq!(library.mirror_own_plays(0, 100).unwrap().len(), 2);
+    assert!(library.search("Elsewhere", 5).unwrap().is_empty(), "a play adds no song to the library");
+    let played_often = Rules::read(&json!({ "rules": [{ "field": "played_often", "op": "at_least", "value": 2, "days": 3650 }] })).unwrap();
+    assert_eq!(library.smart_count(&played_often, NOW).unwrap(), 0);
+
+    // In the library file as history, without the device.
+    let out = library.export(NOW, "test").unwrap();
+    let history: Vec<(&str, i64)> = out["history"].as_array().unwrap().iter().map(|h| (h["item"]["title"].as_str().unwrap(), h["playedAt"].as_i64().unwrap())).collect();
+    assert_eq!(history, vec![("Elsewhere", NOW - 500), ("Mine", NOW - 1000), ("Mine", NOW - 3000)]);
+    assert!(!out.to_string().contains(PHONE));
+
+    // A clear by the phone of its own plays; "everyone's" from another device: theirs before it, mine from the floor on.
+    assert_eq!(library.mirror_drop_plays_from(PHONE, NOW - 900).unwrap(), 1);
+    library.mirror_add_plays(&[phone(wire("Again", "E", None), NOW - 100)]).unwrap();
+    library.mirror_drop_plays_before(NOW - 50, NOW - 2500).unwrap();
+    assert!(library.mirrored_plays_at(0, 10).unwrap().is_empty());
+    let left = library.mirror_own_plays(0, 100).unwrap();
+    assert_eq!(left.iter().map(|p| p.s.title.as_str()).collect::<Vec<_>>(), vec!["Mine"], "the heard play after the floor went");
+    library.mirror_drop_plays_before(NOW, 0).unwrap();
+    assert!(library.mirror_own_plays(0, 100).unwrap().is_empty());
+    assert_eq!(library.history_at(0, 10).unwrap().len(), 0);
+}
+
+// ------------------------------------------------------------------------------------------------ playlists
+
+#[test]
+fn only_plain_playlists_and_shared_mixes_are_offered_and_a_mirrored_one_is_written_in_full() {
+    let mut library = Library::open_in_memory().unwrap();
+    library.add_tracks([file_track("One", "A", "C:/m/1.flac", None), file_track("Two", "A", "C:/m/2.flac", None)]).unwrap();
+    let (one, two) = (id_of(&library, "One"), id_of(&library, "Two"));
+    let plain = library.create_playlist("Plain", NOW).unwrap();
+    library.add_to_playlist(plain, &[one, two], NOW).unwrap();
+    let liked = Rules::read(&json!({ "rules": [{ "field": "liked", "op": "is" }] })).unwrap();
+    let smart = library.create_smart_playlist("Smart", &liked, NOW).unwrap();
+    let (source, _) = library.follow_list("youtube:VLsome", "Followed list", &[one], NOW).unwrap();
+
+    let offered = library.mirror_playlists().unwrap();
+    assert_eq!(offered.iter().map(|p| (p.id, p.name.as_str(), p.songs)).collect::<Vec<_>>(), vec![(plain, "Plain", 2)]);
+    assert!(library.mirror_playlist(smart).unwrap().is_none());
+    assert!(library.mirror_playlist(source).unwrap().is_none());
+    let v = library.mirror_playlist(plain).unwrap().unwrap();
+    assert_eq!(v.items.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["One", "Two"]);
+
+    // A playlist from another device: new here, with a repeat and a song the library lacks (held as a described row).
+    let mid = "m_AAAAAAAAAAAAAAAA";
+    let incoming = LocalVersion {
+        name: "From the phone".into(),
+        items: vec![wire("Two", "A", None), wire("Not Here", "Z", None), wire("Two", "A", None)],
+        follow: None,
+    };
+    let id = library.mirror_put_playlist(None, mid, &incoming).unwrap();
+    let back = library.mirror_playlist(id).unwrap().unwrap();
+    assert_eq!(back.name, "From the phone");
+    assert_eq!(back.items.len(), 3);
+    assert!(back.items.iter().zip(&incoming.items).all(|(a, b)| same_song(a, b)));
+    assert_eq!(library.mirror_ids().unwrap(), BTreeMap::from([(mid.to_string(), id)]));
+    let row_of_two = library.playlist_tracks_at(id, 0, 10).unwrap();
+    assert_eq!(row_of_two[0].id, two);
+
+    // Edited from there: renamed, a song gone, one moved; and a shared mix it follows.
+    let edited = LocalVersion {
+        name: "Renamed".into(),
+        items: vec![wire("Not Here", "Z", None), wire("One", "A", None)],
+        follow: Some(Follow { id: "s_mix".into(), version: 3 }),
+    };
+    assert_eq!(library.mirror_put_playlist(Some(id), mid, &edited).unwrap(), id);
+    let back = library.mirror_playlist(id).unwrap().unwrap();
+    assert_eq!((back.name.as_str(), back.follow.clone()), ("Renamed", Some(Follow { id: "s_mix".into(), version: 3 })));
+    assert_eq!(back.items.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["Not Here", "One"]);
+    // Found by its mirror id when its id is gone; the playlists count stays.
+    assert_eq!(library.mirror_put_playlist(Some(999), mid, &edited).unwrap(), id);
+    assert_eq!(library.mirror_playlists().unwrap().len(), 2);
+}
+
+// ------------------------------------------------------------------------------------------------ the record
+
+fn song(t: &str) -> MSong {
+    wire(t, "A", None)
+}
+
+fn full_record(map: BTreeMap<String, i64>) -> Record {
+    let at = |w: i64| Hlc(w, 0, "d_computercompute".into());
+    let mut r = Record::new("s_space");
+    r.seen = 12;
+    r.snap_upto = 4;
+    r.log_bytes = 999;
+    let ops = vec![
+        MirrorOp::Like { s: song("L1"), on: true, at: at(1) },
+        MirrorOp::Like { s: song("L2"), on: false, at: at(2) },
+        MirrorOp::Play { s: song("P1"), played_at: 50 },
+        MirrorOp::Play { s: song("P2"), played_at: 60 },
+        MirrorOp::Pl(PlOp { id: "m_AAAAAAAAAAAAAAAA".into(), at: at(3), parent: None, name: "Road".into(), items: Some(vec![song("P1")]), follow: None, ro: false }),
+        MirrorOp::Pl(PlOp { id: "m_BBBBBBBBBBBBBBBB".into(), at: at(4), parent: None, name: "Gone".into(), items: None, follow: None, ro: false }),
+        MirrorOp::Joined { kind: Kind::Likes, since: 3 },
+    ];
+    r.view = apply_batch(&r.view, PHONE, 7, &ops, true);
+    r.config = Some(MirrorConfig::off(at(9)));
+    r.config_server_at = 77;
+    r.last = Some(at(10));
+    r.joined.insert(Kind::Likes, 3);
+    r.joined.insert(Kind::Plays, 0);
+    r.base_likes = vec![LikeRec { s: song("L1"), on: true, at: at(1) }];
+    r.base_plays.floor = 40;
+    r.base_plays.ids.insert("p1|a|50".into());
+    r.base_plays.cleared_before = 5;
+    r.base_plays.covered_from = 40;
+    let bp = BasePl { name: "Road".into(), items: Some(vec![song("P1")]), follow: Some(Follow { id: "s_x".into(), version: 2 }), ro: false, at: at(3), hash: "h_x".into() };
+    r.base_playlists.insert("m_AAAAAAAAAAAAAAAA".into(), bp.clone());
+    r.past_playlists.insert("m_AAAAAAAAAAAAAAAA".into(), vec![BasePl { items: None, ..bp }]);
+    r.question = Some(LikesQuestion { one_way: false, here: 3, there: 4, both: 1, combined: 6, since: 3, changed_since_answer: true });
+    r.answer = Some(LikesAnswer { since: 3, choice: Choice::Theirs, here: 3, there: 4, both: 1 });
+    r.marks = vec![(Kind::Plays, 0)];
+    r.waiting = true;
+    r.account = true;
+    r.new_ones_from = Some(123);
+    r.map = map;
+    r.clear_mark = 8;
+    r.gaps = vec![2, 3];
+    r.last_run_at = 1;
+    r.last_result = Some("ok".into());
+    r.last_push_at = 2;
+    r.everywhere.insert("m_BBBBBBBBBBBBBBBB".into(), at(11));
+    r.let_go.insert("m_CCCCCCCCCCCCCCCC".into());
+    r.held_removals = 250;
+    r.allow_removals = true;
+    r
+}
+
+#[test]
+fn the_record_is_kept_in_the_library_file_whole_and_only_what_changed_is_written() {
+    let dir = scratch("record");
+    let db = dir.join("library.db");
+    let mut library = Library::open(&db).unwrap();
+    let road = library.create_playlist("Road", NOW).unwrap();
+    let other = library.create_playlist("Other", NOW).unwrap();
+    let mut saved = Saved::default();
+    assert!(library.mirror_load(&mut saved).unwrap().is_none());
+
+    let r = full_record(BTreeMap::from([("m_AAAAAAAAAAAAAAAA".to_string(), road)]));
+    library.mirror_save(&mut saved, &r).unwrap();
+    let mut again = Saved::default();
+    let back = library.mirror_load(&mut again).unwrap().unwrap();
+    assert_eq!(back, r);
+    assert_eq!(library.mirror_space().unwrap().as_deref(), Some("s_space"));
+
+    // One more play in the view, a like flipped, the playlist's id on another playlist: written, and read back so.
+    let mut next = back.clone();
+    next.view = apply_batch(&next.view, PHONE, 13, &[MirrorOp::Play { s: song("P3"), played_at: 70 }], true);
+    next.base_likes[0].on = false;
+    next.map = BTreeMap::from([("m_AAAAAAAAAAAAAAAA".to_string(), other)]);
+    library.mirror_save(&mut again, &next).unwrap();
+    let back = library.mirror_load(&mut Saved::default()).unwrap().unwrap();
+    assert_eq!(back, next);
+    assert_eq!(back.view.plays.iter().map(|p: &ViewPlay| p.s.title.as_str()).collect::<Vec<_>>(), vec!["P3", "P2", "P1"]);
+    assert_eq!(library.mirror_ids().unwrap(), BTreeMap::from([("m_AAAAAAAAAAAAAAAA".to_string(), other)]));
+
+    // Fewer records: the rows past them go.
+    let mut fewer = back.clone();
+    fewer.view.likes.truncate(1);
+    fewer.base_playlists.clear();
+    fewer.past_playlists.clear();
+    library.mirror_save(&mut again, &fewer).unwrap();
+    let back = library.mirror_load(&mut Saved::default()).unwrap().unwrap();
+    assert_eq!(back.view.likes.len(), 1);
+    assert_eq!(back, fewer);
+    let _: &ViewLike = &back.view.likes[0];
+
+    // A delete for every device: its intent and the delete in one transaction.
+    let mut intent = back.clone();
+    intent.everywhere.insert("m_AAAAAAAAAAAAAAAA".into(), Hlc(99, 0, "d_computercompute".into()));
+    intent.map.clear();
+    assert!(library.mirror_save_deleting(&mut again, &intent, Some(other)).unwrap());
+    assert!(library.mirror_playlist(other).unwrap().is_none());
+    assert!(library.mirror_load(&mut Saved::default()).unwrap().unwrap().everywhere.contains_key("m_AAAAAAAAAAAAAAAA"));
+
+    // Never in the library file's export.
+    let out: Value = library.export(NOW, "test").unwrap();
+    let text = out.to_string();
+    assert!(!text.contains("m_AAAAAAAAAAAAAAAA") && !text.contains("s_space") && !text.contains("mirror"));
+
+    // A copy of the library carries the state it was made with; forgetting clears the state and every mirror id.
+    let copy = dir.join("library.copy.db");
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()]).unwrap();
+    }
+    library.mirror_save(&mut again, &full_record(BTreeMap::from([("m_AAAAAAAAAAAAAAAA".to_string(), road)]))).unwrap();
+    library.mirror_clear(&mut again).unwrap();
+    assert!(library.mirror_load(&mut Saved::default()).unwrap().is_none());
+    assert!(library.mirror_ids().unwrap().is_empty());
+    let restored = Library::open(&copy).unwrap();
+    assert_eq!(restored.mirror_load(&mut Saved::default()).unwrap().unwrap(), intent);
+}
+
+#[test]
+fn a_record_this_build_does_not_read_starts_over() {
+    let dir = scratch("newer");
+    let db = dir.join("library.db");
+    let mut library = Library::open(&db).unwrap();
+    let mut saved = Saved::default();
+    library.mirror_save(&mut saved, &full_record(BTreeMap::new())).unwrap();
+    assert!(library.mirror_load(&mut saved).unwrap().is_some());
+    // A newer build's record: not read (the mirror then starts again with a first merge, which is safe).
+    rusqlite::Connection::open(&db).unwrap().execute("UPDATE mirror_state SET value = '2' WHERE key = 'v'", []).unwrap();
+    assert!(library.mirror_load(&mut saved).unwrap().is_none());
+}
