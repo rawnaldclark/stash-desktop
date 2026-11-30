@@ -337,7 +337,7 @@ pub(crate) fn first_pieces(text: &str, at: &Url, most: usize) -> Vec<Url> {
             if timeline.is_empty() {
                 let duration = get("duration").and_then(|v| v.trim().parse::<u64>().ok());
                 if let Some(d) = duration.filter(|d| *d > 0) {
-                    times.extend((0..most as u64).map(|i| (start + i, i * d)));
+                    times.extend((0..most as u64).map(|i| (start.saturating_add(i), i.saturating_mul(d))));
                 }
             } else {
                 let mut time = 0u64;
@@ -346,8 +346,8 @@ pub(crate) fn first_pieces(text: &str, at: &Url, most: usize) -> Vec<Url> {
                     time = t.unwrap_or(time);
                     for _ in 0..=(*r).max(0) {
                         times.push((number, time));
-                        number += 1;
-                        time += d;
+                        number = number.saturating_add(1);
+                        time = time.saturating_add(*d);
                         if times.len() >= most {
                             break 'timeline;
                         }

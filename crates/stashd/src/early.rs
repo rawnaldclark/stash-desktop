@@ -7,9 +7,13 @@
 //! Only what the engine would ask of the relay anyway is fetched, through the same agents (so every connection is held
 //! to the add-on's reach), and only for as long as the song is about to play: a small, short-lived store. Nothing is
 //! written to disk, and nothing of a stream's address or token is ever logged.
+//!
+//! Fetching ahead is kept small: only a few fetches run at once (when busy, a song is not warmed), a newer song's
+//! warm-up stops an older one's reads, and each fetch is given up on after [`FETCH_LIMIT`].
 
 use std::collections::HashMap;
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,7 +23,7 @@ use url::Url;
 
 use crate::pieces;
 
-/// How much is kept at most, together.
+/// How much is kept at most, together (what is on its way counts by the length its server told).
 pub(crate) const MOST_BYTES: usize = 24 * 1024 * 1024;
 /// The largest piece kept (a larger one is left to be fetched when the engine asks).
 const MOST_PIECE: usize = 8 * 1024 * 1024;
@@ -31,14 +35,23 @@ const MOST_PIECES: usize = 48;
 const KEPT_FOR: Duration = Duration::from_secs(5 * 60);
 /// How many pieces after the playlist are fetched early: the first piece of the song, and the first audio pieces.
 const FIRST_PIECES: usize = 3;
-/// How long the engine's request waits for a piece that is on its way (the fetch's own limits are shorter).
-const WAIT_FOR: Duration = Duration::from_secs(45);
+/// How long one early fetch may take, answer and body together: the stream agent itself would let a body be read for
+/// four hours (the engine plays as it reads), which is no wait for something fetched ahead.
+const FETCH_LIMIT: Duration = Duration::from_secs(20);
+/// How long the engine's request waits for a piece that is on its way before it asks the server itself.
+const WAIT_FOR: Duration = Duration::from_secs(10);
+/// How many early fetches run at once; a song is not warmed while that many are.
+const MOST_IN_FLIGHT: usize = 6;
+/// How much of a body is read before the song's turn is looked at again.
+const CHUNK: usize = 64 * 1024;
 
 /// What a fetched answer is kept under: where it came from (as the relay asks for it), the range asked, and the reach
 /// it was asked within (an answer is not given to an add-on that may reach less far than the one that asked for it).
+/// What is fetched ahead is whole, so it is kept under no range.
 type Key = (String, Option<String>, Reach);
 
 /// An answer kept whole.
+#[derive(Clone)]
 pub(crate) struct Piece {
     pub url: String,
     pub status: u16,
@@ -48,16 +61,29 @@ pub(crate) struct Piece {
     pub body: Arc<Vec<u8>>,
 }
 
+/// Whether `range` asks for everything from the start ("bytes=0-"): what ffmpeg sends with every request. It is
+/// answered from a piece kept whole, as a part.
+pub(crate) fn from_start(range: Option<&str>) -> bool {
+    range.is_some_and(|r| r.trim().eq_ignore_ascii_case("bytes=0-"))
+}
+
 impl Piece {
-    /// The answer as the relay reads one from a server.
-    pub(crate) fn upstream(&self) -> Upstream {
+    /// The answer as the relay reads one from a server: as it came, or, when the engine asked "bytes=0-"
+    /// (`from_start`), as the part it is (206, with the range it covers).
+    pub(crate) fn upstream(&self, from_start: bool) -> Upstream {
+        let n = self.body.len();
+        let (status, range, ranges) = if from_start && n > 0 {
+            (206, Some(format!("bytes 0-{}/{n}", n - 1)), true)
+        } else {
+            (self.status, self.range.clone(), self.ranges)
+        };
         Upstream {
             url: self.url.clone(),
-            status: self.status,
+            status,
             content_type: self.content_type.clone(),
-            length: Some(self.body.len() as u64),
-            range: self.range.clone(),
-            ranges: self.ranges,
+            length: Some(n as u64),
+            range,
+            ranges,
             encoded: false,
             body: Box::new(std::io::Cursor::new(Shared(Arc::clone(&self.body)))),
         }
@@ -84,6 +110,41 @@ struct Slot {
     state: Mutex<State>,
     ready: Condvar,
     at: Instant,
+    /// While it is on its way: the length its server told, counted against what the store may hold.
+    reserved: AtomicUsize,
+}
+
+/// The right to settle a slot: whatever happens to the fetch (a failure, a refused thread, a panic), a slot that was
+/// not settled is let go when this is dropped, so nothing waits on it.
+struct Ticket {
+    early: Arc<Early>,
+    key: Key,
+    slot: Arc<Slot>,
+    settled: bool,
+}
+
+impl Ticket {
+    fn settle(mut self, piece: Option<Piece>) {
+        self.settled = true;
+        self.early.arrived(&self.key, &self.slot, piece);
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.early.arrived(&self.key, &self.slot, None);
+        }
+    }
+}
+
+/// One early fetch running (counted against [`MOST_IN_FLIGHT`] until it is dropped).
+struct Flight(Arc<Early>);
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// The store.
@@ -92,7 +153,11 @@ pub(crate) struct Early {
     /// How long an answer is kept.
     kept_for: Duration,
     /// Counts what was fetched ahead (for the tests, and the notes).
-    fetched: std::sync::atomic::AtomicUsize,
+    fetched: AtomicUsize,
+    /// How many early fetches are running.
+    in_flight: AtomicUsize,
+    /// Which song's warm-up is the newest: an older one stops reading when a newer one starts.
+    generation: AtomicU64,
 }
 
 impl Default for Early {
@@ -101,12 +166,11 @@ impl Default for Early {
     }
 }
 
-/// The key an address (as the relay asks for it) and a range are kept under: the address as a URL writes it, without
-/// its fragment.
-fn key_of(url: &str, range: Option<&str>, reach: Reach) -> Option<Key> {
+/// The key an address (as the relay asks for it) is kept under: the address as a URL writes it, without its fragment.
+fn key_of(url: &str, reach: Reach) -> Option<Key> {
     let mut url = Url::parse(url).ok()?;
     url.set_fragment(None);
-    Some((url.to_string(), range.map(|r| r.trim().to_string()), reach))
+    Some((url.to_string(), None, reach))
 }
 
 impl Early {
@@ -119,14 +183,16 @@ impl Early {
         Self {
             slots: Mutex::new(HashMap::new()),
             kept_for,
-            fetched: std::sync::atomic::AtomicUsize::new(0),
+            fetched: AtomicUsize::new(0),
+            in_flight: AtomicUsize::new(0),
+            generation: AtomicU64::new(0),
         }
     }
 
     /// How many answers were fetched ahead.
     #[cfg(test)]
     pub(crate) fn fetched(&self) -> usize {
-        self.fetched.load(std::sync::atomic::Ordering::Relaxed)
+        self.fetched.load(Ordering::Relaxed)
     }
 
     /// Answers kept (or on their way).
@@ -141,12 +207,25 @@ impl Early {
         self.held(&self.slots.lock().unwrap())
     }
 
+    /// Takes a place among the running fetches: `None` when [`MOST_IN_FLIGHT`] are running.
+    fn flight(self: &Arc<Self>) -> Option<Flight> {
+        let taken = self
+            .in_flight
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MOST_IN_FLIGHT).then_some(n + 1)
+            })
+            .is_ok();
+        taken.then(|| Flight(Arc::clone(self)))
+    }
+
+    /// The bytes the store holds: what arrived, and the length of what is on its way.
     fn held(&self, slots: &HashMap<Key, Arc<Slot>>) -> usize {
         slots
             .values()
-            .filter_map(|slot| match &*slot.state.lock().unwrap() {
-                State::Done(Some(piece)) => Some(piece.body.len()),
-                _ => None,
+            .map(|slot| match &*slot.state.lock().unwrap() {
+                State::Done(Some(piece)) => piece.body.len(),
+                State::Done(None) => 0,
+                State::Pending => slot.reserved.load(Ordering::Relaxed),
             })
             .sum()
     }
@@ -172,7 +251,7 @@ impl Early {
     }
 
     /// Makes room for an answer to `key` that is to come: `None` when one is kept or on its way already.
-    fn expect(&self, key: &Key) -> Option<Arc<Slot>> {
+    fn expect(self: &Arc<Self>, key: &Key) -> Option<Ticket> {
         let mut slots = self.slots.lock().unwrap();
         self.tidy(&mut slots);
         if slots.contains_key(key) {
@@ -182,17 +261,22 @@ impl Early {
             state: Mutex::new(State::Pending),
             ready: Condvar::new(),
             at: Instant::now(),
+            reserved: AtomicUsize::new(0),
         });
         slots.insert(key.clone(), Arc::clone(&slot));
-        Some(slot)
+        Some(Ticket {
+            early: Arc::clone(self),
+            key: key.clone(),
+            slot,
+            settled: false,
+        })
     }
 
     /// The answer to `key` has come (or could not be had).
     fn arrived(&self, key: &Key, slot: &Arc<Slot>, piece: Option<Piece>) {
         let piece = piece.map(Arc::new);
         if piece.is_some() {
-            self.fetched
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.fetched.fetch_add(1, Ordering::Relaxed);
         }
         {
             let mut state = slot.state.lock().unwrap();
@@ -201,16 +285,23 @@ impl Early {
         slot.ready.notify_all();
         let mut slots = self.slots.lock().unwrap();
         if piece.is_none() {
-            slots.remove(key);
+            // Only this slot: a newer one under the same key is another fetch's.
+            if slots.get(key).is_some_and(|kept| Arc::ptr_eq(kept, slot)) {
+                slots.remove(key);
+            }
         } else {
             self.tidy(&mut slots);
         }
     }
 
-    /// The answer kept for `url` (as the relay asks for it) within `reach` and `range`, waiting for it while it is on
-    /// its way; `None` when none is kept or it could not be had.
+    /// The answer kept for `url` (as the relay asks for it) within `reach`, for a request that asks no range or
+    /// "bytes=0-" (see [`from_start`]); waits for it while it is on its way. `None` when none is kept, another range
+    /// is asked, or it could not be had.
     pub(crate) fn get(&self, url: &str, range: Option<&str>, reach: Reach) -> Option<Arc<Piece>> {
-        let key = key_of(url, range, reach)?;
+        if range.is_some() && !from_start(range) {
+            return None;
+        }
+        let key = key_of(url, reach)?;
         let slot = self.slots.lock().unwrap().get(&key).cloned()?;
         if slot.at.elapsed() >= self.kept_for {
             return None;
@@ -232,107 +323,173 @@ impl Early {
     }
 
     /// Starts fetching the first pieces of the song whose playlist is at `url` (named by an add-on of `reach`), on
-    /// threads of their own: the playlist, then, once it is read, the pieces it names first.
+    /// threads of their own: the playlist, then, once it is read, the pieces it names first. Not while
+    /// [`MOST_IN_FLIGHT`] fetches are running. An older song's fetches that have not finished are given up on.
     pub(crate) fn warm(self: &Arc<Self>, url: &Url, reach: Reach) {
-        let Some(key) = key_of(url.as_str(), None, reach) else {
+        let Some(key) = key_of(url.as_str(), reach) else {
             return;
         };
-        let Some(slot) = self.expect(&key) else {
+        let Some(flight) = self.flight() else {
             return;
         };
+        let Some(ticket) = self.expect(&key) else {
+            return;
+        };
+        let song = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let early = Arc::clone(self);
         let asked = url.to_string();
-        let started = std::thread::Builder::new()
+        // A thread that cannot start drops the closure, and with it the ticket: the slot is let go and the engine asks
+        // as usual.
+        let _ = std::thread::Builder::new()
             .name("stash-early".into())
-            .spawn(move || early.warm_playlist(&asked, reach, &key, &slot));
-        if started.is_err() {
-            // No thread: nothing is kept, and the engine asks as usual.
-            let mut slots = self.slots.lock().unwrap();
-            slots.retain(|_, slot| !matches!(*slot.state.lock().unwrap(), State::Pending));
-        }
+            .spawn(move || early.warm_playlist(&asked, reach, song, ticket, flight));
     }
 
-    fn warm_playlist(self: &Arc<Self>, asked: &str, reach: Reach, key: &Key, slot: &Arc<Slot>) {
+    /// Whether a newer song's warm-up has begun since `song`'s.
+    fn superseded(&self, song: u64) -> bool {
+        self.generation.load(Ordering::Acquire) != song
+    }
+
+    fn warm_playlist(
+        self: &Arc<Self>,
+        asked: &str,
+        reach: Reach,
+        song: u64,
+        ticket: Ticket,
+        _flight: Flight,
+    ) {
         let began = Instant::now();
-        let Some(piece) = fetch_whole(asked, None, reach, MOST_PLAYLIST) else {
-            self.arrived(key, slot, None);
+        let Some(playlist) = self.fetch_whole(asked, reach, MOST_PLAYLIST, &ticket.slot, song)
+        else {
             return;
         };
         stash_core::timing::note("early playlist", began.elapsed());
-        let first = match std::str::from_utf8(&piece.body) {
-            Ok(text) if pieces::kind_of(text) == Some(pieces::Kind::Dash) => Url::parse(&piece.url)
-                .map(|landed| pieces::first_pieces(text, &landed, FIRST_PIECES))
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        };
+        // The pieces are worked out with care for what a strange playlist does to the arithmetic: a panic is no
+        // pieces, and the ticket still lets the slot go.
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match std::str::from_utf8(&playlist.body) {
+                Ok(text) if pieces::kind_of(text) == Some(pieces::Kind::Dash) => {
+                    Url::parse(&playlist.url)
+                        .map(|landed| pieces::first_pieces(text, &landed, FIRST_PIECES))
+                        .unwrap_or_default()
+                }
+                _ => Vec::new(),
+            }
+        }))
+        .unwrap_or_default();
+        if self.superseded(song) {
+            return;
+        }
         // Each piece is expected before the playlist is let out: the engine reads the playlist, then asks for them,
         // and finds each on its way.
         let mut jobs = Vec::new();
         for url in first {
-            if let Some(piece_key) = key_of(url.as_str(), None, reach)
-                && let Some(piece_slot) = self.expect(&piece_key)
-            {
-                jobs.push((url, piece_key, piece_slot));
-            }
-        }
-        self.arrived(key, slot, Some(piece));
-        for (url, piece_key, piece_slot) in jobs {
-            let early = Arc::clone(self);
-            let spawned = {
-                let (url, piece_key, piece_slot) =
-                    (url.to_string(), piece_key.clone(), Arc::clone(&piece_slot));
-                std::thread::Builder::new()
-                    .name("stash-early".into())
-                    .spawn(move || {
-                        let began = Instant::now();
-                        let piece = fetch_whole(&url, None, reach, MOST_PIECE);
-                        stash_core::timing::note("early piece", began.elapsed());
-                        early.arrived(&piece_key, &piece_slot, piece);
-                    })
+            let Some(piece_key) = key_of(url.as_str(), reach) else {
+                continue;
             };
-            if spawned.is_err() {
-                self.arrived(&piece_key, &piece_slot, None);
+            let Some(flight) = self.flight() else {
+                break;
+            };
+            if let Some(piece_ticket) = self.expect(&piece_key) {
+                jobs.push((url, piece_ticket, flight));
             }
         }
+        // A playlist that came from elsewhere (a redirect) is kept under that address too: the engine is sent there.
+        if playlist.url != asked
+            && let Some(landed) = key_of(&playlist.url, reach)
+            && let Some(alias) = self.expect(&landed)
+        {
+            alias.settle(Some(playlist.clone()));
+        }
+        ticket.settle(Some(playlist));
+        for (url, piece_ticket, flight) in jobs {
+            let early = Arc::clone(self);
+            let _ = std::thread::Builder::new()
+                .name("stash-early".into())
+                .spawn(move || {
+                    let _flight = flight;
+                    let began = Instant::now();
+                    let piece = early.fetch_whole(
+                        url.as_str(),
+                        reach,
+                        MOST_PIECE,
+                        &piece_ticket.slot,
+                        song,
+                    );
+                    stash_core::timing::note("early piece", began.elapsed());
+                    piece_ticket.settle(piece);
+                });
+        }
+    }
+
+    /// `url` read whole through the stream agents, for `slot` of the warm-up `song`: `None` when it does not answer in
+    /// time, answers with anything but its content, is larger than `most` or than the store may hold, or a newer song's
+    /// warm-up began meanwhile.
+    fn fetch_whole(
+        &self,
+        url: &str,
+        reach: Reach,
+        most: usize,
+        slot: &Slot,
+        song: u64,
+    ) -> Option<Piece> {
+        if self.superseded(song) {
+            return None;
+        }
+        let mut upstream =
+            downloads::open_stream_within(url, reach, None, Some(FETCH_LIMIT)).ok()?;
+        if upstream.status != 200
+            || upstream.encoded
+            || upstream.length.is_some_and(|n| n == 0 || n > most as u64)
+        {
+            return None;
+        }
+        if let Some(n) = upstream.length {
+            // Counted against what the store may hold from now, while it is on its way.
+            slot.reserved.store(n as usize, Ordering::Relaxed);
+            if self.held(&self.slots.lock().unwrap()) > MOST_BYTES {
+                return None;
+            }
+        }
+        let mut bytes = Vec::with_capacity(upstream.length.unwrap_or(0).min(most as u64) as usize);
+        let mut chunk = vec![0u8; CHUNK];
+        loop {
+            if self.superseded(song) {
+                return None;
+            }
+            let n = upstream.body.read(&mut chunk).ok()?;
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..n]);
+            if bytes.len() > most {
+                return None;
+            }
+            if upstream.length.is_none() {
+                slot.reserved.store(bytes.len(), Ordering::Relaxed);
+            }
+        }
+        if bytes.is_empty() || upstream.length.is_some_and(|n| n != bytes.len() as u64) {
+            return None;
+        }
+        Some(Piece {
+            url: upstream.url,
+            status: upstream.status,
+            content_type: upstream.content_type,
+            range: upstream.range,
+            ranges: upstream.ranges,
+            body: Arc::new(bytes),
+        })
     }
 
     /// Keeps `piece` as the answer to `url`, as if it had been fetched early (for the tests).
     #[cfg(test)]
-    pub(crate) fn put(&self, url: &str, range: Option<&str>, reach: Reach, piece: Piece) {
-        let key = key_of(url, range, reach).unwrap();
-        if let Some(slot) = self.expect(&key) {
-            self.arrived(&key, &slot, Some(piece));
+    pub(crate) fn put(self: &Arc<Self>, url: &str, reach: Reach, piece: Piece) {
+        let key = key_of(url, reach).unwrap();
+        if let Some(ticket) = self.expect(&key) {
+            ticket.settle(Some(piece));
         }
     }
-}
-
-/// `url` (from `range` when asked), read whole through the stream agents: `None` when it does not answer, answers
-/// with anything but its content, or is larger than `most`.
-fn fetch_whole(url: &str, range: Option<&str>, reach: Reach, most: usize) -> Option<Piece> {
-    let mut upstream = downloads::open_stream(url, reach, range).ok()?;
-    let ok = match range {
-        None => upstream.status == 200,
-        Some(_) => upstream.status == 206,
-    };
-    if !ok || upstream.encoded || upstream.length.is_some_and(|n| n > most as u64) {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(upstream.length.unwrap_or(0).min(most as u64) as usize);
-    (&mut upstream.body)
-        .take(most as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > most || upstream.length.is_some_and(|n| n != bytes.len() as u64) {
-        return None;
-    }
-    Some(Piece {
-        url: upstream.url,
-        status: upstream.status,
-        content_type: upstream.content_type,
-        range: upstream.range,
-        ranges: upstream.ranges,
-        body: Arc::new(bytes),
-    })
 }
 
 #[cfg(test)]
@@ -358,22 +515,21 @@ mod tests {
 
     #[test]
     fn a_kept_piece_is_given_whole_and_only_for_what_asked() {
-        let early = Early::new();
+        let early = Arc::new(Early::new());
         early.put(
             "https://cdn.example/a/init.mp4?x=1",
-            None,
             Reach::Internet,
             piece("INIT"),
         );
         let hit = early
             .get("https://cdn.example/a/init.mp4?x=1", None, Reach::Internet)
             .unwrap();
-        let upstream = hit.upstream();
+        let upstream = hit.upstream(false);
         assert_eq!(upstream.status, 200);
         assert_eq!(upstream.length, Some(4));
         assert_eq!(read(upstream), "INIT");
         // Read again: it is kept.
-        assert_eq!(read(hit.upstream()), "INIT");
+        assert_eq!(read(hit.upstream(false)), "INIT");
         // Another address, another range or another reach is not the same answer.
         assert!(
             early
@@ -384,7 +540,7 @@ mod tests {
             early
                 .get(
                     "https://cdn.example/a/init.mp4?x=1",
-                    Some("bytes=0-"),
+                    Some("bytes=5-"),
                     Reach::Internet
                 )
                 .is_none()
@@ -397,13 +553,40 @@ mod tests {
     }
 
     #[test]
+    fn what_the_player_asks_from_the_start_is_given_as_the_part_it_is() {
+        let early = Arc::new(Early::new());
+        early.put(
+            "https://cdn.example/a/1.mp4",
+            Reach::Internet,
+            piece("0123456789"),
+        );
+        // ffmpeg sends "Range: bytes=0-" with every request: the piece kept whole answers it.
+        let asked = Some("bytes=0-");
+        assert!(
+            from_start(asked)
+                && from_start(Some(" Bytes=0- "))
+                && !from_start(Some("bytes=1-"))
+                && !from_start(None)
+        );
+        let hit = early
+            .get("https://cdn.example/a/1.mp4", asked, Reach::Internet)
+            .unwrap();
+        let part = hit.upstream(true);
+        assert_eq!(part.status, 206);
+        assert_eq!(part.range.as_deref(), Some("bytes 0-9/10"));
+        assert_eq!((part.length, part.ranges), (Some(10), true));
+        assert_eq!(read(part), "0123456789");
+        // Without a range it is the whole answer as it came.
+        assert_eq!(hit.upstream(false).status, 200);
+    }
+
+    #[test]
     fn what_is_kept_is_bounded_and_the_oldest_goes_first() {
-        let early = Early::new();
+        let early = Arc::new(Early::new());
         let one_mb = "x".repeat(1024 * 1024);
         for n in 0..40 {
             early.put(
                 &format!("https://cdn.example/p{n}"),
-                None,
                 Reach::Internet,
                 piece(&one_mb),
             );
@@ -424,36 +607,59 @@ mod tests {
     }
 
     #[test]
-    fn a_piece_that_is_not_had_is_not_kept() {
-        let early = Early::new();
-        let key = key_of("https://cdn.example/gone", None, Reach::Internet).unwrap();
-        let slot = early.expect(&key).unwrap();
+    fn the_length_of_a_piece_on_its_way_counts_against_what_may_be_held() {
+        let early = Arc::new(Early::new());
+        let key = key_of("https://cdn.example/big", Reach::Internet).unwrap();
+        let ticket = early.expect(&key).unwrap();
+        ticket
+            .slot
+            .reserved
+            .store(MOST_BYTES + 1, Ordering::Relaxed);
+        assert!(early.bytes() > MOST_BYTES);
+    }
+
+    #[test]
+    fn a_piece_that_is_not_had_is_not_kept_and_a_lost_ticket_lets_go_of_its_slot() {
+        let early = Arc::new(Early::new());
+        let key = key_of("https://cdn.example/gone", Reach::Internet).unwrap();
+        let ticket = early.expect(&key).unwrap();
         // While it is on its way no second fetch is started for it.
         assert!(early.expect(&key).is_none());
-        early.arrived(&key, &slot, None);
+        ticket.settle(None);
         assert_eq!(early.len(), 0);
         assert!(
             early
                 .get("https://cdn.example/gone", None, Reach::Internet)
                 .is_none()
         );
+        // A fetch that ends without settling (a panic, a thread that could not start) lets go of its own slot only.
+        let lost = early.expect(&key).unwrap();
+        let other = key_of("https://cdn.example/other", Reach::Internet).unwrap();
+        let kept = early.expect(&other).unwrap();
+        drop(lost);
+        assert_eq!(early.len(), 1);
+        // A late None for a slot already replaced does not take the newer one away.
+        let old_slot = Arc::clone(&kept.slot);
+        let newer = early.expect(&key).unwrap();
+        early.arrived(&key, &old_slot, None);
+        assert_eq!(early.len(), 2);
+        drop(newer);
+        drop(kept);
     }
 
     #[test]
     fn a_request_waits_for_a_piece_on_its_way() {
         let early = Arc::new(Early::new());
-        let key = key_of("https://cdn.example/slow", None, Reach::Internet).unwrap();
-        let slot = early.expect(&key).unwrap();
-        let later = Arc::clone(&early);
-        let (key2, slot2) = (key.clone(), Arc::clone(&slot));
+        let key = key_of("https://cdn.example/slow", Reach::Internet).unwrap();
+        let ticket = early.expect(&key).unwrap();
         let arriving = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(80));
-            later.arrived(&key2, &slot2, Some(piece("LATE")));
+            ticket.settle(Some(piece("LATE")));
         });
         let got = early
             .get("https://cdn.example/slow", None, Reach::Internet)
             .expect("waited for it");
-        assert_eq!(read(got.upstream()), "LATE");
+        assert_eq!(read(got.upstream(false)), "LATE");
         arriving.join().unwrap();
     }
 }
@@ -497,9 +703,15 @@ mod warm_tests {
                         }
                         let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
                         *counted.lock().unwrap().entry(path.clone()).or_insert(0) += 1;
+                        // A playlist under /slow/ is slow to be answered.
+                        if path.starts_with("/slow/") && path.ends_with(".mpd") {
+                            std::thread::sleep(Duration::from_millis(300));
+                        }
                         let (kind, body) = match path.as_str() {
-                            "/m/song.mpd" => ("application/dash+xml", MPD.to_string()),
-                            p if p.starts_with("/m/i/") => ("audio/mp4", format!("PIECE{p}")),
+                            p if p.ends_with("/song.mpd") => {
+                                ("application/dash+xml", MPD.to_string())
+                            }
+                            p if p.contains("/i/") => ("audio/mp4", format!("PIECE{p}")),
                             _ => ("text/plain", String::new()),
                         };
                         let status = if body.is_empty() {
@@ -571,10 +783,9 @@ mod warm_tests {
 
     #[test]
     fn what_is_kept_goes_when_its_time_is_out() {
-        let early = Early::keeping_for(Duration::from_millis(40));
+        let early = Arc::new(Early::keeping_for(Duration::from_millis(40)));
         early.put(
             "https://cdn.example/a",
-            None,
             Reach::Internet,
             Piece {
                 url: "https://cdn.example/a".into(),
@@ -596,5 +807,60 @@ mod warm_tests {
                 .get("https://cdn.example/a", None, Reach::Internet)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_song_is_not_warmed_while_the_most_fetches_are_running() {
+        let (base, hits) = server();
+        let early = Arc::new(Early::new());
+        let playlist = Url::parse(&format!("{base}/m/song.mpd")).unwrap();
+        early.in_flight.store(MOST_IN_FLIGHT, Ordering::SeqCst);
+        early.warm(&playlist, Reach::Here);
+        assert_eq!(early.len(), 0);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            hits.lock().unwrap().is_empty(),
+            "nothing was asked of the server"
+        );
+        // A place free, and it is warmed; the places taken are given back when the fetches end.
+        early.in_flight.store(0, Ordering::SeqCst);
+        early.warm(&playlist, Reach::Here);
+        assert!(early.get(playlist.as_str(), None, Reach::Here).is_some());
+        for n in 0..3 {
+            assert!(
+                early
+                    .get(&format!("{base}/m/i/{n}.mp4"), None, Reach::Here)
+                    .is_some()
+            );
+        }
+        for _ in 0..50 {
+            if early.in_flight.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(early.in_flight.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_newer_song_stops_an_older_one_s_reads() {
+        let (base, hits) = server();
+        let early = Arc::new(Early::new());
+        let older = Url::parse(&format!("{base}/slow/song.mpd")).unwrap();
+        let newer = Url::parse(&format!("{base}/m/song.mpd")).unwrap();
+        early.warm(&older, Reach::Here);
+        early.warm(&newer, Reach::Here);
+        assert!(early.get(newer.as_str(), None, Reach::Here).is_some());
+        assert!(
+            early
+                .get(&format!("{base}/m/i/0.mp4"), None, Reach::Here)
+                .is_some()
+        );
+        // The older song is given up on: none of its pieces is ever asked for.
+        assert!(early.get(older.as_str(), None, Reach::Here).is_none());
+        std::thread::sleep(Duration::from_millis(200));
+        let hits = hits.lock().unwrap();
+        assert!(!hits.keys().any(|p| p.starts_with("/slow/i/")), "{hits:?}");
+        assert_eq!(early.len(), 4);
     }
 }

@@ -80,7 +80,17 @@ struct Origin {
     reach: Reach,
     at: Instant,
     /// Lets go of the add-on's answer that named this server, when a piece of it fails.
-    forget: Mutex<Option<Forget>>,
+    forget: Option<Forget>,
+}
+
+/// Whether two answers' forgets are the same one (or neither is): a server is shared only by the pieces of one
+/// add-on answer, so a failing song lets go of its own answer and no other song's.
+fn same_forget(a: &Option<Forget>, b: &Option<Forget>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => std::ptr::eq(Arc::as_ptr(a) as *const (), Arc::as_ptr(b) as *const ()),
+        _ => false,
+    }
 }
 
 /// A stream the engine may ask for: where it is, which song it is, and where it came from.
@@ -139,7 +149,8 @@ impl Relays {
 
     /// The relay's address for `url` (http or https), an address an add-on of `reach` named that the engine is to
     /// fetch: the same path and query, asked of the relay, which fetches it from `url`'s server held to `reach`.
-    /// Where the add-on's answer came from is `forget`, which lets go of it when a piece from the server fails.
+    /// Where the add-on's answer came from is `forget`, which lets go of it when a piece from the server fails. A server
+    /// named by another answer (another `forget`) has an address of its own, though it is the same server.
     pub(crate) fn origin_address_for(
         &self,
         port: u16,
@@ -151,15 +162,15 @@ impl Relays {
         let mut origins = self.origins.lock().unwrap();
         let known = origins
             .iter()
-            .find(|(_, o)| o.origin == origin && o.reach == reach && o.at.elapsed() < ANSWERED_FOR)
+            .find(|(_, o)| {
+                o.origin == origin
+                    && o.reach == reach
+                    && o.at.elapsed() < ANSWERED_FOR
+                    && same_forget(&o.forget, &forget)
+            })
             .map(|(token, _)| token.clone());
         let token = match known {
-            Some(token) => {
-                if let (Some(forget), Some(o)) = (forget, origins.get(&token)) {
-                    *o.forget.lock().unwrap() = Some(forget);
-                }
-                token
-            }
+            Some(token) => token,
             None => {
                 origins.retain(|_, o| o.at.elapsed() < ANSWERED_FOR);
                 while origins.len() >= MOST_ORIGINS {
@@ -179,7 +190,7 @@ impl Relays {
                         origin,
                         reach,
                         at: Instant::now(),
-                        forget: Mutex::new(forget),
+                        forget,
                     }),
                 );
                 token
@@ -518,14 +529,14 @@ impl Relays {
             .iter()
             .find(|h| h.field.equiv("Range"))
             .map(|h| h.value.as_str().to_string());
-        let forget = origin.forget.lock().unwrap().clone();
+        let forget = origin.forget.clone();
         let began = Instant::now();
         // What was fetched ahead (or is on its way) is given as it is; the rest is asked of its server.
         let early = self.early.get(&asked, range.as_deref(), origin.reach);
         let mut upstream = match early {
             Some(piece) => {
                 stash_core::timing::note("relay piece (from memory)", began.elapsed());
-                piece.upstream()
+                piece.upstream(crate::early::from_start(range.as_deref()))
             }
             None => match downloads::open_stream(&asked, origin.reach, range.as_deref()) {
                 Ok(upstream) => upstream,
@@ -1110,14 +1121,22 @@ mod tests {
 
     /// A GET on this computer, read whole: the status and the body.
     fn get(port: u16, path: &str) -> (u16, String) {
+        let (status, _, body) = get_asking(port, path, None);
+        (status, body)
+    }
+
+    /// A GET with the `Range` the player sends, read whole: the status, the headers and the body.
+    fn get_asking(port: u16, path: &str, range: Option<&str>) -> (u16, String, String) {
         use std::io::Write;
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        write!(stream, "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+        let range = range.map(|r| format!("Range: {r}\r\n")).unwrap_or_default();
+        write!(stream, "GET {path} HTTP/1.1\r\nHost: x\r\n{range}Connection: close\r\n\r\n").unwrap();
         let mut text = Vec::new();
         stream.read_to_end(&mut text).unwrap();
         let text = String::from_utf8_lossy(&text).into_owned();
         let status = text.split_whitespace().nth(1).unwrap().parse().unwrap();
-        (status, text.split("\r\n\r\n").nth(1).unwrap_or_default().to_string())
+        let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+        (status, head.to_string(), body.to_string())
     }
 
     #[test]
@@ -1199,24 +1218,83 @@ mod tests {
         let path = address.strip_prefix(&format!("http://127.0.0.1:{port}")).unwrap();
         // The engine's first requests: the playlist, then the first piece, then the audio. Each is asked of the relay
         // twice (a seek back), and each of the origin once.
-        for _ in 0..2 {
-            let (status, text) = get(port, path);
+        // The player sends "Range: bytes=0-" with every request, and is answered with the part it is; a request with no
+        // range is answered whole.
+        for asked in [Some("bytes=0-"), None, Some("bytes=0-")] {
+            let (status, _, text) = get_asking(port, path, asked);
             assert_eq!(status, 200);
             assert!(text.contains("SegmentTemplate"), "{text}");
             for n in 0..3 {
-                let (status, text) = get(port, &path.replace("song.mpd", &format!("i/{n}.mp4")));
-                assert_eq!(status, 200);
-                assert_eq!(text, format!("\0\0PIECE/m/i/{n}.mp4"));
+                let piece = format!("\0\0PIECE/m/i/{n}.mp4");
+                let (status, head, text) =
+                    get_asking(port, &path.replace("song.mpd", &format!("i/{n}.mp4")), asked);
+                assert_eq!(text, piece);
+                if asked.is_some() {
+                    assert_eq!(status, 206);
+                    let head = head.to_ascii_lowercase();
+                    assert!(head.contains(&format!("content-range: bytes 0-{}/{}", piece.len() - 1, piece.len())), "{head}");
+                    assert!(head.contains("accept-ranges: bytes"), "{head}");
+                } else {
+                    assert_eq!(status, 200);
+                }
             }
         }
         // Past what was fetched ahead the origin is asked, as before.
         assert_eq!(
-            get(port, &path.replace("song.mpd", "i/3.mp4")).1,
+            get_asking(port, &path.replace("song.mpd", "i/3.mp4"), Some("bytes=0-")).2,
             "\0\0PIECE/m/i/3.mp4"
         );
         let hits = hits.lock().unwrap();
         for p in ["/m/song.mpd", "/m/i/0.mp4", "/m/i/1.mp4", "/m/i/2.mp4", "/m/i/3.mp4"] {
             assert_eq!(hits.get(p), Some(&1), "{p} was asked of the origin once");
         }
+    }
+
+    #[test]
+    fn a_failing_song_lets_go_of_its_own_answer_and_not_another_song_s_on_the_same_server() {
+        // One server for two songs: song A's pieces are refused, song B's are fine.
+        let origin = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let origin_port = origin.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            for request in origin.incoming_requests() {
+                let status = if request.url().starts_with("/a/") { 403 } else { 200 };
+                let answer = Response::from_string("\0\0piece").with_status_code(StatusCode(status));
+                let _ = request.respond(answer);
+            }
+        });
+        let folder = std::env::temp_dir().join(format!("stash-relay-two-{}", std::process::id()));
+        let library = Arc::new(Mutex::new(Library::open_in_memory().unwrap()));
+        let relays = Arc::new(Relays::new(folder, &library.lock().unwrap()));
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let (served, shared) = (Arc::clone(&relays), Arc::clone(&library));
+        std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                served.answer(Arc::clone(&shared), request, port);
+            }
+        });
+        let counter = |count: &Arc<AtomicU64>| -> Forget {
+            let count = Arc::clone(count);
+            Arc::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let (forgot_a, forgot_b) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let song_a = Url::parse(&format!("http://127.0.0.1:{origin_port}/a/piece.mp4")).unwrap();
+        let song_b = Url::parse(&format!("http://127.0.0.1:{origin_port}/b/piece.mp4")).unwrap();
+        let forget_a = counter(&forgot_a);
+        let address_a = relays.origin_address_for(port, &song_a, Reach::Here, Some(Arc::clone(&forget_a)));
+        let address_b = relays.origin_address_for(port, &song_b, Reach::Here, Some(counter(&forgot_b)));
+        // Same server, yet an address for each answer.
+        let token = |address: &str| address.split('/').nth(5).unwrap().to_string();
+        assert_ne!(token(&address_a), token(&address_b));
+        let on = |address: &str| address.strip_prefix(&format!("http://127.0.0.1:{port}")).unwrap().to_string();
+        assert_eq!(get(port, &on(&address_a)).0, 403);
+        assert_eq!((forgot_a.load(Ordering::SeqCst), forgot_b.load(Ordering::SeqCst)), (1, 0));
+        assert_eq!(get(port, &on(&address_b)).0, 200);
+        assert_eq!((forgot_a.load(Ordering::SeqCst), forgot_b.load(Ordering::SeqCst)), (1, 0));
+        // The pieces of one answer share one address (a playlist names many pieces of one server).
+        let again = relays.origin_address_for(port, &song_a, Reach::Here, Some(forget_a));
+        assert_eq!(token(&again), token(&address_a));
     }
 }
