@@ -83,7 +83,8 @@
 
 	const plays = $derived.by(() => {
 		const m = new Map<string, number>();
-		for (const h of L.history) m.set(h.item.key, (m.get(h.item.key) ?? 0) + 1);
+		// This computer's plays: another device's never count here (they are only shown in History).
+		for (const h of L.history) if (!h.origin) m.set(h.item.key, (m.get(h.item.key) ?? 0) + 1);
 		return m;
 	});
 	const likes = $derived.by(() => {
@@ -348,7 +349,7 @@
 			<p class="caps hist-day">{g.day}</p>
 			<div class="trk-list">
 				{#each g.entries as h, i (h.playedAt + h.item.key + i)}
-					<TrackRow item={h.item} album pick={historyPick} at={historyItems.indexOf(h.item)} onplay={() => play(historyItems, historyItems.indexOf(h.item), 'History')} />
+					<TrackRow item={h.item} album tag={h.origin ? `on ${h.origin}` : undefined} pick={historyPick} at={historyItems.indexOf(h.item)} onplay={() => play(historyItems, historyItems.indexOf(h.item), 'History')} />
 				{/each}
 			</div>
 		{/each}

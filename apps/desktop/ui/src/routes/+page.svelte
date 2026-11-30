@@ -22,7 +22,8 @@
 		const seen = new Set<string>();
 		const out: LibraryItem[] = [];
 		for (const h of L.history) {
-			if (seen.has(h.item.key)) continue;
+			// What this computer played: not another device's plays (the web's rule).
+			if (h.origin || seen.has(h.item.key)) continue;
 			seen.add(h.item.key);
 			out.push(h.item);
 			if (out.length === 8) break;
@@ -33,7 +34,7 @@
 	const empty = $derived((L.counts?.tracks ?? 0) === 0 && L.likes.length === 0 && L.history.length === 0 && L.playlists.every((p) => p.items.length === 0));
 
 	/** Old favourites you haven't played lately, never what "Recently played" already shows (lib/home/jump.ts). */
-	const albums = $derived(jumpBackIn(L.history, new Set(recent.map((i) => i.key))));
+	const albums = $derived(jumpBackIn(L.history.filter((h) => !h.origin), new Set(recent.map((i) => i.key))));
 	/** There are songs, but nothing has been played and no playlist made yet: Home has no shelf to show. */
 	const quiet = $derived(!recent.length && !L.playlists.length && !albums.length && !L.releases.length);
 

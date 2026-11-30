@@ -242,6 +242,21 @@ export const historyAt = (offset: number, limit: number, signal?: AbortSignal) =
 /** A play of a song the library does not have: the source that played it, its name for the song, the song as shown. */
 export type HeardRow = { source: string; track: string; title: string; artist: string; album: string | null; duration_ms: number | null; art: string | null; played_at_ms: number };
 export const heardAt = (offset: number, limit: number) => rows<HeardRow>(`/api/history/heard?offset=${offset}&limit=${limit}`);
+/** A play on another device of the listener's Stash (the mirror): the device's name, and the library's row for the song when it has one. */
+export type MirroredRow = {
+	device: string;
+	deviceName: string;
+	playedAtMs: number;
+	title: string;
+	artist: string;
+	album: string | null;
+	durationMs: number | null;
+	art: string | null;
+	source: string | null;
+	ref: string | null;
+	row?: TrackRow;
+};
+export const mirroredAt = (offset: number, limit: number) => rows<MirroredRow>(`/api/history/mirrored?offset=${offset}&limit=${limit}`);
 export const playlists = () => rows<PlaylistRow>('/api/playlists');
 export const playlistTracksAt = (id: number, offset: number, limit: number, signal?: AbortSignal) =>
 	rows<TrackRow>(`/api/playlists/${id}/tracks?offset=${offset}&limit=${limit}`, signal);

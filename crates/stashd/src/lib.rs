@@ -17,6 +17,7 @@ mod following;
 mod kept;
 mod lan;
 mod link;
+mod mirror;
 mod mornye;
 mod phone_transfer;
 mod pieces;

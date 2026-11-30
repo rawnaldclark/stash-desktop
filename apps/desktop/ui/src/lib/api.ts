@@ -200,8 +200,11 @@ export type Playlist = {
 /** A folder of playlists: this computer's own grouping (the phone and the web player have none). */
 export type PlaylistFolder = { id: number; name: string; collapsed: boolean };
 
-/** A play that counted. `playedAt` is when the play STARTED (epoch ms). */
-export type HistoryEntry = { item: LibraryItem; playedAt: number };
+/**
+ * A play that counted. `playedAt` is when the play STARTED (epoch ms). `origin`: the name of the device of the listener's Stash it
+ * was played on, for a play mirrored from another device (it shows in History and nowhere that reads this computer's own plays).
+ */
+export type HistoryEntry = { item: LibraryItem; playedAt: number; origin?: string };
 
 export interface LibraryAPI {
 	likes: Readable<LibraryItem[]>;

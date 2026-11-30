@@ -101,6 +101,19 @@ function itemOfFound(addon: string, t: core.FoundTrack): LibraryItem {
 	return item;
 }
 
+/** A play on another device: the library's row when it has the song, else the song as described (found by its words, or by
+ * the source it named). */
+function itemOfMirrored(m: core.MirroredRow): LibraryItem {
+	if (m.row) return itemOfRow(m.row);
+	const t = { id: m.ref ?? '', title: m.title, artist: m.artist, album: m.album, duration_ms: m.durationMs, art: m.art, explicit: false, max_tier: null };
+	if (m.source && m.ref) return itemOfFound(m.source, t);
+	const d = descriptorOf(m.title, m.artist, m.album, m.durationMs);
+	const item: LibraryItem = { ...d, key: descriptorKey(d), refs: {}, addedAt: 0, here: false };
+	const art = core.artUrl(m.art);
+	if (art) item.artwork = [{ url: art }];
+	return item;
+}
+
 /** Stash is offline: it plays only what is on this computer, and asks no add-on (the core keeps it from one run to the next). */
 export const offline = writable(false);
 /** How Stash runs (chosen on first opening, Settings changes it): undefined until read, null until chosen. */
@@ -729,11 +742,17 @@ async function loadFolders(): Promise<void> {
 	folders.set((await core.folders()).map(folderOf));
 }
 async function loadHistory(): Promise<void> {
-	// The library's songs played, and the songs played that it does not have (YouTube Music's, an extension's), newest first.
-	const [own, heard] = await Promise.all([core.historyAt(0, HISTORY_MAX), core.heardAt(0, HISTORY_MAX).catch(() => [] as core.HeardRow[])]);
+	// The library's songs played, the songs played that it does not have (YouTube Music's, an extension's), and the plays on the
+	// listener's other devices (an account's mirror), newest first.
+	const [own, heard, mirrored] = await Promise.all([
+		core.historyAt(0, HISTORY_MAX),
+		core.heardAt(0, HISTORY_MAX).catch(() => [] as core.HeardRow[]),
+		core.mirroredAt(0, HISTORY_MAX).catch(() => [] as core.MirroredRow[])
+	]);
 	const entries: HistoryEntry[] = [
 		...own.map((r) => ({ item: itemOfRow(r), playedAt: r.played_at_ms })),
-		...heard.map((h) => ({ item: itemOfFound(h.source, { id: h.track, title: h.title, artist: h.artist, album: h.album, duration_ms: h.duration_ms, art: h.art, explicit: false, max_tier: null }), playedAt: h.played_at_ms }))
+		...heard.map((h) => ({ item: itemOfFound(h.source, { id: h.track, title: h.title, artist: h.artist, album: h.album, duration_ms: h.duration_ms, art: h.art, explicit: false, max_tier: null }), playedAt: h.played_at_ms })),
+		...mirrored.map((m) => ({ item: itemOfMirrored(m), playedAt: m.playedAtMs, origin: m.deviceName }))
 	];
 	entries.sort((a, b) => b.playedAt - a.playedAt);
 	history.set(entries.slice(0, HISTORY_MAX));

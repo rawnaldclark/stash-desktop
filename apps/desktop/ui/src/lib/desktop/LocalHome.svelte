@@ -38,7 +38,7 @@
 		const seen = new Set<string>();
 		const out: LibraryItem[] = [];
 		for (const h of L.history) {
-			if (!h.item.saved || seen.has(h.item.key)) continue;
+			if (h.origin || !h.item.saved || seen.has(h.item.key)) continue;
 			seen.add(h.item.key);
 			out.push(h.item);
 			if (out.length === 12) break;

@@ -3570,6 +3570,11 @@ fn route(state: &State, request: &mut Request) -> Result<(Reply, bool)> {
             200,
             json!({ "rows": library().heard_at(number("offset", 0), limit(200))? }),
         ),
+        // Plays from the listener's other devices (an account's mirror), newest first, each with the device's name.
+        (Method::Get, "/api/history/mirrored") => {
+            let plays = library().mirrored_plays_at(number("offset", 0), limit(200))?;
+            reply_json(200, json!({ "rows": crate::mirror::named_plays(&state.link, plays) }))
+        }
         // `here=1`: only the artists and albums with a file on this computer (Stash run for local files only).
         (Method::Get, "/api/artists") if param("here").as_deref() == Some("1") => reply_json(
             200,
