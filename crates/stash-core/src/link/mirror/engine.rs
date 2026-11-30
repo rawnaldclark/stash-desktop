@@ -1153,7 +1153,7 @@ impl<'a, H: Host> Run<'a, H> {
                     }
                 }
                 Some((v, items)) => {
-                    let version = LocalVersion { name: v.name.clone(), items: items.clone(), follow: v.follow.clone(), updated_at: 0 };
+                    let version = LocalVersion { name: v.name.clone(), items: items.clone(), follow: v.follow.clone(), ..LocalVersion::default() };
                     let id = op.id.clone();
                     let pid = self.lib(|l| l.mirror_put_playlist(mapped, &id, &version))?;
                     self.r.map.retain(|m, p| *p != pid || *m == op.id);
@@ -1210,7 +1210,10 @@ impl<'a, H: Host> Run<'a, H> {
                 continue;
             }
             let id = p.id;
-            if let Some(v) = self.lib(|l| l.mirror_playlist(id))? {
+            // One holding songs the mirror doesn't carry (a file with no tags) is never the same songs: it stays its own.
+            if let Some(v) = self.lib(|l| l.mirror_playlist(id))?
+                && v.held == 0
+            {
                 cands.push((id, v));
             }
         }
@@ -1238,7 +1241,7 @@ impl<'a, H: Host> Run<'a, H> {
     /// and sends nothing; a base moved while the old songs were still here would read the space's extra songs as removed here.
     fn adopt_one(&mut self, pid: i64, mid: &str, v: &ViewPl) -> R<()> {
         let Some(items) = v.items.clone() else { return Ok(()) };
-        let version = LocalVersion { name: v.name.clone(), items, follow: v.follow.clone(), updated_at: 0 };
+        let version = LocalVersion { name: v.name.clone(), items, follow: v.follow.clone(), ..LocalVersion::default() };
         let put = self.lib(|l| l.mirror_put_playlist(Some(pid), mid, &version))?;
         self.r.map.retain(|m, p| *p != put || m == mid);
         self.r.map.insert(mid.to_string(), put);
@@ -1548,6 +1551,11 @@ impl<'a, H: Host> Run<'a, H> {
                     continue;
                 };
                 if !sends(self.cfg.playlists.dir) {
+                    continue;
+                }
+                // Longer than the mirror carries, once sent: a song moved past the cap would go as removed. Held until it fits
+                // (other devices' edits still come in).
+                if v.over_cap && base.as_ref().is_some_and(|b| b.items.is_some()) {
                     continue;
                 }
                 let (pv, hash) = self.version_of(&mid, &v);

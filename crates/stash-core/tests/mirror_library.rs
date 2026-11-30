@@ -290,7 +290,7 @@ fn only_plain_playlists_and_shared_mixes_are_offered_and_a_mirrored_one_is_writt
         name: "From the phone".into(),
         items: vec![wire("Two", "A", None), wire("Not Here", "Z", None), wire("Two", "A", None)],
         follow: None,
-        updated_at: 0,
+        ..LocalVersion::default()
     };
     let id = library.mirror_put_playlist(None, mid, &incoming).unwrap();
     let back = library.mirror_playlist(id).unwrap().unwrap();
@@ -306,7 +306,7 @@ fn only_plain_playlists_and_shared_mixes_are_offered_and_a_mirrored_one_is_writt
         name: "Renamed".into(),
         items: vec![wire("Not Here", "Z", None), wire("One", "A", None)],
         follow: Some(Follow { id: "s_mix".into(), version: 3 }),
-        updated_at: 0,
+        ..LocalVersion::default()
     };
     assert_eq!(library.mirror_put_playlist(Some(id), mid, &edited).unwrap(), id);
     let back = library.mirror_playlist(id).unwrap().unwrap();
@@ -477,4 +477,54 @@ fn a_mapped_playlist_whose_row_id_a_later_playlist_took_is_gone_never_that_playl
     assert!(back.let_go.contains("m_AAAAAAAAAAAAAAAA") && !back.base_playlists.contains_key("m_AAAAAAAAAAAAAAAA"));
     assert!(!back.let_go.contains("m_BBBBBBBBBBBBBBBB") && back.base_playlists.contains_key("m_BBBBBBBBBBBBBBBB"));
     assert!(back.everywhere.contains_key("m_BBBBBBBBBBBBBBBB"));
+}
+
+#[test]
+fn a_mirrored_playlist_written_from_elsewhere_keeps_the_rows_the_mirror_doesn_t_carry() {
+    use stash_core::link::mirror::wire::MAX_PL_ITEMS;
+    use stash_core::scan::UNKNOWN_ARTIST;
+    let mut library = Library::open_in_memory().unwrap();
+    library
+        .add_tracks([
+            file_track("One", "A", "C:/m/1.flac", None),
+            file_track("untitled 07", UNKNOWN_ARTIST, "C:/m/7.flac", None),
+            file_track("Two", "A", "C:/m/2.flac", None),
+            file_track("untitled 08", UNKNOWN_ARTIST, "C:/m/8.flac", None),
+        ])
+        .unwrap();
+    let (one, two) = (id_of(&library, "One"), id_of(&library, "Two"));
+    let (seven, eight) = (id_of(&library, "untitled 07"), id_of(&library, "untitled 08"));
+    let pl = library.create_playlist("Road", NOW).unwrap();
+    library.add_to_playlist(pl, &[eight, one, seven, two], NOW).unwrap();
+    let v = library.mirror_playlist(pl).unwrap().unwrap();
+    assert_eq!(v.items.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["One", "Two"]);
+    assert_eq!((v.held, v.over_cap), (2, false));
+
+    // Another device's version (a song added between, the order turned): the files with no tags stay, each after the song it
+    // followed, or first.
+    let theirs = LocalVersion { name: "Road".into(), items: vec![wire("Two", "A", None), wire("New", "Z", None), wire("One", "A", None)], ..LocalVersion::default() };
+    library.mirror_put_playlist(Some(pl), "m_AAAAAAAAAAAAAAAA", &theirs).unwrap();
+    let rows: Vec<String> = library.playlist_tracks_at(pl, 0, 10).unwrap().into_iter().map(|t| t.title).collect();
+    assert_eq!(rows, vec!["untitled 08", "Two", "New", "One", "untitled 07"]);
+    // The song a file followed gone: after the nearest one before it still in, else first.
+    let fewer = LocalVersion { name: "Road".into(), items: vec![wire("Two", "A", None), wire("New", "Z", None)], ..LocalVersion::default() };
+    library.mirror_put_playlist(Some(pl), "m_AAAAAAAAAAAAAAAA", &fewer).unwrap();
+    let rows: Vec<String> = library.playlist_tracks_at(pl, 0, 10).unwrap().into_iter().map(|t| t.title).collect();
+    assert_eq!(rows, vec!["untitled 08", "Two", "New", "untitled 07"]);
+
+    // Longer than the mirror carries: the songs past the cap are held, and stay when a version from elsewhere is written.
+    let many: Vec<NewTrack> = (0..MAX_PL_ITEMS + 3).map(|i| file_track(&format!("Song {i:05}"), "B", &format!("C:/m/b{i}.flac"), None)).collect();
+    library.add_tracks(many).unwrap();
+    let ids: Vec<i64> = library.tracks_at(0, MAX_PL_ITEMS + 100).unwrap().into_iter().filter(|t| t.artist == "B").map(|t| t.id).collect();
+    assert_eq!(ids.len(), MAX_PL_ITEMS + 3);
+    let long = library.create_playlist("Long", NOW).unwrap();
+    library.add_to_playlist(long, &ids, NOW).unwrap();
+    let v = library.mirror_playlist(long).unwrap().unwrap();
+    assert_eq!((v.items.len(), v.held, v.over_cap), (MAX_PL_ITEMS, 3, true));
+    let mut cut = v.items.clone();
+    cut.remove(0);
+    library.mirror_put_playlist(Some(long), "m_BBBBBBBBBBBBBBBB", &LocalVersion { name: "Long".into(), items: cut, ..LocalVersion::default() }).unwrap();
+    let rows = library.playlist_tracks_at(long, 0, MAX_PL_ITEMS + 10).unwrap();
+    assert_eq!(rows.len(), MAX_PL_ITEMS + 2, "only the song taken off went");
+    assert_eq!(rows.last().unwrap().id, *ids.last().unwrap());
 }

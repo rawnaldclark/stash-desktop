@@ -880,3 +880,89 @@ fn a_playlist_made_after_a_delete_everywhere_that_takes_its_row_id_is_a_new_one_
     let mirror_ids: Vec<String> = lib(&a_dir).mirror_ids().unwrap().into_keys().collect();
     assert_eq!(mirror_ids.len(), 1, "{mirror_ids:?}");
 }
+
+/// A file with no tags in playlist `name` at `index`: a song the mirror can't describe (never sent, never another device's).
+fn untagged_in(dir: &Path, name: &str, index: usize) -> i64 {
+    let mut library = lib(dir);
+    let file = stash_core::NewTrack {
+        title: "untitled 07".into(),
+        artist: stash_core::scan::UNKNOWN_ARTIST.into(),
+        album_artist: None,
+        album: None,
+        year: None,
+        disc_no: 1,
+        track_no: 0,
+        duration_ms: 200_000,
+        isrc: None,
+        origin: stash_core::Origin::File,
+        addon_id: None,
+        locator: dir.join("untitled 07.flac").to_string_lossy().into_owned(),
+        codec: Some("flac".into()),
+        sample_rate: Some(44_100),
+        bit_depth: Some(16),
+        added_at: 1_700_000_000,
+        file_size: Some(1),
+        file_mtime: Some(1),
+    };
+    library.add_tracks([file]).unwrap();
+    let id = library.search("untitled 07", 1).unwrap()[0].id;
+    let pl = library.playlists().unwrap().into_iter().find(|p| p.name == name).unwrap().id;
+    let mut rows: Vec<i64> = library.playlist_tracks_at(pl, 0, 100).unwrap().into_iter().map(|t| t.id).collect();
+    rows.insert(index, id);
+    drop(library);
+    rusqlite::Connection::open(dir.join("library.db")).unwrap().execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [pl]).unwrap();
+    lib(dir).add_to_playlist(pl, &rows, 1_000).unwrap();
+    id
+}
+
+fn rows_of(dir: &Path, name: &str) -> Vec<String> {
+    let library = lib(dir);
+    let pl = library.playlists().unwrap().into_iter().find(|p| p.name == name).unwrap().id;
+    library.playlist_tracks_at(pl, 0, 100).unwrap().into_iter().map(|t| t.title).collect()
+}
+
+#[test]
+fn a_file_with_no_tags_stays_in_a_mirrored_playlist_another_device_edits() {
+    let standin = Standin::new();
+    let (a_dir, a, _) = made("untagged-a", &standin, "mirror_untagged", |d| {
+        seeded(d, &[], &[("Road trip", &["Alpha", "Beta"])], &[]);
+        untagged_in(d, "Road trip", 1);
+    });
+    assert_eq!(rows_of(&a_dir, "Road trip"), ["Alpha", "untitled 07", "Beta"]);
+    synced(&a);
+    let (b_dir, b) = signed_in("untagged-b", &standin, "mirror_untagged", |_| {});
+    synced(&b);
+    assert_eq!(playlist_named(&b_dir, "Road trip"), songs(&["Alpha", "Beta"]), "the file never went");
+    // The other computer adds a song; this one takes the edit in, and its file stays where it was.
+    let gamma = lib(&b_dir)
+        .adopt(&Song { title: "Gamma".into(), artist: "The Band".into(), duration_ms: Some(200_000), ..Song::default() })
+        .unwrap();
+    let road = playlist_id(&b, "Road trip");
+    post(&b, &format!("/api/playlists/{road}/add"), json!({ "ids": [gamma] }));
+    synced(&b);
+    synced(&a);
+    assert_eq!(rows_of(&a_dir, "Road trip"), ["Alpha", "untitled 07", "Beta", "Gamma"]);
+    synced(&b);
+    assert_eq!(playlist_named(&b_dir, "Road trip"), songs(&["Alpha", "Beta", "Gamma"]));
+}
+
+#[test]
+fn a_playlist_holding_a_file_with_no_tags_is_never_the_same_songs_as_one_in_the_space() {
+    let standin = Standin::new();
+    let (a_dir, a, _) = made("untagged-same-a", &standin, "mirror_untagged_same", |d| seeded(d, &[], &[("Road trip", &["Alpha", "Beta"])], &[]));
+    synced(&a);
+    let a_mid = lib(&a_dir).mirror_ids().unwrap().into_keys().next().expect("mirrored");
+    // The second computer holds the same songs and a file of its own: two playlists, its own never filled from the space.
+    let (b_dir, b) = signed_in("untagged-same-b", &standin, "mirror_untagged_same", |d| {
+        seeded(d, &[], &[("Road trip", &["Alpha", "Beta"])], &[]);
+        untagged_in(d, "Road trip", 2);
+    });
+    synced(&b);
+    synced(&b);
+    let library = lib(&b_dir);
+    let mine = library.playlists().unwrap().into_iter().find(|p| rows_of(&b_dir, &p.name).contains(&"untitled 07".to_string())).unwrap();
+    assert_eq!(rows_of(&b_dir, &mine.name), ["Alpha", "Beta", "untitled 07"]);
+    let ids = library.mirror_ids().unwrap();
+    assert_ne!(ids.iter().find(|(_, p)| **p == mine.id).map(|(m, _)| m.as_str()), Some(a_mid.as_str()), "adopted as the space's");
+    assert_eq!(ids.len(), 2, "{ids:?}");
+}

@@ -37,13 +37,20 @@ pub struct LocalPlaylist {
 }
 
 /// A playlist's content now.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LocalVersion {
     pub name: String,
     pub items: Vec<MSong>,
     pub follow: Option<Follow>,
     /// When it was last changed here (this computer's clock), 0 when unknown: the edit's stamp (sync-v1 §7.3).
     pub updated_at: i64,
+    /// Rows here the mirror doesn't carry (not in `items`): songs it can't describe (a file with no tags), and songs past
+    /// the [`MAX_PL_ITEMS`] it carries. They stay here when another device's version is written, and such a playlist is
+    /// never "the same songs" as one in the space. 0 for a version that comes from elsewhere.
+    pub held: usize,
+    /// Some of the held rows are songs past the [`MAX_PL_ITEMS`] the mirror carries: a song moved past it would read as
+    /// removed, so such a playlist is not sent while it is that long.
+    pub over_cap: bool,
 }
 
 /// What a mirrored playlist is called here: trimmed, "Playlist" when empty, at most 100 UTF-16 units.
@@ -93,6 +100,65 @@ fn song_of_row(row: &rusqlite::Row<'_>, refs: &mut rusqlite::CachedStatement<'_>
     }
     item.insert("addedAt".into(), json!(row.get::<_, i64>(7)? * 1000));
     Ok(song_in(&Value::Object(item), 0).map(|s| (id, s)))
+}
+
+/// A playlist's rows in order: each row's song and the song as the mirror carries it, None for a row it doesn't (a song it
+/// can't describe; any past the first [`MAX_PL_ITEMS`] it does). And whether a song it could describe is past that cap.
+fn playlist_rows(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<(Vec<(i64, Option<MSong>)>, bool)> {
+    let sql = format!("SELECT {SONG} FROM playlist_items i JOIN tracks t ON t.id = i.track_id {JOINS} WHERE i.playlist_id = ?1 ORDER BY i.position");
+    let mut stmt = conn.prepare(&sql)?;
+    let mut refs = conn.prepare_cached("SELECT source, ref FROM track_refs WHERE track_id = ?1 ORDER BY source")?;
+    let mut rows = stmt.query([id])?;
+    let (mut out, mut carried, mut over_cap) = (Vec::new(), 0usize, false);
+    while let Some(row) = rows.next()? {
+        let track: i64 = row.get(0)?;
+        let song = song_of_row(row, &mut refs)?.map(|(_, s)| s);
+        let song = match song {
+            Some(s) if carried < MAX_PL_ITEMS => {
+                carried += 1;
+                Some(s)
+            }
+            Some(_) => {
+                over_cap = true;
+                None
+            }
+            None => None,
+        };
+        out.push((track, song));
+    }
+    Ok((out, over_cap))
+}
+
+/// The songs a version from elsewhere names (`tracks`, this library's rows) with the rows here the mirror doesn't carry kept
+/// (`rows`: the playlist now, each row and whether it is carried): each goes right after the carried row it followed when
+/// that row is still in, else after the nearest carried one before it that is, else first.
+fn keep_held(tracks: &[i64], rows: &[(i64, bool)]) -> Vec<i64> {
+    if rows.iter().all(|(_, carried)| *carried) {
+        return tracks.to_vec();
+    }
+    let mut first_at: HashMap<i64, usize> = HashMap::new();
+    for (i, t) in tracks.iter().enumerate() {
+        first_at.entry(*t).or_insert(i);
+    }
+    // after[0]: first; after[i + 1]: right after tracks[i].
+    let mut after: Vec<Vec<i64>> = vec![Vec::new(); tracks.len() + 1];
+    let mut slot = 0usize;
+    for (t, carried) in rows {
+        if *carried {
+            if let Some(i) = first_at.get(t) {
+                slot = i + 1;
+            }
+        } else {
+            after[slot].push(*t);
+        }
+    }
+    let mut out = Vec::with_capacity(tracks.len() + rows.len());
+    out.append(&mut after[0]);
+    for (i, t) in tracks.iter().enumerate() {
+        out.push(*t);
+        out.append(&mut after[i + 1]);
+    }
+    out
 }
 
 /// The library file's song (`import::Song`) for a mirrored one: what a new described row is made from.
@@ -385,24 +451,15 @@ impl Library {
             )
             .optional()?;
         let Some((name, follow_id, follow_version, updated_at)) = head else { return Ok(None) };
-        let sql = format!(
-            "SELECT {SONG} FROM playlist_items i JOIN tracks t ON t.id = i.track_id {JOINS}
-             WHERE i.playlist_id = ?1 ORDER BY i.position LIMIT {MAX_PL_ITEMS}"
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let mut refs = self.conn.prepare_cached("SELECT source, ref FROM track_refs WHERE track_id = ?1 ORDER BY source")?;
-        let mut rows = stmt.query([id])?;
-        let mut items = Vec::new();
-        while let Some(row) = rows.next()? {
-            if let Some((_, s)) = song_of_row(row, &mut refs)? {
-                items.push(s);
-            }
-        }
+        let (rows, over_cap) = playlist_rows(&self.conn, id)?;
+        let held = rows.iter().filter(|(_, s)| s.is_none()).count();
         Ok(Some(LocalVersion {
             name: name_of(&name),
-            items,
+            items: rows.into_iter().filter_map(|(_, s)| s).collect(),
             follow: follow_id.map(|id| Follow { id, version: follow_version.unwrap_or(1).max(1) }),
             updated_at: updated_at.unwrap_or(0),
+            held,
+            over_cap,
         }))
     }
 
@@ -448,10 +505,11 @@ impl Library {
              WHERE id = ?1 AND (name <> ?2 OR follow_id IS NOT ?3 OR follow_version IS NOT ?4 OR mirror_id IS NOT ?5)",
             params![pid, name, follow_id, follow_version, mirror_id],
         )?;
-        let had: Vec<i64> = tx
-            .prepare("SELECT track_id FROM playlist_items WHERE playlist_id = ?1 ORDER BY position")?
-            .query_map([pid], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
+        // The rows the mirror doesn't carry stay where they were (a file with no tags is never another device's to remove).
+        let (rows, _) = playlist_rows(&tx, pid)?;
+        let rows: Vec<(i64, bool)> = rows.into_iter().map(|(t, s)| (t, s.is_some())).collect();
+        let had: Vec<i64> = rows.iter().map(|(t, _)| *t).collect();
+        let tracks = keep_held(&tracks, &rows);
         if had != tracks {
             tx.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [pid])?;
             let mut put = tx.prepare_cached("INSERT INTO playlist_items(playlist_id, position, track_id) VALUES (?1, ?2, ?3)")?;
