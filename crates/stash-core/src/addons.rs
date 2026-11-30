@@ -22,6 +22,14 @@ const ECLIPSE_STREAM_TIMEOUT: Duration = Duration::from_secs(45);
 /// [`TIMEOUT`]).
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long a connection to an add-on's server is kept for the next request.
+const IDLE_KEPT: Duration = Duration::from_secs(90);
+/// How long a stream answer is kept when it names no expiry.
+pub const ANSWER_KEPT: Duration = Duration::from_secs(30 * 60);
+/// How much sooner than its expiry an answer is let go (the link must still last while it is played).
+const ANSWER_MARGIN: Duration = Duration::from_secs(60);
+/// How many answers are kept at most (the soonest to expire go first).
+const MOST_ANSWERS: usize = 256;
 
 /// A quality tier, lowest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -394,6 +402,90 @@ pub trait BuiltIn: Send + Sync {
     }
 }
 
+/// The stream answers an add-on gave, kept until they expire: Android and the web player keep theirs the same way.
+#[derive(Default)]
+pub struct Answers {
+    kept: std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, StreamInfo)>>,
+}
+
+impl Answers {
+    /// What an answer is kept under: the track, and what was asked of it.
+    fn key(id: &str, want: &StreamRequest) -> String {
+        let deliveries: Vec<&str> = want.deliveries.iter().map(|d| d.as_str()).collect();
+        format!(
+            "{id:?}/{}/{}/{}",
+            want.tier.as_str(),
+            want.min_tier.as_str(),
+            deliveries.join(",")
+        )
+    }
+
+    /// The answer kept under `key`, when it is still good.
+    fn get(&self, key: &str) -> Option<StreamInfo> {
+        let mut kept = self.kept.lock().unwrap();
+        match kept.get(key) {
+            Some((until, info)) if *until > std::time::Instant::now() => Some(info.clone()),
+            Some(_) => {
+                kept.remove(key);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// Keeps `info` under `key` until it expires, less a margin; one that is expired already (or about to be) is not
+    /// kept.
+    fn put(&self, key: String, info: &StreamInfo) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let life = match info.expires_at {
+            Some(at) => {
+                Duration::from_millis(at.saturating_sub(now_ms).max(0) as u64).min(ANSWER_KEPT)
+            }
+            None => ANSWER_KEPT,
+        };
+        let Some(life) = life.checked_sub(ANSWER_MARGIN).filter(|l| !l.is_zero()) else {
+            return;
+        };
+        self.put_for(key, info, life);
+    }
+
+    fn put_for(&self, key: String, info: &StreamInfo, life: Duration) {
+        let now = std::time::Instant::now();
+        let mut kept = self.kept.lock().unwrap();
+        kept.retain(|_, (until, _)| *until > now);
+        while kept.len() >= MOST_ANSWERS {
+            let Some(soonest) = kept
+                .iter()
+                .min_by_key(|(_, (until, _))| *until)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            kept.remove(&soonest);
+        }
+        kept.insert(key, (now + life, info.clone()));
+    }
+
+    /// Lets go of every answer that named `url` (its link failed to play: the add-on is asked afresh next time).
+    pub fn forget_url(&self, url: &str) {
+        self.kept
+            .lock()
+            .unwrap()
+            .retain(|_, (_, info)| info.url != url);
+    }
+
+    /// How many answers are kept.
+    pub fn len(&self) -> usize {
+        self.kept.lock().unwrap().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 /// An add-on the listener added, ready to be asked.
 pub struct Addon {
     pub manifest: Manifest,
@@ -406,6 +498,8 @@ pub struct Addon {
     built_in: Option<std::sync::Arc<dyn BuiltIn>>,
     /// Set for one of Stash's own add-ons: what it counts is signed (see [`Addon::signed_by`]).
     signer: Option<std::sync::Arc<dyn Signer>>,
+    /// The stream answers it gave, kept until they expire (see [`Answers`]).
+    answers: std::sync::Arc<Answers>,
 }
 
 impl Addon {
@@ -505,6 +599,7 @@ impl Addon {
             agent: agent(reach),
             built_in: None,
             signer: None,
+            answers: Default::default(),
         })
     }
 
@@ -528,6 +623,7 @@ impl Addon {
             agent: agent(reach),
             built_in: None,
             signer: None,
+            answers: Default::default(),
         })
     }
 
@@ -610,6 +706,7 @@ impl Addon {
             agent: agent(reach),
             built_in: Some(source),
             signer: None,
+            answers: Default::default(),
         })
     }
 
@@ -826,7 +923,7 @@ impl Addon {
                     format!("{} does not let its songs be saved", self.manifest.name),
                 ));
             }
-            return self.stream(id, &want);
+            return self.stream_fresh(id, &want);
         }
         self.offers("download")?;
         // A source built into Stash plays one whole plain file: that is the file to keep.
@@ -1057,10 +1154,47 @@ impl Addon {
     /// Where to play the add-on's track `id` from, within what `want` accepts. The answer is checked: a tier outside
     /// the asked range, a delivery that was not asked for, an encrypted stream, a URL that is not https, or a tier
     /// its own codec contradicts are all refused as [`Code::InvalidResponse`].
+    ///
+    /// An answer is kept until it expires (its own `expiresAt`, or [`ANSWER_KEPT`] when it has none): asked again
+    /// for the same song and tiers, the add-on is not asked, and so nothing more is counted against the listener's
+    /// allowance. [`Answers::forget_url`] lets one go (its link failed).
     pub fn stream(&self, id: &str, want: &StreamRequest) -> Result<StreamInfo> {
+        self.stream_remembering(id, want, true)
+    }
+
+    /// As [`Addon::stream`], but the add-on is asked now whatever it said before (a check of the add-on, a file to
+    /// keep): the answer is not kept either.
+    pub fn stream_fresh(&self, id: &str, want: &StreamRequest) -> Result<StreamInfo> {
+        self.stream_remembering(id, want, false)
+    }
+
+    fn stream_remembering(
+        &self,
+        id: &str,
+        want: &StreamRequest,
+        remember: bool,
+    ) -> Result<StreamInfo> {
+        // A built-in source keeps its own answers; only an add-on's server is spared its repeat questions.
+        let remember = remember && self.built_in.is_none();
+        let key = Answers::key(id, want);
+        if remember && let Some(info) = self.answers.get(&key) {
+            self.within_reach(&info.url)?;
+            crate::timing::note("add-on stream (remembered)", Duration::ZERO);
+            return Ok(info);
+        }
+        let started = std::time::Instant::now();
         let info = self.stream_as_given(id, want).map_err(|e| self.hinted(e))?;
+        crate::timing::note("add-on stream", started.elapsed());
         self.within_reach(&info.url)?;
+        if remember {
+            self.answers.put(key, &info);
+        }
         Ok(info)
+    }
+
+    /// The answers of this add-on, to let one go from where its link was found to fail.
+    pub fn answers(&self) -> std::sync::Arc<Answers> {
+        std::sync::Arc::clone(&self.answers)
     }
 
     fn stream_as_given(&self, id: &str, want: &StreamRequest) -> Result<StreamInfo> {
@@ -1253,6 +1387,8 @@ fn config_as(user_agent: &'static str) -> ureq::config::Config {
         .max_redirects(0)
         .http_status_as_error(false)
         .user_agent(user_agent)
+        // A click after a pause is on the connection the last one used (the server may close it sooner).
+        .max_idle_age(IDLE_KEPT)
         // Through a proxy, the guard would look up the proxy and never the add-on: none is used.
         .proxy(None)
         .build()
@@ -1937,5 +2073,99 @@ mod tests {
         assert!(read("ftp://a.example/key").is_err());
         assert!(read("http://a.example/key").is_err());
         assert!(read("not a link").is_err());
+    }
+}
+
+#[cfg(test)]
+mod answers_tests {
+    use super::*;
+
+    fn info(url: &str, expires_at: Option<i64>) -> StreamInfo {
+        StreamInfo {
+            url: url.into(),
+            manifest: Delivery::Dash,
+            tier: Tier::Lossless,
+            codec: None,
+            container: None,
+            bit_depth: None,
+            sample_rate: None,
+            bitrate: None,
+            duration_ms: None,
+            expires_at,
+            encrypted: None,
+            quota: None,
+        }
+    }
+
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    }
+
+    #[test]
+    fn an_answer_is_kept_for_the_same_song_and_tiers_only() {
+        let answers = Answers::default();
+        let want = StreamRequest::default();
+        let key = Answers::key("77", &want);
+        answers.put(key.clone(), &info("https://a.example/m.mpd", None));
+        assert_eq!(answers.get(&key).unwrap().url, "https://a.example/m.mpd");
+        assert!(answers.get(&Answers::key("78", &want)).is_none());
+        let lower = StreamRequest {
+            tier: Tier::High,
+            ..StreamRequest::default()
+        };
+        assert!(answers.get(&Answers::key("77", &lower)).is_none());
+    }
+
+    #[test]
+    fn an_answer_goes_when_it_expires() {
+        let answers = Answers::default();
+        let key = Answers::key("1", &StreamRequest::default());
+        // Gone already, or going within the margin: never kept.
+        answers.put(key.clone(), &info("https://a.example/1", Some(now_ms() - 1000)));
+        answers.put(key.clone(), &info("https://a.example/1", Some(now_ms() + 20_000)));
+        assert!(answers.is_empty());
+        // Named expiry well ahead: kept for it (less the margin), and never past half an hour.
+        answers.put(key.clone(), &info("https://a.example/1", Some(now_ms() + 10 * 60_000)));
+        assert!(answers.get(&key).is_some());
+        // A kept answer goes once its time is out.
+        answers.put_for(key.clone(), &info("https://a.example/1", None), Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(answers.get(&key).is_none());
+        assert!(answers.is_empty());
+    }
+
+    #[test]
+    fn an_answer_without_expiry_is_kept_half_an_hour() {
+        let answers = Answers::default();
+        let key = Answers::key("2", &StreamRequest::default());
+        answers.put(key.clone(), &info("https://a.example/2", None));
+        let kept = answers.kept.lock().unwrap();
+        let (until, _) = kept.get(&key).unwrap();
+        let left = until.duration_since(std::time::Instant::now());
+        assert!(left > Duration::from_secs(28 * 60) && left <= ANSWER_KEPT);
+    }
+
+    #[test]
+    fn a_failed_link_lets_its_answer_go() {
+        let answers = Answers::default();
+        let a = Answers::key("1", &StreamRequest::default());
+        let b = Answers::key("2", &StreamRequest::default());
+        answers.put(a.clone(), &info("https://a.example/1", None));
+        answers.put(b.clone(), &info("https://a.example/2", None));
+        answers.forget_url("https://a.example/1");
+        assert!(answers.get(&a).is_none());
+        assert!(answers.get(&b).is_some());
+    }
+
+    #[test]
+    fn the_answers_kept_are_bounded() {
+        let answers = Answers::default();
+        for n in 0..MOST_ANSWERS + 20 {
+            answers.put(format!("k{n}"), &info(&format!("https://a.example/{n}"), None));
+        }
+        assert!(answers.len() <= MOST_ANSWERS);
     }
 }
