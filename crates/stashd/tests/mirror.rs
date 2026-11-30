@@ -409,11 +409,22 @@ fn the_computer_rotates_after_a_sign_out_and_writes_the_snapshot_a_new_device_th
     let snap = sp.snapshot.clone().expect("a snapshot");
     assert_eq!(snap.epoch, epoch + 1);
     assert!(sp.log.iter().all(|r| r.epoch == epoch + 1 && r.seq > snap.upto_seq), "the old-key log is gone");
+    // The snapshot under the new key landed: nothing left is sealed under the old one, whose key goes (a device signed out at
+    // that rotation holds it too).
+    assert_eq!(kept_epochs(&a_dir), vec![epoch + 1]);
     // A new computer signs in after it: it reads the snapshot, and the like taken off since.
     let (c_dir, c) = signed_in("rot-c", &standin, "mirror_rot", |_| {});
     synced(&c);
     assert!(liked(&c_dir).is_empty());
     assert_eq!(playlist_named(&c_dir, "Kept list"), Some(vec!["Kept".to_string()]));
+    assert_eq!(kept_epochs(&c_dir), vec![epoch + 1]);
+}
+
+/// The space keys a computer keeps, by epoch, as its sealed file holds them.
+fn kept_epochs(dir: &Path) -> Vec<i64> {
+    let bytes = stash_core::secrets::read(&dir.join("stash-sync.dat")).unwrap().expect("the sealed file");
+    let kept: Value = serde_json::from_slice(&bytes).unwrap();
+    kept["space"]["keys"].as_object().unwrap().keys().map(|e| e.parse().unwrap()).collect()
 }
 
 #[test]

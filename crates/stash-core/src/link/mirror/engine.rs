@@ -927,6 +927,7 @@ impl<'a, H: Host> Run<'a, H> {
         }
         self.r.seen = st.upto_seq;
         self.r.snap_upto = st.upto_seq;
+        self.r.snap_epoch = self.r.snap_epoch.max(epoch);
         self.r.log_bytes = 0;
         self.r.gaps.retain(|g| *g > st.upto_seq);
         Ok(())
@@ -1726,6 +1727,7 @@ impl<'a, H: Host> Run<'a, H> {
                 continue;
             }
             self.r.snap_upto = upto;
+            self.r.snap_epoch = self.r.snap_epoch.max(self.m.epoch);
             self.r.log_bytes = 0;
             self.info["compactDue"] = json!(false);
             self.info["snapshot"] = json!({ "uptoSeq": upto, "parts": count, "epoch": self.m.epoch });

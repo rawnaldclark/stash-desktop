@@ -328,32 +328,71 @@ fn a_removal_whose_answer_was_lost_is_finished_when_the_space_is_read_again() {
     assert_eq!((sp.epoch, sp.rotation_due, sp.ids().len()), (2, false, 2));
 }
 
+/// The space keys this computer keeps, by epoch, as its sealed file holds them.
+fn kept_epochs(dir: &Path) -> Vec<i64> {
+    let bytes = stash_core::secrets::read(&dir.join("stash-sync.dat")).unwrap().expect("the sealed file");
+    let kept: Value = serde_json::from_slice(&bytes).unwrap();
+    kept["space"]["keys"].as_object().unwrap().keys().map(|e| e.parse().unwrap()).collect()
+}
+
 #[test]
 fn keys_of_every_epoch_still_needed_are_kept() {
     let t = three("epochs");
     // The phone rotates three times while this computer is closed.
     let k2 = t.phone.rotate(&t.standin, &t.sid, &t.k1);
     let k3 = t.phone.rotate(&t.standin, &t.sid, &k2);
-    let _k4 = t.phone.rotate(&t.standin, &t.sid, &k3);
-    // The phone's label is one it sealed at epoch 2 (a rename then), never sealed again since.
-    {
-        let renamed = Peer {
-            id: t.phone.id.clone(),
-            token: t.phone.token.clone(),
-            key: t.phone.key.clone(),
-            kind: "phone".into(),
-            name: "Renamed phone".into(),
-        };
-        let label = renamed.label_ct(&t.sid, 2, &k2);
-        let mut w = t.standin.world();
-        w.spaces.get_mut(&t.sid).unwrap().devices.iter_mut().find(|d| d.id == t.phone.id).unwrap().label_ct = label;
-    }
+    let k4 = t.phone.rotate(&t.standin, &t.sid, &k3);
     let base = core(&t.dir, &t.standin, true, None, "http://127.0.0.1:9");
     let (_, view) = post(&base, "/api/link/refresh", json!({}));
     assert_eq!(view["problem"], Value::Null, "{view}");
-    // Walked 1 → 4, and the key of epoch 2 is still here to open that label (the pinned name would say "Test phone").
+    assert_eq!(names(&view), vec!["Test phone", "Stash on test", "Test browser"]);
+    assert!(view["devices"].as_array().unwrap().iter().all(|d| d["status"] == "ok"), "{view}");
+    // Walked 1 → 4, every key kept: data sealed under an older one (a log not compacted yet) is still to be read.
+    assert_eq!(kept_epochs(&t.dir), vec![1, 2, 3, 4]);
+    // A rename the phone sealed under the current key reads as such.
+    let renamed = Peer {
+        id: t.phone.id.clone(),
+        token: t.phone.token.clone(),
+        key: t.phone.key.clone(),
+        kind: "phone".into(),
+        name: "Renamed phone".into(),
+    };
+    t.standin.world().spaces.get_mut(&t.sid).unwrap().devices.iter_mut().find(|d| d.id == t.phone.id).unwrap().label_ct =
+        renamed.label_ct(&t.sid, 4, &k4);
+    let (_, view) = post(&base, "/api/link/refresh", json!({}));
     assert_eq!(names(&view), vec!["Renamed phone", "Stash on test", "Test browser"]);
-    assert_eq!(view["devices"][0]["status"], "ok");
+}
+
+#[test]
+fn a_label_sealed_under_an_older_key_is_never_trusted_and_its_device_gets_no_new_key() {
+    let t = three("relisted");
+    let base = core(&t.dir, &t.standin, true, None, "http://127.0.0.1:9");
+    // The browser is signed out here: the key moves to epoch 2, and this computer still holds the key of epoch 1.
+    let (_, view) = post(&base, "/api/link/remove", json!({ "id": t.web.id }));
+    assert_eq!(view["problem"], Value::Null, "{view}");
+    assert_eq!(t.standin.space(&t.sid).epoch, 2);
+    // The service lists the removed browser again, with a label it sealed under the old key (which it still holds), and a
+    // rotation is due.
+    {
+        let mut w = t.standin.world();
+        let time = w.time;
+        let sp = w.spaces.get_mut(&t.sid).unwrap();
+        sp.devices.push(t.web.dev(&t.sid, 1, &t.k1, time));
+        sp.rotation_due = true;
+    }
+    let (_, view) = post(&base, "/api/link/refresh", json!({}));
+    assert_eq!(view["problem"], Value::Null, "{view}");
+    // Never verified by an old label: it is removed before the key moves on, and gets no envelope of the new key.
+    let sp = t.standin.space(&t.sid);
+    assert_eq!((sp.epoch, sp.rotation_due), (3, false));
+    assert!(sp.device(&t.web.id).is_none(), "removed first");
+    assert_eq!(t.standin.calls("DELETE", &format!("/spaces/{}/devices/{}", t.sid, t.web.id)).len(), 2);
+    assert!(!sp.envelopes.contains_key(&(t.web.id.clone(), 3)), "the old label's device was sealed to");
+    assert_eq!(names(&view), vec!["Test phone", "Stash on test"]);
+    // The phone, a member all along, opens the new key.
+    let (k2, _, _) = t.phone.take_key(&t.standin, &t.sid, &t.k1, 2).unwrap();
+    let (_, _, members) = t.phone.take_key(&t.standin, &t.sid, &k2, 3).unwrap();
+    assert_eq!(members, sorted_ids(&[t.me.id.clone(), t.phone.id.clone()]));
 }
 
 #[test]

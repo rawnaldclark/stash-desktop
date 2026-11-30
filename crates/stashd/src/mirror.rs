@@ -194,6 +194,10 @@ fn run_once(state: &State, ask: Option<Ask>) -> Outcome {
     // What the window is told while the next run holds the mirror.
     let here = state.link.linked().map(|(_, s)| s.id);
     let record = engine.load(&mut Core { state }).ok().flatten().filter(|r| Some(&r.space_id) == here.as_ref());
+    // A snapshot read or written under a newer key: the older keys have nothing left to open.
+    if let Some(r) = record.as_ref().filter(|r| r.snap_epoch > 0) {
+        state.link.drop_keys_before(&r.space_id, r.snap_epoch);
+    }
     *state.mirror.last_detail.lock().unwrap() = record.as_ref().map(detail_of).unwrap_or(Value::Null);
     *state.mirror.account_space.lock().unwrap() = match &outcome {
         Outcome::NoAccount | Outcome::Revoked => None,

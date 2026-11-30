@@ -181,6 +181,14 @@ impl Space {
             self.keys.remove(&oldest);
         }
     }
+
+    /// The keys of epochs before `epoch` go (never the current one's): nothing still to be read is sealed under them.
+    fn drop_keys_before(&mut self, epoch: i64) -> bool {
+        let floor = epoch.min(self.epoch);
+        let before = self.keys.len();
+        self.keys.retain(|e, _| *e >= floor);
+        self.keys.len() != before
+    }
 }
 
 /// Everything this computer keeps of the sync service: written in one go, so a space and an account are stored together.
@@ -957,6 +965,19 @@ impl Link {
         self.linked().map(|(_, s)| s)
     }
 
+    /// The mirror read (or wrote) the space's snapshot sealed under the key of `epoch`: the log before it is gone from the
+    /// service and everything after it is sealed under that key or a newer one (sync-v1 §3.5: the previous key is kept "until a
+    /// snapshot under the new key lands"), so the keys of older epochs go. Labels never needed them (only the current key's
+    /// count). Only for the space `space_id`, if this computer is still in it.
+    pub(crate) fn drop_keys_before(&self, space_id: &str, epoch: i64) {
+        let _op = self.op();
+        let mut inner = self.inner();
+        let dropped = inner.kept.space.as_mut().filter(|s| s.id == space_id).is_some_and(|s| s.drop_keys_before(epoch));
+        if dropped {
+            self.save(&inner.kept);
+        }
+    }
+
     /// Brings this computer to the space's epoch and makes a due rotation (with accounts on; without, rotations are left to
     /// the phone, as before). The space as it now is, or None when the link was dropped or must wait. The caller holds the
     /// sync lock.
@@ -988,23 +1009,22 @@ impl Link {
         Ok(Some(info))
     }
 
-    /// A listed device's label, opened under the data key of its epoch, checked against the pinned key.
+    /// A listed device's label, opened under the data key of the current epoch, checked against the pinned key.
+    ///
+    /// Only a label sealed under the current key counts: every rotation seals each member's label again under the new key, a
+    /// join and a rename seal it under the key of the moment, so a member's label is always of the current epoch. One of an
+    /// older epoch is no member's: a device removed at that rotation still holds that key and could seal it (and the server
+    /// could list it again). It is never pinned nor sealed to, so the next rotation removes it first; a pinned device keeps its
+    /// name on screen meanwhile.
     fn label_for(&self, space: &Space, me: &Device, d: &Value) -> (Option<Label>, Status) {
         let id = d["id"].as_str().unwrap_or_default();
         if id == me.id {
             return (Some(me.label()), Status::Ok);
         }
         let pinned = space.roster.get(id);
-        let env = serde_json::from_value::<Envelope>(d["labelCt"].clone()).ok();
+        let env = serde_json::from_value::<Envelope>(d["labelCt"].clone()).ok().filter(|env| env.e == space.epoch);
         let Some((env, key)) = env.and_then(|env| space.data_key_at(env.e).map(|k| (env, k))) else {
-            // A label under a key this computer no longer has: the roster still holds what it once opened for this id.
-            return match pinned {
-                Some(p) => (
-                    Some(Label { name: p.name.clone(), kind: p.kind.clone(), device_id: id.into(), public: unb64(&p.public).unwrap_or_default() }),
-                    Status::Ok,
-                ),
-                None => (None, Status::Unverified),
-            };
+            return (None, Status::Unverified);
         };
         let Some(label) = open(&key, &space.id, &place::label(id), &env).ok().and_then(|doc| read_label(&doc, id).ok()) else {
             return (None, Status::Unverified);

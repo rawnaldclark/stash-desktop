@@ -101,6 +101,9 @@ pub struct Record {
     pub space_id: String,
     pub seen: i64,
     pub snap_upto: i64,
+    /// The epoch whose key sealed the last snapshot this computer read or wrote (0: none yet): what is still to be read is
+    /// sealed under that key or a newer one, so the link drops older keys.
+    pub snap_epoch: i64,
     pub log_bytes: i64,
     pub view: SpaceView,
     /// The newest settings applied (never an older one: no rollback).
@@ -274,6 +277,7 @@ fn rows_of(r: &Record) -> (BTreeMap<String, String>, HashMap<&'static str, Vec<S
     small.insert("space".into(), json!(r.space_id));
     small.insert("seen".into(), json!(r.seen));
     small.insert("snapUpto".into(), json!(r.snap_upto));
+    small.insert("snapEpoch".into(), json!(r.snap_epoch));
     small.insert("logBytes".into(), json!(r.log_bytes));
     small.insert("clearedBefore".into(), json!(r.view.cleared_before));
     small.insert("clearedSeq".into(), json!(r.view.cleared_seq));
@@ -442,6 +446,7 @@ fn record_of(small: &BTreeMap<String, String>, parts: &HashMap<String, Vec<Strin
         space_id: get("space").as_str()?.to_string(),
         seen: i("seen"),
         snap_upto: i("snapUpto"),
+        snap_epoch: i("snapEpoch"),
         log_bytes: i("logBytes"),
         view,
         config: (!get("config").is_null()).then(|| read_config(&get("config")).ok()).flatten(),
