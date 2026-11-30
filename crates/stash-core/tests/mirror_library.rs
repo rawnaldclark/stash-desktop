@@ -155,6 +155,30 @@ fn v29_copies_the_library_first_then_works_every_stored_key_out_again() {
     assert!(!stash_core::db::safety_copy_of(&fresh, 29).exists());
 }
 
+#[test]
+fn a_safety_copy_cut_short_is_never_taken_for_one() {
+    // The copy an earlier run began and never finished (a full disk, the computer off): half the file, under the copy's name.
+    let dir = scratch("v29-cut");
+    let db = v28_library(&dir);
+    let copy = stash_core::db::safety_copy_of(&db, 29);
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()]).unwrap();
+    }
+    let whole = std::fs::read(&copy).unwrap();
+    std::fs::write(&copy, &whole[..whole.len() / 2]).unwrap();
+    // And a part file left from a copy cut short since.
+    std::fs::write(copy.with_extension("db.part"), b"half").unwrap();
+
+    Library::open(&db).unwrap();
+    // A whole copy now, of the library as it was (version 28), and no part file left.
+    let old = rusqlite::Connection::open(&copy).unwrap();
+    let (version, tracks): (i64, i64) =
+        old.query_row("SELECT (SELECT user_version FROM pragma_user_version), (SELECT COUNT(*) FROM tracks)", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((version, tracks), (28, 2));
+    assert!(!copy.with_extension("db.part").exists());
+}
+
 // ------------------------------------------------------------------------------------------------ likes
 
 #[test]

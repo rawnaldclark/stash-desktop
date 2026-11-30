@@ -610,18 +610,34 @@ pub fn safety_copy_of(path: &std::path::Path, version: i64) -> std::path::PathBu
 
 /// Opens (or creates) the library at `path` and migrates it to [`SCHEMA_VERSION`]. A library this build will change in a way
 /// an earlier build can't undo (version [`COPY_BEFORE_FROM`] on) is first copied whole beside itself ([`safety_copy_of`]; an
-/// earlier copy of that name is kept as it is); when the copy can't be made, nothing is changed and the open fails.
+/// earlier whole copy of that name is kept as it is); when the copy can't be made, nothing is changed and the open fails.
 pub fn open(path: &std::path::Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
     let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if (1..COPY_BEFORE_FROM).contains(&found) && SCHEMA_VERSION >= COPY_BEFORE_FROM {
         let copy = safety_copy_of(path, SCHEMA_VERSION);
-        if !copy.exists() {
-            // A consistent copy of the whole file, what the write-ahead log holds included.
-            conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+        if !whole_copy(&copy) {
+            // A consistent copy of the whole file, what the write-ahead log holds included. Written under another name and
+            // only then named the copy: a copy cut short (a full disk, the computer off) never passes for one.
+            let part = copy.with_extension("db.part");
+            let _ = std::fs::remove_file(&part);
+            conn.execute("VACUUM INTO ?1", [part.to_string_lossy()])?;
+            std::fs::rename(&part, &copy).map_err(|e| {
+                // Said as the file failing (`Error::of_the_file`), as a copy SQLite couldn't write is.
+                rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR), Some(format!("naming the safety copy: {e}")))
+            })?;
         }
     }
     prepare(conn)
+}
+
+/// Whether `copy` is a whole library file: SQLite reads it, and it holds every page its header counts. A copy an earlier build
+/// left cut short (written in place) is not, and is made again.
+fn whole_copy(copy: &std::path::Path) -> bool {
+    let Ok(len) = std::fs::metadata(copy).map(|m| m.len()) else { return false };
+    let Ok(c) = Connection::open_with_flags(copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return false };
+    let pages = c.query_row("SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()", [], |r| r.get::<_, i64>(0));
+    matches!(pages, Ok(n) if n > 0 && n as u64 == len)
 }
 
 /// A library that lives only in memory: for tests.
