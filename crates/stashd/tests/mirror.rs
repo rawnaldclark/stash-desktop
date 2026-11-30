@@ -1343,3 +1343,19 @@ fn a_batch_in_a_newer_format_keeps_what_its_page_applied_before_it() {
     assert_eq!(liked(&b_dir), titles(&["Alpha", "Beta"]));
     let _ = a_dir;
 }
+
+#[test]
+fn a_deletion_that_stopped_half_way_is_finished_by_the_next_run_never_mirrored_on() {
+    let standin = Standin::new();
+    let (dir, a, sid) = made("half-delete-run", &standin, "mirror_half_delete", |d| seeded(d, &["Alpha"], &[], &[]));
+    synced(&a);
+    standin.world().accounts.half_delete = true;
+    let (status, _) = post(&a, "/api/account/delete", json!({ "password": PASSWORD }));
+    assert_eq!(status, 400);
+    // The space still answers this computer as a member: the run reads it, then an account route says the account is gone.
+    sync(&a);
+    let (_, link) = get(&a, "/api/link");
+    assert_eq!((link["linked"].clone(), link["noticeKind"].clone()), (json!(false), json!("deleted")), "{link}");
+    assert!(standin.world().spaces.get(&sid).is_none_or(|sp| sp.devices.iter().all(|d| d.kind != "desktop")), "still in the space");
+    let _ = dir;
+}
