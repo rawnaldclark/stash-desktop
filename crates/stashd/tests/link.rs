@@ -614,3 +614,45 @@ fn a_rename_sealed_under_a_key_a_rotation_just_replaced_is_sealed_again_under_th
     assert_eq!(Peer::read_label_of(&t.standin, &t.sid, &t.me.id, &k2).unwrap().name, "Studio");
     assert_eq!(view["name"], "Studio");
 }
+
+#[test]
+fn a_rename_is_sealed_under_the_space_s_key_as_it_is_now_never_over_a_good_label_with_a_stale_one() {
+    let t = three("rename-settle");
+    // The deployed Worker takes a label of any epoch: a stale one would replace the good label the rotation sealed.
+    t.standin.world().label_any_epoch = true;
+    let base = core(&t.dir, &t.standin, true, None, "http://127.0.0.1:9");
+    let (_, view) = post(&base, "/api/link/refresh", json!({}));
+    assert_eq!(view["problem"], Value::Null, "{view}");
+    // The phone rotates (this computer's label sealed again under the new key); this computer hasn't read the space since.
+    let k2 = t.phone.rotate(&t.standin, &t.sid, &t.k1);
+    let (_, view) = post(&base, "/api/link/rename", json!({ "name": "Studio" }));
+    assert_eq!(view["problem"], Value::Null, "{view}");
+    // It caught up before it sealed: every label it wrote is of the key now, none of the one the rotation replaced.
+    let epochs: Vec<Value> =
+        t.standin.calls("PUT", &format!("/spaces/{}/devices/me/label", t.sid)).iter().map(|c| c.body["labelCt"]["e"].clone()).collect();
+    assert_eq!(epochs, vec![json!(2)]);
+    assert_eq!(Peer::read_label_of(&t.standin, &t.sid, &t.me.id, &k2).unwrap().name, "Studio");
+}
+
+#[test]
+fn this_computer_s_own_label_left_under_an_older_key_is_sealed_again_when_the_list_is_read() {
+    let t = three("own-stale");
+    let base = core(&t.dir, &t.standin, true, None, "http://127.0.0.1:9");
+    let k2 = t.phone.rotate(&t.standin, &t.sid, &t.k1);
+    let (_, view) = post(&base, "/api/link/refresh", json!({}));
+    assert_eq!(view["problem"], Value::Null, "{view}");
+    // Its label as the service lists it is of the old key (a write a service took of any epoch): no device trusts it, and
+    // the next rotation would remove this computer.
+    t.standin.world().spaces.get_mut(&t.sid).unwrap().devices.iter_mut().find(|d| d.id == t.me.id).unwrap().label_ct =
+        t.me.label_ct(&t.sid, 1, &t.k1);
+    let (_, view) = post(&base, "/api/link/refresh", json!({}));
+    assert_eq!(view["problem"], Value::Null, "{view}");
+    let sp = t.standin.space(&t.sid);
+    let env: Envelope = serde_json::from_value(sp.device(&t.me.id).unwrap().label_ct.clone()).unwrap();
+    assert_eq!(env.e, 2, "left under the old key");
+    assert_eq!(Peer::read_label_of(&t.standin, &t.sid, &t.me.id, &k2).unwrap().name, "Stash on test");
+    // A label of the key now is left as it is: read again, nothing is written.
+    let puts = t.standin.calls("PUT", &format!("/spaces/{}/devices/me/label", t.sid)).len();
+    post(&base, "/api/link/refresh", json!({}));
+    assert_eq!(t.standin.calls("PUT", &format!("/spaces/{}/devices/me/label", t.sid)).len(), puts);
+}

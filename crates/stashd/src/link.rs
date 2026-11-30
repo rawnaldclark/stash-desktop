@@ -1176,9 +1176,44 @@ impl Link {
         (Some(label), Status::Ok)
     }
 
-    /// Opens every label, pins new keys, drops roster entries of devices that left, and shows the list. The caller holds the
-    /// sync lock.
+    /// This computer's own label as the space lists it, sealed again under the current key when it isn't of that key (or
+    /// doesn't open as this computer's) and no rotation is due: a label of an older epoch is no member's ([`Self::label_for`]),
+    /// so left so, the next rotation by any device would remove this computer. A service that took a label of any epoch
+    /// (a rename sealed under a key a rotation had just replaced) leaves one. Only when this computer holds the key the list
+    /// was read under; best effort: a refusal leaves it for the next read. The caller holds the sync lock.
+    fn reseal_own_label_locked(&self, device: &Device, info: &Value) {
+        if !self.accounts_on() || info["rotationDue"].as_bool() == Some(true) {
+            return;
+        }
+        let Ok(space) = self.space_now() else { return };
+        let Some(epoch) = info["epoch"].as_i64().filter(|e| *e == space.epoch) else { return };
+        let Some(listed) = info["devices"].as_array().and_then(|ds| ds.iter().find(|d| d["id"].as_str() == Some(device.id.as_str())))
+        else {
+            return;
+        };
+        let (Some(k), Some(data)) = (space.key_at(epoch), space.data_key_at(epoch)) else { return };
+        let mine = device.label();
+        let good = serde_json::from_value::<Envelope>(listed["labelCt"].clone())
+            .ok()
+            .filter(|env| env.e == epoch)
+            .and_then(|env| open(&data, &space.id, &place::label(&device.id), &env).ok())
+            .and_then(|doc| read_label(&doc, &device.id).ok())
+            .is_some_and(|l| l.name == mine.name && l.kind == mine.kind && l.public == mine.public);
+        if good {
+            return;
+        }
+        let Ok(label_ct) = device.label_ct(&space.id, epoch, &k) else { return };
+        if let Err(e) =
+            self.call("PUT", &format!("/spaces/{}/devices/me/label", space.id), Some(&device.auth()), Some(&json!({ "labelCt": label_ct })))
+        {
+            eprintln!("link: this computer's label wasn't sealed again yet ({})", code_of(&e).unwrap_or("no answer"));
+        }
+    }
+
+    /// Opens every label, pins new keys, drops roster entries of devices that left, and shows the list; seals this computer's
+    /// own label again when it needs it ([`Self::reseal_own_label_locked`]). The caller holds the sync lock.
     pub(crate) fn show_locked(&self, device: &Device, info: &Value) -> Result<()> {
+        self.reseal_own_label_locked(device, info);
         let mut space = self.space_now()?;
         let mut roster = BTreeMap::new();
         let mut devices = Vec::new();
@@ -1437,15 +1472,20 @@ impl Link {
 
     /// Renames this computer: its label, sealed again under the current key (`PUT …/devices/me/label`).
     ///
-    /// The service takes a label of any epoch, so one sealed under a key that a rotation elsewhere has just replaced (this
-    /// computer hadn't caught up, or the rotation landed between the read and the write) would stay of the old epoch, which
-    /// no device trusts; and a rotation that read the old label carries the old name forward. So the space is read again
-    /// after the write: when its key moved past the one the label was sealed under, this computer catches up and seals it
-    /// again.
+    /// The space is read and caught up with first (a rotation made when due), so the label is sealed under the key the space
+    /// has now: the deployed service takes a label of any epoch, and one sealed under a key a rotation had replaced would
+    /// replace the good label the rotation sealed with one no device trusts (the next rotation would then remove this
+    /// computer). A rotation can still land between the read and the write: the service (as it will) refuses that label
+    /// `409 epoch`, and the write is made again after catching up; one that takes it is read again after the write, and when
+    /// its key moved past the one the label was sealed under, this computer catches up and seals it again (a rotation that read
+    /// the old label carries the old name forward).
     fn rename(&self, name: &str) -> Result<()> {
         self.guarded(|| {
             let Some((device, space)) = self.linked() else { return Ok(()) };
             let renamed = Device { name: clean_name(name, &device.name), ..device.clone() };
+            if self.settle_locked(&device, self.info(&device, &space.id)?)?.is_none() {
+                return Ok(());
+            }
             for _ in 0..ATTEMPTS {
                 let sealed_at = std::cell::Cell::new(None);
                 self.sealed_write_locked(&device, |space| {

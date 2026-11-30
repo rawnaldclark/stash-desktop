@@ -145,8 +145,9 @@ pub struct World {
     /// Log entries per page (`GET .../log/after`; the Worker's is 200) and batches before `409 compact` (its is 2,000).
     pub log_page: usize,
     pub log_limit: i64,
-    /// As the deployed Worker (`space.js` `setLabel`): `PUT …/devices/me/label` takes a label of any epoch (by default the
-    /// stand-in answers one of another epoch `409 epoch`).
+    /// As the Worker deployed before it checked (`space.js` `setLabel`): `PUT …/devices/me/label` takes a label of any epoch.
+    /// Off by default: the stand-in answers one of another epoch `409 epoch`, as the Worker does once it refuses a stale label;
+    /// only the tests of a computer against the older Worker turn it on.
     pub label_any_epoch: bool,
 }
 
