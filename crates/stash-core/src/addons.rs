@@ -24,10 +24,12 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// How long a connection to an add-on's server is kept for the next request.
 const IDLE_KEPT: Duration = Duration::from_secs(90);
-/// How long a stream answer is kept when it names no expiry.
+/// How long a stream answer is kept at most (and when it names no expiry).
 pub const ANSWER_KEPT: Duration = Duration::from_secs(30 * 60);
 /// How much sooner than its expiry an answer is let go (the link must still last while it is played).
 const ANSWER_MARGIN: Duration = Duration::from_secs(60);
+/// How long an answer is kept at most when the song's length is not known.
+const ANSWER_KEPT_UNKNOWN_LENGTH: Duration = Duration::from_secs(10 * 60);
 /// How many answers are kept at most (the soonest to expire go first).
 const MOST_ANSWERS: usize = 256;
 
@@ -433,22 +435,40 @@ impl Answers {
         }
     }
 
-    /// Keeps `info` under `key` until it expires, less a margin; one that is expired already (or about to be) is not
-    /// kept.
-    fn put(&self, key: String, info: &StreamInfo) {
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64);
+    /// How long `info` may be kept, as of `now_secs` (Unix seconds); `None` when it should not be kept at all.
+    ///
+    /// The link is used for the whole song (a DASH song's pieces and every seek ask it), so an answer is let go
+    /// `max(60 s, the song's length + 60 s)` before it expires: a replay then never starts on a link that dies a
+    /// minute in. `expiresAt` is in Unix seconds (a value too large to be one is in milliseconds). An answer that
+    /// names no expiry is kept [`ANSWER_KEPT`], or only [`ANSWER_KEPT_UNKNOWN_LENGTH`] when the song's length is not
+    /// known either (the margin cannot be told then).
+    fn life_of(info: &StreamInfo, now_secs: i64) -> Option<Duration> {
+        let song = info.duration_ms.map(Duration::from_millis);
+        let margin = song.map_or(ANSWER_MARGIN, |d| d + ANSWER_MARGIN);
+        let cap = if song.is_some() {
+            ANSWER_KEPT
+        } else {
+            ANSWER_KEPT_UNKNOWN_LENGTH
+        };
         let life = match info.expires_at {
             Some(at) => {
-                Duration::from_millis(at.saturating_sub(now_ms).max(0) as u64).min(ANSWER_KEPT)
+                let at = if at > 100_000_000_000 { at / 1000 } else { at };
+                let left = Duration::from_secs(at.saturating_sub(now_secs).max(0) as u64);
+                left.checked_sub(margin)?.min(cap)
             }
-            None => ANSWER_KEPT,
+            None => cap,
         };
-        let Some(life) = life.checked_sub(ANSWER_MARGIN).filter(|l| !l.is_zero()) else {
-            return;
-        };
-        self.put_for(key, info, life);
+        (!life.is_zero()).then_some(life)
+    }
+
+    /// Keeps `info` under `key` for as long as [`Answers::life_of`] allows.
+    fn put(&self, key: String, info: &StreamInfo) {
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        if let Some(life) = Self::life_of(info, now_secs) {
+            self.put_for(key, info, life);
+        }
     }
 
     fn put_for(&self, key: String, info: &StreamInfo, life: Duration) {
@@ -2097,11 +2117,11 @@ mod answers_tests {
         }
     }
 
-    fn now_ms() -> i64 {
+    fn now_secs() -> i64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_millis() as i64
+            .as_secs() as i64
     }
 
     #[test]
@@ -2124,12 +2144,9 @@ mod answers_tests {
         let answers = Answers::default();
         let key = Answers::key("1", &StreamRequest::default());
         // Gone already, or going within the margin: never kept.
-        answers.put(key.clone(), &info("https://a.example/1", Some(now_ms() - 1000)));
-        answers.put(key.clone(), &info("https://a.example/1", Some(now_ms() + 20_000)));
+        answers.put(key.clone(), &info("https://a.example/1", Some(now_secs() - 1000)));
+        answers.put(key.clone(), &info("https://a.example/1", Some(now_secs() + 20)));
         assert!(answers.is_empty());
-        // Named expiry well ahead: kept for it (less the margin), and never past half an hour.
-        answers.put(key.clone(), &info("https://a.example/1", Some(now_ms() + 10 * 60_000)));
-        assert!(answers.get(&key).is_some());
         // A kept answer goes once its time is out.
         answers.put_for(key.clone(), &info("https://a.example/1", None), Duration::from_millis(30));
         std::thread::sleep(Duration::from_millis(60));
@@ -2138,14 +2155,55 @@ mod answers_tests {
     }
 
     #[test]
-    fn an_answer_without_expiry_is_kept_half_an_hour() {
+    fn expires_at_is_in_unix_seconds_and_milliseconds_are_told_by_their_size() {
+        let now = now_secs();
+        let mut song = info("https://a.example/1", Some(now + 600));
+        song.duration_ms = Some(1000);
+        // Ten minutes ahead, a one second song: kept for what is left less the margin (a minute and a second).
+        let life = Answers::life_of(&song, now).unwrap();
+        assert!(life > Duration::from_secs(530) && life <= Duration::from_secs(539), "{life:?}");
+        // The same time written in milliseconds is the same time.
+        song.expires_at = Some((now + 600) * 1000);
+        let in_ms = Answers::life_of(&song, now).unwrap();
+        assert_eq!(life, in_ms);
+        // And through the cache itself.
+        let answers = Answers::default();
+        let key = Answers::key("k", &StreamRequest::default());
+        answers.put(key.clone(), &info("https://a.example/1", Some(now_secs() + 600)));
+        assert_eq!(answers.get(&key).unwrap().url, "https://a.example/1");
+    }
+
+    #[test]
+    fn an_answer_is_let_go_before_a_whole_song_can_outlast_its_link() {
+        let now = now_secs();
+        // A ten minute song: let go ten minutes and a minute before the link ends.
+        let mut song = info("https://a.example/1", Some(now + 3600));
+        song.duration_ms = Some(10 * 60 * 1000);
+        // Half an hour at most, the link's hour less eleven minutes being more.
+        assert_eq!(Answers::life_of(&song, now), Some(ANSWER_KEPT));
+        song.expires_at = Some(now + 20 * 60);
+        let life = Answers::life_of(&song, now).unwrap();
+        assert!(life <= Duration::from_secs(9 * 60) && life > Duration::from_secs(8 * 60), "{life:?}");
+        // A link that ends within the song and its minute is never kept.
+        song.expires_at = Some(now + 10 * 60 + 30);
+        assert_eq!(Answers::life_of(&song, now), None);
+        // A song of unknown length: a flat ten minutes at most.
+        let unknown = info("https://a.example/2", Some(now + 3600));
+        assert_eq!(Answers::life_of(&unknown, now), Some(Duration::from_secs(10 * 60)));
+        let soon = info("https://a.example/3", Some(now + 5 * 60));
+        let life = Answers::life_of(&soon, now).unwrap();
+        assert!(life <= Duration::from_secs(4 * 60) && life > Duration::from_secs(3 * 60), "{life:?}");
+    }
+
+    #[test]
+    fn an_answer_without_expiry_is_kept_ten_minutes_when_the_song_is_of_unknown_length() {
         let answers = Answers::default();
         let key = Answers::key("2", &StreamRequest::default());
         answers.put(key.clone(), &info("https://a.example/2", None));
         let kept = answers.kept.lock().unwrap();
         let (until, _) = kept.get(&key).unwrap();
         let left = until.duration_since(std::time::Instant::now());
-        assert!(left > Duration::from_secs(28 * 60) && left <= ANSWER_KEPT);
+        assert!(left > Duration::from_secs(9 * 60) && left <= ANSWER_KEPT_UNKNOWN_LENGTH);
     }
 
     #[test]
