@@ -58,6 +58,9 @@ pub struct Accounts {
     pub older_answers: bool,
     /// The next reset stops half way: the account takes the new key, the space keeps every device, the answer is a 503.
     pub half_reset: bool,
+    /// The next `DELETE /account` stops half way, as the Worker's can (it removes the account, then the space): the account is
+    /// gone and its name held, the space still names it and answers its devices as members, and the answer is a 503.
+    pub half_delete: bool,
 }
 
 impl Default for Accounts {
@@ -71,6 +74,7 @@ impl Default for Accounts {
             account_phones: 3,
             older_answers: false,
             half_reset: false,
+            half_delete: false,
         }
     }
 }
@@ -373,6 +377,10 @@ fn member(w: &mut World, route: &str, body: &Value, who: &(String, String), spac
             }
             w.accounts.by_name.remove(&name);
             w.accounts.held.insert(name, t + 30 * DAY);
+            if w.accounts.half_delete {
+                w.accounts.half_delete = false;
+                return fail(503, "unavailable", json!({}));
+            }
             w.spaces.remove(sid);
             effects.push(Effect::Members(sid.to_string()));
             none()

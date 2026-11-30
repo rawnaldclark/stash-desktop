@@ -21,6 +21,7 @@ use standin::{Peer, Standin, seed_space};
 const PASSWORD: &str = "tulip-lantern-42";
 const OTHER_PASSWORD: &str = "violet-harbour-77";
 const SIGNED_OUT: &str = "You were signed out of your Stash on this computer.";
+const DELETE_UNSURE: &str = "Signed out of this computer. Your Stash may have been deleted.";
 
 fn create(base: &str, name: &str, password: &str) -> (u16, Value) {
     post(base, "/api/account/create", json!({ "name": name, "password": password, "share": true }))
@@ -792,16 +793,87 @@ fn a_sign_out_whose_answer_was_lost_is_said_as_this_computer_s_own_when_it_ends(
 }
 
 #[test]
-fn a_deletion_whose_answer_was_lost_is_said_as_such_when_the_link_ends() {
+fn a_deletion_whose_answer_was_lost_and_whose_space_is_gone_is_never_said_as_done_unconfirmed() {
     let standin = Standin::new();
     let (first, _) = made("lost-delete", &standin, "listener_one");
     standin.lose("DELETE", "/account");
     let (status, err) = post(&first, "/api/account/delete", json!({ "password": PASSWORD }));
     assert_eq!(status, 400, "{err}");
     assert!(!standin.world().accounts.by_name.contains_key("listener_one"), "the deletion landed");
+    // The next read finds this computer out of the space. The service answers alike for a space that went with its account and
+    // a computer another device signed out, and no account route can say which now: only what is sure is said.
     let (_, view) = post(&first, "/api/link/refresh", json!({}));
     assert_eq!(view["linked"], false, "{view}");
-    assert_eq!((view["notice"].clone(), view["noticeKind"].clone()), (json!("Your Stash account is deleted."), json!("deleted")));
+    assert_eq!((view["notice"].clone(), view["noticeKind"].clone()), (json!(DELETE_UNSURE), json!("deleteUnsure")));
+}
+
+#[test]
+fn a_deletion_that_never_landed_then_a_sign_out_by_another_device_is_never_said_as_a_deletion() {
+    let standin = Standin::new();
+    let (first, sid) = made("unlanded-delete-a", &standin, "listener_one");
+    let second = core(&scratch("account", "unlanded-delete-b"), &standin);
+    sign_in(&second, "listener_one", PASSWORD);
+    let second_id = standin.space(&sid).devices.iter().filter(|d| d.kind == "desktop").nth(1).unwrap().id.clone();
+    // The deletion never reached the account (a 503 before it), and the first computer signs this one out before it reads the
+    // space again.
+    standin.queue("DELETE", "/account", 503, "unavailable", json!({}));
+    let (status, _) = post(&second, "/api/account/delete", json!({ "password": PASSWORD }));
+    assert_eq!(status, 400);
+    let (_, view) = post(&first, "/api/link/remove", json!({ "id": second_id }));
+    assert_eq!(view["problem"], Value::Null, "{view}");
+    let (_, view) = post(&second, "/api/link/refresh", json!({}));
+    // Before: "Your Stash account is deleted.", while the account is there.
+    assert!(standin.world().accounts.by_name.contains_key("listener_one"));
+    assert_eq!((view["linked"].clone(), view["notice"].clone()), (json!(false), json!(DELETE_UNSURE)), "{view}");
+
+    // Read as a member first: an account route says the account is there, the mark goes, and a later sign-out by another
+    // device is said as one.
+    let third = core(&scratch("account", "unlanded-delete-c"), &standin);
+    sign_in(&third, "listener_one", PASSWORD);
+    let third_id = standin.space(&sid).devices.last().unwrap().id.clone();
+    standin.queue("DELETE", "/account", 503, "unavailable", json!({}));
+    let (status, _) = post(&third, "/api/account/delete", json!({ "password": PASSWORD }));
+    assert_eq!(status, 400);
+    let (_, view) = post(&third, "/api/link/refresh", json!({}));
+    assert_eq!((view["linked"].clone(), view["notice"].clone()), (json!(true), Value::Null), "{view}");
+    post(&first, "/api/link/remove", json!({ "id": third_id }));
+    let (_, view) = post(&third, "/api/link/refresh", json!({}));
+    assert_eq!((view["notice"].clone(), view["noticeKind"].clone()), (json!(SIGNED_OUT), json!("signedOut")), "{view}");
+}
+
+#[test]
+fn a_deletion_that_stopped_half_way_is_confirmed_by_an_account_route_never_undone_by_a_read_of_the_space() {
+    let standin = Standin::new();
+    let (first, sid) = made("half-delete", &standin, "listener_one");
+    let me = me_of(&standin, &sid);
+    standin.world().accounts.half_delete = true;
+    let (status, _) = post(&first, "/api/account/delete", json!({ "password": PASSWORD }));
+    assert_eq!(status, 400);
+    assert!(!standin.world().accounts.by_name.contains_key("listener_one"));
+    assert!(standin.space(&sid).device(&me).is_some(), "the space still answers this computer as a member");
+    // The next read of the space as a member: before, it cleared the mark and this computer stayed signed in to an account that
+    // was gone. Now the account route says it is gone: the deletion is done here, and said so.
+    let (_, view) = post(&first, "/api/link/refresh", json!({}));
+    assert_eq!((view["linked"].clone(), view["notice"].clone(), view["noticeKind"].clone()), (json!(false), json!("Your Stash account is deleted."), json!("deleted")), "{view}");
+    assert!(standin.world().spaces.get(&sid).is_none_or(|sp| sp.device(&me).is_none()), "still in the space");
+    assert_eq!(get(&first, "/api/account").1["signedIn"], false);
+}
+
+#[test]
+fn delete_again_after_one_that_stopped_half_way_finishes_it() {
+    let standin = Standin::new();
+    let (first, sid) = made("half-delete-again", &standin, "listener_one");
+    let me = me_of(&standin, &sid);
+    standin.world().accounts.half_delete = true;
+    let (status, _) = post(&first, "/api/account/delete", json!({ "password": PASSWORD }));
+    assert_eq!(status, 400);
+    // Before: answered 404 no_account, and failed again for good.
+    let (status, view) = post(&first, "/api/account/delete", json!({ "password": PASSWORD }));
+    assert_eq!(status, 200, "{view}");
+    assert_eq!(view["signedIn"], false, "{view}");
+    assert!(standin.world().spaces.get(&sid).is_none_or(|sp| sp.device(&me).is_none()), "still in the space");
+    let (_, link) = get(&first, "/api/link");
+    assert_eq!((link["linked"].clone(), link["notice"].clone()), (json!(false), Value::Null), "{link}");
 }
 
 #[test]

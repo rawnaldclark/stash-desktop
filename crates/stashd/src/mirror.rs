@@ -193,9 +193,16 @@ fn run_once(state: &State, ask: Option<Ask>) -> Outcome {
                 _ => break,
             }
         }
-        if outcome == Outcome::Done {
-            // The run read the space as its member, in this step of the lock: an own ending whose answer was lost never landed.
-            state.link.still_member();
+        if outcome == Outcome::Done
+            && let Some((device, space)) = state.link.linked()
+        {
+            // The run read the space as its member, in this step of the lock: an own sign-out whose answer was lost never landed,
+            // and a deletion's is settled through an account route (a confirmed one ends the link here).
+            if let Err(e) = state.link.member_read_locked(&device, &space.id)
+                && crate::link::code_of(&e) == Some("revoked")
+            {
+                state.link.forget(true);
+            }
         }
         outcome
     };

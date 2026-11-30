@@ -60,8 +60,12 @@ pub(crate) const OTHER_FINISHES: &str = "Another device finishes signing it out.
 pub(crate) const SIGNED_OUT: &str = "You were signed out of your Stash on this computer.";
 /// What it says once when its own sign-out finished after its answer was lost.
 pub(crate) const OWN_SIGN_OUT: &str = "Signed out of this computer.";
-/// What it says once when its own deletion of the account finished after its answer was lost.
+/// What it says once when an account route confirmed its own deletion of the account landed, after its answer was lost.
 pub(crate) const OWN_DELETE: &str = "Your Stash account is deleted.";
+/// What it says once when it asked to delete the account, heard no answer, and its link ended before an account route could say
+/// whether the deletion landed: `401 revoked` answers alike for a space that went with its account and a computer another device
+/// signed out, so only what is sure is said.
+pub(crate) const OWN_DELETE_UNSURE: &str = "Signed out of this computer. Your Stash may have been deleted.";
 
 /// This computer ending its own link: its sign-out, or the account's deletion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +73,9 @@ pub(crate) const OWN_DELETE: &str = "Your Stash account is deleted.";
 pub(crate) enum OwnEnding {
     SignOut,
     Delete,
+    /// Only as the ending said ([`Kept::ended`]): it asked to delete the account, and the link ended before an account route
+    /// could confirm it ([`OWN_DELETE_UNSURE`]).
+    DeleteUnsure,
 }
 
 // ------------------------------------------------------------------------------------------------ what is kept
@@ -220,8 +227,9 @@ pub(crate) struct Kept {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) signed_out: bool,
     /// This computer asked to end its own link and heard no answer yet: when the link ends before one comes, that ending is
-    /// its own, said as such (never "signed out" by another device). Gone once the link ends, or a read of the space shows
-    /// it is still a member (the request never landed).
+    /// its own, said as such (never "signed out" by another device). Gone once the link ends, or once it is known the request
+    /// never landed: for a sign-out, a read of the space as its member; for a deletion, an account route saying the account is
+    /// there ([`Link::member_read_locked`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ending: Option<OwnEnding>,
     /// Its own ending, finished after its answer was lost: said once instead of [`SIGNED_OUT`].
@@ -581,6 +589,11 @@ impl Link {
     /// The link is gone (this device was removed, the space deleted, or this computer left): forget it and the account
     /// with it, keep the library. `notice`: when it ended elsewhere and an account was signed in here, that is said once.
     pub(crate) fn forget(&self, notice: bool) {
+        self.forget_as(notice, false);
+    }
+
+    /// [`Self::forget`]. `deleted`: an account route confirmed the account is gone, after this computer asked to delete it.
+    fn forget_as(&self, notice: bool, deleted: bool) {
         {
             let mut inner = self.inner();
             let signed_in = inner.kept.account.is_some();
@@ -588,8 +601,10 @@ impl Link {
             inner.kept.space = None;
             inner.kept.account = None;
             if notice && signed_in && !self.ending_own.load(Ordering::SeqCst) {
-                // This computer's own ending, whose answer was lost, is said as its own.
+                // This computer's own ending, whose answer was lost, is said as its own; a deletion as done only once an account
+                // route confirmed it, else only what is sure.
                 match own {
+                    Some(OwnEnding::Delete) if !deleted => inner.kept.ended = Some(OwnEnding::DeleteUnsure),
                     Some(own) => inner.kept.ended = Some(own),
                     None => inner.kept.signed_out = true,
                 }
@@ -614,11 +629,42 @@ impl Link {
         self.with_kept(|kept| kept.ending = ending);
     }
 
-    /// A read of the space as its member succeeded: an own ending still waiting for its answer never landed. The caller holds
-    /// the sync lock through the read (so the read came after the request the mark is for).
-    pub(crate) fn still_member(&self) {
-        if self.inner().kept.ending.is_some() {
-            self.with_kept(|kept| kept.ending = None);
+    /// A read of the space as its member succeeded. The caller holds the sync lock through the read (so the read came after
+    /// the request an own ending's mark is for). A sign-out's mark goes: it never landed. A deletion's doesn't on this alone:
+    /// the service removes the account before the space, so a deletion that stopped half way leaves the space answering its
+    /// devices as members; an account route says which ([`Self::confirm_delete_locked`]). False: the link ended here (the
+    /// deletion was confirmed, and said so).
+    pub(crate) fn member_read_locked(&self, device: &Device, space_id: &str) -> Result<bool> {
+        let ending = self.inner().kept.ending;
+        match ending {
+            None => return Ok(true),
+            Some(OwnEnding::Delete) if self.accounts_on() => {}
+            Some(_) => {
+                self.with_kept(|kept| kept.ending = None);
+                return Ok(true);
+            }
+        }
+        self.confirm_delete_locked(device, space_id)
+    }
+
+    /// This computer asked to delete its account and heard no answer: `GET /account` says whether it landed (sync-v1 §11.5).
+    /// The account is there: it never did, and the mark goes. Gone (`404 no_account`): it landed, at least half way (the account
+    /// went, the space stayed), so this computer leaves the space and the link ends as that deletion, said so; false. `401
+    /// revoked`: out of the space after all, the error (the link ends unconfirmed). No answer: the mark stays for the next read.
+    /// The caller holds the sync lock.
+    pub(crate) fn confirm_delete_locked(&self, device: &Device, space_id: &str) -> Result<bool> {
+        match self.send(SyncRequest::new("GET", "/account").auth(&device.auth()).in_space(space_id)) {
+            Ok(_) => {
+                self.with_kept(|kept| kept.ending = None);
+                Ok(true)
+            }
+            Err(e) if code_of(&e) == Some("no_account") => {
+                let _ = self.call("DELETE", &format!("/spaces/{space_id}/devices/me"), Some(&device.auth()), None);
+                self.forget_as(true, true);
+                Ok(false)
+            }
+            Err(e) if code_of(&e) == Some("revoked") => Err(e),
+            Err(_) => Ok(true),
         }
     }
 
@@ -630,6 +676,7 @@ impl Link {
         match kept.ended {
             Some(OwnEnding::SignOut) => Some((OWN_SIGN_OUT, "signOut")),
             Some(OwnEnding::Delete) => Some((OWN_DELETE, "deleted")),
+            Some(OwnEnding::DeleteUnsure) => Some((OWN_DELETE_UNSURE, "deleteUnsure")),
             None => kept.signed_out.then_some((SIGNED_OUT, "signedOut")),
         }
     }
@@ -1243,6 +1290,10 @@ impl Link {
     /// Opens every label, pins new keys, drops roster entries of devices that left, and shows the list; seals this computer's
     /// own label again when it needs it ([`Self::reseal_own_label_locked`]). The caller holds the sync lock.
     pub(crate) fn show_locked(&self, device: &Device, info: &Value) -> Result<()> {
+        // Read as a member: an own ending's mark is settled first (a confirmed deletion ends the link here, and nothing is shown).
+        if !self.member_read_locked(device, &self.space_now()?.id)? {
+            return Ok(());
+        }
         self.reseal_own_label_locked(device, info);
         let mut space = self.space_now()?;
         let mut roster = BTreeMap::new();
@@ -1301,8 +1352,6 @@ impl Link {
             let id = space.id.clone();
             kept.space = Some(space);
             account::seen(kept, &id, account_info.as_ref());
-            // Read as a member: an own ending whose answer was lost never landed.
-            kept.ending = None;
         });
         self.inner().devices = devices;
         Ok(())

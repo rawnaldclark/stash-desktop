@@ -792,9 +792,14 @@ impl Accounts {
                     let _ = link.refresh();
                     return Ok(());
                 }
-                // The space has no account any more: this computer stays linked, signed in to nothing.
+                // The space has no account any more: this computer stays linked, signed in to nothing. After its own deletion
+                // whose answer was lost, that is the deletion landed (half way: the space stayed): it is finished here, said so.
                 Err(e) if code_of(&e) == Some("no_account") => {
                     let _op = link.op();
+                    if link.kept().ending == Some(OwnEnding::Delete) {
+                        let _ = link.confirm_delete_locked(&d, &a.space_id);
+                        return Ok(());
+                    }
                     link.with_kept(|k| {
                         if k.account.as_ref().is_some_and(|now| now.space_id == a.space_id) {
                             k.account = None;
@@ -1014,6 +1019,11 @@ impl Accounts {
             link.own_ending(Some(OwnEnding::Delete));
             match call(link, "DELETE", "/account", Some(&d.auth()), Some(&a.space_id), Some(&json!({ "authKey": b64u(&keys.auth_key) }))) {
                 Ok(_) => {}
+                // No account behind the space any more: an earlier try stopped half way (the account went, the space stayed). The
+                // deletion is done; this computer leaves the space, as the deletion would have taken it.
+                Err(e) if code_of(&e) == Some("no_account") => {
+                    let _ = call(link, "DELETE", &format!("/spaces/{}/devices/me", a.space_id), Some(&d.auth()), None, None);
+                }
                 Err(e) => {
                     if is_answer(&e) {
                         link.own_ending(before);

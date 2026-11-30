@@ -177,7 +177,7 @@ export type LinkView = {
 	busy: boolean;
 	inAccount?: boolean;
 	notice?: string | null;
-	noticeKind?: 'signedOut' | 'signOut' | 'deleted' | null;
+	noticeKind?: 'signedOut' | 'signOut' | 'deleted' | 'deleteUnsure' | null;
 };
 export const linkNow = () => get<LinkView>('/api/link');
 export const linkPair = () => post<LinkView>('/api/link/pair', {});
