@@ -119,6 +119,45 @@ fn a_document_in_parts_opens_from_its_slices_in_order() {
     assert_eq!(doc, serde_json::from_str::<Value>(s(p, "json")).unwrap());
 }
 
+/// The mirror's snapshot writer: the same slices, places and envelopes from the fixture's gzip and nonces, and its reader.
+#[test]
+fn a_document_in_parts_is_written_as_the_vectors_have_it() {
+    let v = vectors();
+    let p = &v["parts"];
+    let key = bytes(&v["space"], "dataKey");
+    let parts = p["parts"].as_array().unwrap();
+    let places: Vec<String> = parts.iter().map(|x| s(x, "place").to_string()).collect();
+    let nonces: Vec<Vec<u8>> = parts.iter().map(|x| bytes(x, "nonce")).collect();
+    let (upto, count) = {
+        let first = places[0].strip_prefix("snapshot:").unwrap();
+        let (upto, rest) = first.split_once(':').unwrap();
+        (upto.parse::<i64>().unwrap(), rest.split_once('/').unwrap().1.parse::<usize>().unwrap())
+    };
+    assert_eq!(count, parts.len());
+    let place_of = |i: usize, n: usize| stash_core::link::crypto::place::snapshot(upto, i, n);
+    let envs = stash_core::link::crypto::seal_parts_gz_with(
+        &key,
+        s(p, "spaceId"),
+        p["epoch"].as_i64().unwrap(),
+        place_of,
+        &unb64(s(p, "gz")).unwrap(),
+        p["partBytes"].as_u64().unwrap() as usize,
+        |i| nonces[i].clone(),
+    )
+    .unwrap();
+    for (i, e) in envs.iter().enumerate() {
+        assert_eq!(place_of(i, count), places[i]);
+        assert_eq!(e, &env(&parts[i]["env"]));
+    }
+    let doc = stash_core::link::crypto::open_parts(&key, s(p, "spaceId"), place_of, &envs).unwrap();
+    assert_eq!(doc, serde_json::from_str::<Value>(s(p, "json")).unwrap());
+    // Out of order, or one left out: refused.
+    let mut swapped = envs.clone();
+    swapped.swap(0, 1);
+    assert!(stash_core::link::crypto::open_parts(&key, s(p, "spaceId"), place_of, &swapped).is_err());
+    assert!(stash_core::link::crypto::open_parts(&key, s(p, "spaceId"), place_of, &envs[1..]).is_err());
+}
+
 /// This computer in the browser's place: its QR, its label, Kpair from the phone's answer, the code, the answer and the reply.
 #[test]
 fn pairing_from_the_code_s_side() {

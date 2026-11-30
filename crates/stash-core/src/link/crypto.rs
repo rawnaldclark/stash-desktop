@@ -233,6 +233,68 @@ pub mod place {
     pub fn remote_cmd(from: &str, to: &str) -> String {
         format!("remote-cmd:{from}:{to}")
     }
+    /// One part of the snapshot after log entry `upto_seq`.
+    pub fn snapshot(upto_seq: i64, part: usize, count: usize) -> String {
+        format!("snapshot:{upto_seq}:{part}/{count}")
+    }
+}
+
+/// Most gzip bytes one part carries: sealed and in base64url it still fits a 1 MiB request with room for the JSON around it.
+pub const PART_BYTES: usize = 768_000;
+/// Most parts of one snapshot or send.
+pub const MAX_PARTS: usize = 16;
+
+/// [`seal_parts`] of gzip bytes already made, with the nonces given: the golden tests' entry.
+pub fn seal_parts_gz_with(
+    key: &[u8],
+    space_id: &str,
+    epoch: i64,
+    place_of: impl Fn(usize, usize) -> String,
+    gz: &[u8],
+    part_bytes: usize,
+    nonce_of: impl Fn(usize) -> Vec<u8>,
+) -> Result<Vec<Envelope>> {
+    let count = gz.len().div_ceil(part_bytes.max(1)).max(1);
+    if count > MAX_PARTS {
+        return Err(CryptoError("too big"));
+    }
+    (0..count)
+        .map(|i| {
+            let slice = &gz[(i * part_bytes).min(gz.len())..((i + 1) * part_bytes).min(gz.len())];
+            seal_gz_with(key, space_id, epoch, &place_of(i, count), slice, &nonce_of(i))
+        })
+        .collect()
+}
+
+/// A document too big for one envelope (a snapshot): gzip(UTF-8 JSON) cut into slices of at most `part_bytes`, each sealed at
+/// `place_of(part, count)` (so the server can't reorder, drop or mix parts), with fresh nonces.
+pub fn seal_parts(
+    key: &[u8],
+    space_id: &str,
+    epoch: i64,
+    place_of: impl Fn(usize, usize) -> String,
+    doc: &Value,
+    part_bytes: usize,
+) -> Result<Vec<Envelope>> {
+    let json = serde_json::to_vec(doc).map_err(|_| CryptoError("not JSON"))?;
+    seal_parts_gz_with(key, space_id, epoch, place_of, &gzip(&json), part_bytes, |_| random_bytes(NONCE_BYTES))
+}
+
+/// Opens the parts of [`seal_parts`] (in order, one epoch) and parses the document.
+pub fn open_parts(key: &[u8], space_id: &str, place_of: impl Fn(usize, usize) -> String, envs: &[Envelope]) -> Result<Value> {
+    let count = envs.len();
+    if !(1..=MAX_PARTS).contains(&count) || envs.iter().any(|e| e.e != envs[0].e || e.e < 0) {
+        return Err(CryptoError("bad envelope"));
+    }
+    let mut gz = Vec::new();
+    for (i, env) in envs.iter().enumerate() {
+        let n = unb64(&env.n).map_err(|_| CryptoError("bad envelope"))?;
+        let c = unb64(&env.c).map_err(|_| CryptoError("bad envelope"))?;
+        gz.extend_from_slice(&aes_open(key, &n, &aad(space_id, env.e, &place_of(i, count)), &c)?);
+    }
+    let plain = gunzip(&gz, MAX_PLAINTEXT)?;
+    let text = std::str::from_utf8(&plain).map_err(|_| CryptoError("bad plaintext"))?;
+    serde_json::from_str(text).map_err(|_| CryptoError("bad plaintext"))
 }
 
 /// A space's data key: HKDF(K, salt = UTF-8 spaceId, info = "stash-sync v1 data").
