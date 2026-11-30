@@ -11,7 +11,11 @@
 	import { sessionsMessage } from './client';
 	import { personColor } from './words';
 	import type { Live, StationSummary, Window } from './rules';
+	import { SESSIONS_ENABLED } from './flag';
 	import './sessions.css';
+
+	/** Not launched in this build (flag.ts), or the service says it is off: "coming soon", nothing to press. */
+	const off = $derived(!SESSIONS_ENABLED || directory.on === false);
 
 	let tab = $state<'live' | 'up'>('live');
 	let going = $state(false);
@@ -26,6 +30,7 @@
 	const liveCount = $derived((directory.live ?? []).length);
 
 	onMount(() => {
+		if (!SESSIONS_ENABLED) return;
 		void directory.load();
 		const back = () => document.visibilityState === 'visible' && void directory.load({ ifStale: true });
 		document.addEventListener('visibilitychange', back);
@@ -36,7 +41,7 @@
 	let wasJoined: boolean | null = null;
 	$effect(() => {
 		const j = $joined;
-		if (wasJoined === false && j) void directory.load();
+		if (SESSIONS_ENABLED && wasJoined === false && j) void directory.load();
 		wasJoined = j;
 	});
 
@@ -114,7 +119,7 @@
 			<h1 class="ss-title">Sessions</h1>
 			<p class="ss-sub">Tune in to someone’s station and hear what they play, as they play it. Request a song, react, and vote up the stations you like.</p>
 		</div>
-		{#if directory.on !== false}
+		{#if !off}
 			{#if session.role === 'host' && session.inSession}
 				<button type="button" class="ss-go" onclick={() => ui.setTab('room')}><span class="ss-live">LIVE</span>You’re live · open the booth</button>
 			{:else}
@@ -124,8 +129,8 @@
 	</div>
 	{#if going}<GoLive onclose={() => ((going = false), void directory.load())} />{/if}
 
-	{#if directory.on === false}
-		<p class="ss-empty">{directory.offline ? 'Stash is offline: Sessions need the internet.' : 'Sessions are coming soon.'}</p>
+	{#if off}
+		<p class="ss-empty">{SESSIONS_ENABLED && directory.offline ?'Stash is offline: Sessions need the internet.' : 'Sessions are coming soon.'}</p>
 	{:else}
 		{#if $joined === false}
 			<div style="margin-top: 20px"><JoinCommunity lead="Join Community to tune in: it’s how a session knows you’re there, and lets you request songs, react and vote." /></div>
