@@ -12,6 +12,31 @@ use stash_core::link::keys::{
 fn vectors() -> Value {
     serde_json::from_str(include_str!("fixtures/sync-crypto-vectors.json")).unwrap()
 }
+
+/// The sync-v1 vector files (stash-player `docs/sync-v1.md` "Test vectors"), byte-identical copies of the canonical ones:
+/// the web player's (`src/lib/sync/fixtures/`), the sync service's (`account-vectors.json`, MP3APK
+/// `infra/sync-worker/test/fixtures/`) and the phone's (`account-envelope-vectors.json`, MP3APK
+/// `core/data/src/test/resources/sync/`). A vector changes only in every repo at once, with every pin.
+const PINNED: [(&str, &[u8], &str); 7] = [
+    ("crypto", include_bytes!("fixtures/sync-crypto-vectors.json"), "b1a8f7a5a77ebc1212b8628c0906ef650c778634e809c5ee9439ccff116beb88"),
+    ("identity", include_bytes!("fixtures/sync-identity-vectors.json"), "d1e17c733a5725233f9bf657be3205ecccfca0428dcb722d611ca7a10a7315c0"),
+    ("clock", include_bytes!("fixtures/sync-clock-vectors.json"), "d381a9073f5b65d051f9c04ddf7dc84cde326f3679f04aa4924a602274e76472"),
+    ("merge", include_bytes!("fixtures/sync-merge-vectors.json"), "4568a4cc1c8ec6395a6560940005d316e09f8a7424f68b5fe7fa1f2b07f80198"),
+    ("mirror", include_bytes!("fixtures/sync-mirror-vectors.json"), "c07eb95fc9f1efaf27d592ca0c561800c4e89aa62f2577a10fcdeffa6bf79dfb"),
+    ("account", include_bytes!("fixtures/sync-account-vectors.json"), "51406d66b3abec2c45421aa76f54c8833f9d02cd10a3059aae1b84be1e4054b3"),
+    (
+        "account-envelope",
+        include_bytes!("fixtures/sync-account-envelope-vectors.json"),
+        "8180259bcf81eeb46939c27f040e6c99f4e75514a767dd56750c72482863cac4",
+    ),
+];
+
+#[test]
+fn every_vector_file_is_the_pinned_one() {
+    for (name, bytes, sha) in PINNED {
+        assert_eq!(hex(&stash_core::link::crypto::sha256(bytes)), sha, "{name}-vectors.json is not the pinned copy");
+    }
+}
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or_else(|| panic!("{k}"))
 }
