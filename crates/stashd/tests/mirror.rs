@@ -1309,3 +1309,37 @@ fn a_snapshot_another_device_took_over_is_never_taken_for_one_that_landed() {
     assert!(!standin.space(&sid).compact_due);
     assert_eq!(kept_epochs(&a_dir), vec![epoch + 1]);
 }
+
+#[test]
+fn a_batch_in_a_newer_format_keeps_what_its_page_applied_before_it() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("newer-page-a", &standin, "mirror_newer_page", |d| seeded(d, &["Alpha", "Beta"], &[], &[]));
+    synced(&a);
+    let (b_dir, b) = signed_in("newer-page-b", &standin, "mirror_newer_page", |_| {});
+    synced(&b);
+    // The first computer unlikes Beta; right after it in the log, a device with a newer Stash writes a batch this one can't read.
+    post(&a, "/api/tracks/like", json!({ "id": lib_track(&a, "Beta"), "liked": false }));
+    synced(&a);
+    {
+        let (k, epoch) = space_key(&standin, "mirror_newer_page");
+        let mut doc = ops_doc("d_anotherdevice01", &[]);
+        doc["v"] = json!(99);
+        let env = seal(&data_key(&k, &sid), &sid, epoch, place::LOG, &doc).unwrap();
+        let mut w = standin.world();
+        let now = w.time;
+        let sp = w.spaces.get_mut(&sid).unwrap();
+        sp.head += 1;
+        let seq = sp.head;
+        sp.log.push(LogRow { seq, device: "d_anotherdevice01".into(), epoch, server_at: now, env: serde_json::to_value(env).unwrap() });
+    }
+    // The second reads both in one page: the unlike is applied, then the newer batch stops the run ("update Stash").
+    let v = sync(&b);
+    assert_eq!(v["outcome"], "failed", "{v}");
+    assert_eq!(liked(&b_dir), titles(&["Alpha"]));
+    // The listener likes Beta again: the run (stopped at the same batch) never reads the unlike over it again.
+    post(&b, "/api/tracks/like", json!({ "id": lib_track(&b, "Beta"), "liked": true }));
+    let v = sync(&b);
+    assert_eq!(v["outcome"], "failed", "{v}");
+    assert_eq!(liked(&b_dir), titles(&["Alpha", "Beta"]));
+    let _ = a_dir;
+}

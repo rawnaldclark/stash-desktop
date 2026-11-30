@@ -813,9 +813,10 @@ impl<'a, H: Host> Run<'a, H> {
                 self.save()?;
             }
         }
-        // Saved after each page applied whole (its writes to the library are done): a run that stops on a later page keeps
-        // it, so a change the listener makes here before the next run is read against it, and never undone by the page read
-        // again over it.
+        // Saved after each page applied whole (its writes to the library are done), and up to an entry that stops a page before
+        // anything of it is applied (a key to settle, a newer format): a run that stops later keeps them, so a change the
+        // listener makes here before the next run is read against them, and never undone by an entry read again over it
+        // (sync-v1 §5.4 "Saving a run").
         for _ in 0..LOG_PAGES {
             let path = format!("/spaces/{}/log/after/{}", self.sid(), self.r.seen);
             let page = match self.call("GET", &path, None, None) {
@@ -833,6 +834,7 @@ impl<'a, H: Host> Run<'a, H> {
                 Err(e) => return Err(e),
             };
             let entries = page["entries"].as_array().cloned().unwrap_or_default();
+            let from = self.r.seen;
             for e in &entries {
                 let (Some(seq), Some(device), Ok(env)) =
                     (e["seq"].as_i64(), e["device"].as_str(), serde_json::from_value::<Envelope>(e["env"].clone()))
@@ -843,7 +845,18 @@ impl<'a, H: Host> Run<'a, H> {
                     continue;
                 }
                 let entry = Entry { seq, device: device.to_string(), server_at: e["serverAt"].as_i64().unwrap_or(0), env };
-                self.apply_entry(&entry, false)?;
+                match self.apply_entry(&entry, false) {
+                    Ok(()) => {}
+                    // An entry that stops before anything of it is applied (a key to settle, a newer format): the entries before
+                    // it on the page are, and are kept so.
+                    Err(stop @ (Stop::Settle | Stop::Newer)) => {
+                        if self.r.seen > from {
+                            self.save()?;
+                        }
+                        return Err(stop);
+                    }
+                    Err(stop) => return Err(stop),
+                }
             }
             self.save()?;
             if page["more"].as_bool() != Some(true) || entries.is_empty() {
