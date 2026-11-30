@@ -193,6 +193,33 @@ fn likes_go_both_ways_one_per_song_and_an_unlike_clears_every_row_of_it() {
     assert_eq!(back.key, words_key("Brand New", "B"));
 }
 
+#[test]
+fn an_unlike_clears_the_song_it_is_read_as_never_another_recording_of_its_words() {
+    let mut library = Library::open_in_memory().unwrap();
+    // Two recordings of one title (an ISRC each), both liked: two songs to the mirror.
+    library
+        .add_tracks([
+            file_track("Hurt", "Johnny Cash", "C:/m/studio.flac", Some("USAAA0000010")),
+            file_track("Hurt", "Johnny Cash", "C:/m/live.flac", Some("USAAA0000011")),
+        ])
+        .unwrap();
+    let rows: Vec<i64> = library.search("Hurt", 5).unwrap().iter().map(|r| r.id).collect();
+    assert_eq!(rows.len(), 2);
+    library.set_liked(rows[0], true, NOW).unwrap();
+    library.set_liked(rows[1], true, NOW + 1).unwrap();
+    assert_eq!(library.mirror_liked().unwrap().len(), 2);
+    // Another device unlikes the song by its words alone (it never had an ISRC for it): the one it is read as goes, the
+    // other recording stays liked (before, both went, and the next run sent both unlikes to every device).
+    assert_eq!(library.mirror_set_likes(&[], &[wire("Hurt", "Johnny Cash", None)], NOW + 10).unwrap(), 1);
+    assert_eq!(library.mirror_liked().unwrap().len(), 1);
+    // By an ISRC: that recording's rows only.
+    library.set_liked(rows[0], true, NOW + 20).unwrap();
+    library.set_liked(rows[1], true, NOW + 21).unwrap();
+    assert_eq!(library.mirror_set_likes(&[], &[wire("Hurt", "Johnny Cash", Some("USAAA0000010"))], NOW + 30).unwrap(), 1);
+    let left = library.mirror_liked().unwrap();
+    assert_eq!(left.iter().map(|(_, s)| s.isrc.as_deref()).collect::<Vec<_>>(), vec![Some("USAAA0000011")]);
+}
+
 // ------------------------------------------------------------------------------------------------ plays
 
 #[test]

@@ -22,7 +22,7 @@ use super::merge::{Follow, PlayRec, newest_first};
 use super::record::song_keep;
 use super::song::{MSong, song_in};
 use super::wire::MAX_PL_ITEMS;
-use crate::identity::{SongLike, isrc_of, key_of, text_key, words_key};
+use crate::identity::{SongLike, isrc_of, text_key, words_key};
 use crate::import::Song;
 use crate::{Library, Result};
 
@@ -176,28 +176,32 @@ fn import_song(s: &MSong) -> Song {
     }
 }
 
-/// Rows by [`crate::identity::same_song`]: the same key, or the same words with ISRCs that don't disagree. Every row that is
-/// the song, not only the first.
+/// The liked rows as the songs [`Library::mirror_liked`] reads them: in its order, each row joins the first song listed
+/// before it that it is the same song as ([`crate::identity::SongIndex`]), else is a song of its own. An unlike finds its song
+/// the same way and clears that song's rows: every row read as it, never a row read as another song. ("Same song" doesn't
+/// carry over: a song with no ISRC is the same as two recordings of its words with different ISRCs, which are two songs.)
 #[derive(Default)]
-struct Rows {
-    by_key: HashMap<String, Vec<i64>>,
-    by_text: HashMap<String, Vec<(Option<String>, i64)>>,
+struct LikedSongs {
+    index: crate::identity::SongIndex<usize>,
+    rows: Vec<Vec<i64>>,
 }
 
-impl Rows {
-    fn add(&mut self, s: &impl SongLike, id: i64) {
-        self.by_key.entry(key_of(s)).or_default().push(id);
-        self.by_text.entry(text_key(s.title(), s.artist())).or_default().push((isrc_of(s), id));
-    }
-    fn all(&self, s: &impl SongLike) -> Vec<i64> {
-        let mut out: Vec<i64> = self.by_key.get(&key_of(s)).cloned().unwrap_or_default();
-        let isrc = isrc_of(s);
-        for (theirs, id) in self.by_text.get(&text_key(s.title(), s.artist())).map(Vec::as_slice).unwrap_or_default() {
-            if (theirs.is_none() || isrc.is_none()) && !out.contains(id) {
-                out.push(*id);
+impl LikedSongs {
+    fn of(liked: &[(i64, MSong)]) -> LikedSongs {
+        let mut out = LikedSongs::default();
+        for (id, s) in liked {
+            match out.index.find(s).copied() {
+                Some(song) => out.rows[song].push(*id),
+                None => {
+                    out.index.add(s, out.rows.len());
+                    out.rows.push(vec![*id]);
+                }
             }
         }
         out
+    }
+    fn rows_of(&self, s: &impl SongLike) -> &[i64] {
+        self.index.find(s).map(|song| self.rows[*song].as_slice()).unwrap_or_default()
     }
 }
 
@@ -223,8 +227,8 @@ impl Library {
         Ok(out)
     }
 
-    /// Likes `on` (liked at `at`; a song the library lacks is added as a described row) and unlikes `off` (every liked row of
-    /// each), in one transaction. Says how many rows changed.
+    /// Likes `on` (liked at `at`; a song the library lacks is added as a described row) and unlikes `off` (every liked row
+    /// read as that song: [`LikedSongs`]), in one transaction. Says how many rows changed.
     pub fn mirror_set_likes(&mut self, on: &[MSong], off: &[MSong], at: i64) -> Result<usize> {
         let liked = if off.is_empty() { Vec::new() } else { self.mirror_liked_rows()? };
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -238,15 +242,12 @@ impl Library {
             }
         }
         if !off.is_empty() {
-            let mut index = Rows::default();
-            for (id, s) in &liked {
-                index.add(s, *id);
-            }
+            let songs = LikedSongs::of(&liked);
             let mut clear = tx.prepare_cached("UPDATE tracks SET liked_at_ms = NULL WHERE id = ?1 AND liked_at_ms IS NOT NULL")?;
             let mut done = HashSet::new();
             for s in off {
-                for id in index.all(s) {
-                    if done.insert(id) {
+                for id in songs.rows_of(s) {
+                    if done.insert(*id) {
                         changed += clear.execute([id])?;
                     }
                 }
@@ -256,9 +257,9 @@ impl Library {
         Ok(changed)
     }
 
-    /// Every liked row with its song (repeats of one song too).
+    /// Every liked row with its song (repeats of one song too), in [`Self::mirror_liked`]'s order.
     fn mirror_liked_rows(&self) -> Result<Vec<(i64, MSong)>> {
-        let sql = format!("SELECT {SONG} FROM tracks t {JOINS} WHERE t.liked_at_ms IS NOT NULL");
+        let sql = format!("SELECT {SONG} FROM tracks t {JOINS} WHERE t.liked_at_ms IS NOT NULL ORDER BY t.liked_at_ms DESC, t.id");
         let mut stmt = self.conn.prepare(&sql)?;
         let mut refs = self.conn.prepare_cached("SELECT source, ref FROM track_refs WHERE track_id = ?1 ORDER BY source")?;
         let mut rows = stmt.query([])?;
