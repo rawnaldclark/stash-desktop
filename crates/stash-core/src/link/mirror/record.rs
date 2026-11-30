@@ -141,6 +141,10 @@ pub struct Record {
     pub everywhere: BTreeMap<String, Hlc>,
     /// Mirror ids let go here that the shared settings still list: written by the next run.
     pub let_go: BTreeSet<String>,
+    /// Log positions of this computer's own batches that landed (the base moved by them) after another device's it hadn't
+    /// read yet, so not taken into the view as they landed: read back, they go into the view only, never into the library
+    /// as anyone's (that would undo what changed here since).
+    pub own_seqs: BTreeSet<i64>,
     /// Unlikes held back because one run would remove too many: the listener sends or keeps them.
     pub held_removals: usize,
     pub allow_removals: bool,
@@ -319,6 +323,7 @@ fn rows_of(r: &Record) -> (BTreeMap<String, String>, HashMap<&'static str, Vec<S
     small.insert("letGo".into(), json!(r.let_go));
     small.insert("map".into(), Value::Object(r.map.iter().map(|(m, id)| (m.clone(), json!(id))).collect()));
     small.insert("mine".into(), json!(r.mine));
+    small.insert("ownSeqs".into(), json!(r.own_seqs));
     small.insert("heldRemovals".into(), json!(r.held_removals));
     small.insert("allowRemovals".into(), json!(r.allow_removals));
     let small = small.into_iter().map(|(k, v)| (k, v.to_string())).collect();
@@ -504,6 +509,7 @@ fn record_of(small: &BTreeMap<String, String>, parts: &HashMap<String, Vec<Strin
             .map(|o| o.iter().filter_map(|(m, at)| Some((m.clone(), hlc_kept(at)?))).collect())
             .unwrap_or_default(),
         let_go: get("letGo").as_array().map(|xs| xs.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+        own_seqs: get("ownSeqs").as_array().map(|xs| xs.iter().filter_map(Value::as_i64).collect()).unwrap_or_default(),
         held_removals: get("heldRemovals").as_u64().unwrap_or(0) as usize,
         allow_removals: get("allowRemovals").as_bool() == Some(true),
     })

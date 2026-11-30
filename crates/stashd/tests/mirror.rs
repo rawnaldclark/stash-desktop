@@ -804,3 +804,43 @@ fn a_like_that_couldn_t_be_written_here_comes_in_on_the_next_run_and_is_never_se
     synced(&a);
     assert_eq!(liked(&a_dir), titles(&["Alpha", "Beta"]));
 }
+
+#[test]
+fn a_batch_of_its_own_that_landed_behind_another_device_s_is_never_applied_back_over_a_later_edit() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("own-behind", &standin, "mirror_own_behind", |d| seeded(d, &[], &[("Road trip", &["Alpha"])], &[]));
+    synced(&a);
+    let road = playlist_id(&a, "Road trip");
+    let beta = lib(&a_dir)
+        .adopt(&Song { title: "Beta".into(), artist: "The Band".into(), duration_ms: Some(200_000), ..Song::default() })
+        .unwrap();
+    post(&a, &format!("/api/playlists/{road}/add"), json!({ "ids": [beta] }));
+    // While this computer reads the log, another device posts: its own batch (Beta added) then lands one past what it read.
+    let log_after = format!("/spaces/{sid}/log/after/*");
+    standin.world().slow.push(("GET".into(), log_after.clone(), 1_500));
+    let running = {
+        let a = a.clone();
+        std::thread::spawn(move || sync(&a))
+    };
+    std::thread::sleep(Duration::from_millis(600));
+    {
+        let (k, epoch) = space_key(&standin, "mirror_own_behind");
+        let env = seal(&data_key(&k, &sid), &sid, epoch, place::LOG, &ops_doc("d_anotherdevice01", &[])).unwrap();
+        let mut w = standin.world();
+        let now = w.time;
+        let sp = w.spaces.get_mut(&sid).unwrap();
+        sp.head += 1;
+        let seq = sp.head;
+        sp.log.push(LogRow { seq, device: "d_anotherdevice01".into(), epoch, server_at: now, env: serde_json::to_value(env).unwrap() });
+    }
+    assert_eq!(running.join().unwrap()["outcome"], "done");
+    standin.world().slow.retain(|(_, p, _)| *p != log_after);
+    // Then Beta is taken off here again, and the next run reads both entries back.
+    post(&a, &format!("/api/playlists/{road}/remove"), json!({ "index": 1 }));
+    synced(&a);
+    assert_eq!(playlist_named(&a_dir, "Road trip"), songs(&["Alpha"]), "its own older batch put Beta back");
+    let (k, _) = space_key(&standin, "mirror_own_behind");
+    let me = standin.space(&sid).devices.iter().find(|d| d.kind == "desktop").unwrap().id.clone();
+    let sent = posted_playlists(&standin, &sid, &k, &me, 0);
+    assert_eq!(sent.last(), Some(&("Road trip".to_string(), songs(&["Alpha"]))), "{sent:?}");
+}

@@ -15,7 +15,9 @@
 //! Where the desktop differs from both (each in the progress log): it mirrors only in an account's space; read-only (service)
 //! playlists wait for phase A5 (never applied, never sent); every song is held (no ghosts); a batch of its own it reads back
 //! past what its record has seen (a library copy put back, a run cut short after a batch landed) is applied as anyone's, so a
-//! restored library catches up with what it had sent and sends nothing twice.
+//! restored library catches up with what it had sent and sends nothing twice. A batch of its own whose landing it recorded
+//! (the base moved by it) is never applied so, even when another device's came first and it wasn't taken into the view as
+//! it landed (`own_seqs`): the phone and the web never apply their own batches at all.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -819,6 +821,8 @@ impl<'a, H: Host> Run<'a, H> {
     /// One log entry. `sent_here`: the batch this run just posted (its ops are the library's already).
     fn apply_entry(&mut self, e: &Entry, sent_here: bool) -> R<()> {
         let key = self.key_or_settle(e.env.e)?;
+        // A batch of this computer's own that landed and moved the base (another device's came first): the library has it.
+        let sent_here = sent_here || (e.device == self.m.device && self.r.own_seqs.remove(&e.seq));
         if key.is_none() && !self.r.gaps.contains(&e.seq) {
             self.r.gaps.push(e.seq); // sealed under a key this computer never had: a gap
         }
@@ -883,6 +887,7 @@ impl<'a, H: Host> Run<'a, H> {
             }
             self.r.seen = self.r.seen.max(upto);
             self.r.snap_upto = upto;
+            self.r.own_seqs.retain(|s| *s > upto);
             return Ok(());
         };
         let doc = open_parts(&key, self.sid(), |i, n| place::snapshot(upto, i, n), &envs).map_err(|e| Stop::Bad(e.to_string()))?;
@@ -952,6 +957,7 @@ impl<'a, H: Host> Run<'a, H> {
         self.r.snap_epoch = self.r.snap_epoch.max(epoch);
         self.r.log_bytes = 0;
         self.r.gaps.retain(|g| *g > st.upto_seq);
+        self.r.own_seqs.retain(|s| *s > st.upto_seq);
         Ok(())
     }
 
@@ -1637,13 +1643,18 @@ impl<'a, H: Host> Run<'a, H> {
                 }
                 other => other?.1,
             };
-            // The batch is next in the log: the view takes it now (else the next pull reads it back).
-            if let Some(seq) = posted["seq"].as_i64()
-                && seq == self.r.seen + 1
-            {
-                let server_at = posted["serverAt"].as_i64().filter(|t| *t > 0).unwrap_or_else(|| self.wall());
-                let entry = Entry { seq, device: self.me().to_string(), server_at, env };
-                self.apply_entry(&entry, true)?;
+            // The batch is next in the log: the view takes it now. Another device's came first: the next pull reads this one
+            // back after it, and takes it into the view only (the base moves by it now, and changes made here since stay).
+            match posted["seq"].as_i64() {
+                Some(seq) if seq == self.r.seen + 1 => {
+                    let server_at = posted["serverAt"].as_i64().filter(|t| *t > 0).unwrap_or_else(|| self.wall());
+                    let entry = Entry { seq, device: self.me().to_string(), server_at, env };
+                    self.apply_entry(&entry, true)?;
+                }
+                Some(seq) if seq > self.r.seen => {
+                    self.r.own_seqs.insert(seq);
+                }
+                _ => {}
             }
             self.landed(&batch, pl_bases);
             self.save()?;
