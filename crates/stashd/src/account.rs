@@ -13,6 +13,9 @@ use stash_core::link::crypto::{Envelope, unb64};
 
 use crate::link::Kept;
 
+mod service;
+pub(crate) use service::{Accounts, route};
+
 /// Whether this build has Stash accounts: `STASH_ACCOUNTS=1` when it was built, or in the environment it runs in (tests,
 /// local runs). Off, nothing of accounts answers and the link behaves as before them.
 pub(crate) fn built_on() -> bool {
@@ -26,6 +29,17 @@ pub(crate) struct RecordChoice {
     pub(crate) wording: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) at: Option<i64>,
+}
+
+impl RecordChoice {
+    /// The choice as an answer names it, rebuilt from its known fields.
+    pub(crate) fn read(x: &Value) -> Option<RecordChoice> {
+        Some(RecordChoice {
+            on: x.get("on")?.as_bool()?,
+            wording: x.get("wording")?.as_str()?.to_string(),
+            at: x.get("at").and_then(Value::as_i64),
+        })
+    }
 }
 
 /// A "sign out everywhere" this computer sent whose answer it never heard: the new account key pair, stored before the

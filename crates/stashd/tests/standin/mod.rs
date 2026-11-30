@@ -9,6 +9,8 @@
 
 #![allow(dead_code)]
 
+pub mod accounts;
+pub mod harness;
 pub mod live;
 pub mod peer;
 
@@ -112,6 +114,8 @@ pub struct World {
     pub queued: Vec<Queued>,
     /// `(method, path pattern)`: the next matching request lands, and its answer is lost.
     pub lost: Vec<(String, String)>,
+    /// `(method, path pattern, ms)`: matching requests are answered this late (the request lands first).
+    pub slow: Vec<(String, String, u64)>,
     /// The account routes (step 5's): their state.
     pub accounts: accounts::Accounts,
 }
@@ -125,15 +129,10 @@ impl Default for World {
             calls: Vec::new(),
             queued: Vec::new(),
             lost: Vec::new(),
+            slow: Vec::new(),
             accounts: accounts::Accounts::default(),
         }
     }
-}
-
-pub mod accounts {
-    /// The account routes' state (filled in with them).
-    #[derive(Default)]
-    pub struct Accounts {}
 }
 
 pub struct Answer {
@@ -207,9 +206,14 @@ impl Standin {
         self.world().lost.push((method.into(), path.into()));
     }
 
+    /// The calls taken so far whose path starts so, in order: `METHOD path`.
+    pub fn log(&self) -> Vec<String> {
+        self.world().calls.iter().map(|c| format!("{} {}", c.method, c.path)).collect()
+    }
+
     /// One request, as the Worker would answer it (with the server's time), and whether its answer is lost.
     pub fn answer(&self, req: &SyncRequest<'_>) -> (SyncAnswer, bool) {
-        let (answer, effects, lost, time) = {
+        let (answer, effects, lost, time, slow) = {
             let mut w = self.world();
             w.time += w.tick;
             let time = w.time;
@@ -236,8 +240,12 @@ impl Standin {
                 }
                 None => route(&mut w, req, time),
             };
-            (answer, effects, lost, time)
+            let slow = w.slow.iter().find(|(m, p, _)| m == req.method && matches(p, req.path)).map(|(_, _, ms)| *ms);
+            (answer, effects, lost, time, slow)
         };
+        if let Some(ms) = slow {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         for effect in effects {
             match effect {
                 Effect::Epoch(sid, epoch) => self.live.epoch_changed(&sid, epoch),
@@ -326,10 +334,10 @@ fn devices_of(sp: &SpaceS) -> Vec<Value> {
 }
 
 fn route(w: &mut World, req: &SyncRequest<'_>, t: i64) -> (Answer, Vec<Effect>) {
-    let body = req.body.cloned().unwrap_or(Value::Null);
-    if req.path == "/account" || req.path.starts_with("/account/") {
-        return (fail(404, "not_found", json!({})), Vec::new());
+    if let Some(answered) = accounts::route(w, req, t) {
+        return answered;
     }
+    let body = req.body.cloned().unwrap_or(Value::Null);
     let Some(rest) = req.path.strip_prefix("/spaces/") else {
         return (fail(404, "not_found", json!({})), Vec::new());
     };

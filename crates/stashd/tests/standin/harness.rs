@@ -1,0 +1,96 @@
+//! A test core on a scratch library against the stand-in, and the window's calls to it.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Once};
+use std::time::Duration;
+
+use serde_json::Value;
+use stash_core::Library;
+use stash_core::link::account::{VaultKind, account_key_from_pkcs8, derive_password, open_vault, read_kdf};
+use stash_core::link::keys::KeyPair;
+use stashd::serve::{Core, Options};
+
+use super::{Standin, Via};
+
+/// Argon2id as cheap as the server allows (32 MiB, 2 passes): tests make many keys.
+pub const KDF_SMALL: (u32, u32, u32) = (32 * 1024, 2, 1);
+
+pub fn quiet() {
+    static ONCE: Once = Once::new();
+    // A core run on a test library never looks at a real phone (set before any core starts).
+    ONCE.call_once(|| unsafe { std::env::set_var("STASH_NO_PHONE", "1") });
+}
+
+/// A scratch folder for one test (its library, its downloads folder `Music`, and what the core keeps beside the library).
+pub fn scratch(group: &str, name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("stash-{group}-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Music")).unwrap();
+    dir
+}
+
+/// A core on the scratch library in `dir`, calling `standin` for the sync service, with accounts on, the smallest Argon2id
+/// and no player. Its address.
+pub fn core(dir: &Path, standin: &Arc<Standin>) -> String {
+    quiet();
+    standin.world().accounts.kdf_default = KDF_SMALL;
+    let db = dir.join("library.db");
+    Library::open(&db).unwrap().set_setting("downloads.folder", &dir.join("Music").to_string_lossy()).unwrap();
+    let core = Core::bind(Options { db, ui: None, port: 0, bench_out: None, audio: None, mpv: None, play_counts_between_seconds: None })
+        .unwrap()
+        .with_sync_transport(Arc::new(Via(Arc::clone(standin))), "http://127.0.0.1:9")
+        .with_accounts(true)
+        .with_account_kdf(KDF_SMALL.0, KDF_SMALL.1, KDF_SMALL.2);
+    let base = format!("http://127.0.0.1:{}", core.port());
+    std::thread::spawn(move || core.run());
+    base
+}
+
+/// A core with accounts off.
+pub fn core_without_accounts(dir: &Path, standin: &Arc<Standin>) -> String {
+    quiet();
+    let db = dir.join("library.db");
+    Library::open(&db).unwrap().set_setting("downloads.folder", &dir.join("Music").to_string_lossy()).unwrap();
+    let core = Core::bind(Options { db, ui: None, port: 0, bench_out: None, audio: None, mpv: None, play_counts_between_seconds: None })
+        .unwrap()
+        .with_sync_transport(Arc::new(Via(Arc::clone(standin))), "http://127.0.0.1:9")
+        .with_accounts(false);
+    let base = format!("http://127.0.0.1:{}", core.port());
+    std::thread::spawn(move || core.run());
+    base
+}
+
+fn agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(timeout)).build().into()
+}
+
+fn read(mut r: ureq::http::Response<ureq::Body>) -> (u16, Value) {
+    let status = r.status().as_u16();
+    (status, serde_json::from_str(&r.body_mut().read_to_string().unwrap_or_default()).unwrap_or(Value::Null))
+}
+
+pub fn get(base: &str, path: &str) -> (u16, Value) {
+    read(agent(Duration::from_secs(60)).get(format!("{base}{path}")).call().unwrap())
+}
+
+pub fn post(base: &str, path: &str, body: Value) -> (u16, Value) {
+    read(agent(Duration::from_secs(60)).post(format!("{base}{path}")).header("content-type", "application/json").send(body.to_string()).unwrap())
+}
+
+/// A post the window gives up on after `ms` (it closed, or navigated away): whatever came back, if anything.
+pub fn post_and_leave(base: &str, path: &str, body: Value, ms: u64) -> Option<(u16, Value)> {
+    agent(Duration::from_millis(ms))
+        .post(format!("{base}{path}"))
+        .header("content-type", "application/json")
+        .send(body.to_string())
+        .ok()
+        .map(read)
+}
+
+/// The account's key pair, as another device that knows the password would open it from the stand-in's vault.
+pub fn account_key(standin: &Standin, name: &str, password: &str) -> KeyPair {
+    let a = standin.world().accounts.by_name.get(name).cloned().expect("an account");
+    let kdf = read_kdf(&a.kdf).unwrap();
+    let keys = derive_password(password, &kdf).unwrap();
+    account_key_from_pkcs8(&open_vault(&keys.wrap_key, &a.vault_pw, name, VaultKind::Password).unwrap()).unwrap()
+}

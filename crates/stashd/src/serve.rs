@@ -1111,6 +1111,8 @@ pub(crate) struct State {
     pub(crate) fill: crate::fill::Fill,
     /// This computer linked with the listener's phone (see [`crate::link`]).
     pub(crate) link: Arc<crate::link::Link>,
+    /// A Stash account on this computer (see [`crate::account`]): what is being made, the code on screen.
+    pub(crate) account: crate::account::Accounts,
     /// Add-on streams the engine reads through the core, and the copies kept of them.
     pub(crate) relays: Arc<crate::relay::Relays>,
     /// Plays on their way to the listener's scrobbling services.
@@ -1486,6 +1488,7 @@ impl Core {
                 saving: crate::saving::Saving::default(),
                 fill: crate::fill::Fill::default(),
                 link,
+                account: crate::account::Accounts::default(),
                 relays,
                 scrobbling,
                 offline,
@@ -1604,6 +1607,13 @@ impl Core {
     /// Calls to the sync service through `transport` (a test's, that loses answers on purpose), the live socket at `base`.
     pub fn with_sync_transport(self, transport: Arc<dyn stash_core::link::transport::Transport>, base: &str) -> Self {
         self.state.link.use_transport(transport, base);
+        self
+    }
+
+    /// New account keys (and new passwords, at least) derived with Argon2id at `(m KiB, t, p)` in place of the default: a
+    /// test's, with the smallest the server allows.
+    pub fn with_account_kdf(self, m: u32, t: u32, p: u32) -> Self {
+        self.state.account.set_kdf_base((m, t, p));
         self
     }
 
@@ -3436,6 +3446,9 @@ fn route(state: &State, request: &mut Request) -> Result<(Reply, bool)> {
         return Ok((response, false));
     }
     if let Some(response) = crate::link::route(state, request, &path)? {
+        return Ok((response, false));
+    }
+    if let Some(response) = crate::account::route(state, request, &path)? {
         return Ok((response, false));
     }
     if let Some(response) = crate::fill::route(state, request, &path)? {

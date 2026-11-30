@@ -409,6 +409,11 @@ impl Link {
         out
     }
 
+    /// A copy of what is kept.
+    pub(crate) fn kept(&self) -> Kept {
+        self.inner().kept.clone()
+    }
+
     /// The sync lock: one operation on the space at a time.
     pub(crate) fn op(&self) -> MutexGuard<'_, ()> {
         self.op.lock().unwrap_or_else(|e| e.into_inner())
@@ -454,6 +459,11 @@ impl Link {
     /// Keeps a newer space.
     pub(crate) fn put_space(&self, space: Space) {
         self.with_kept(|kept| kept.space = Some(space));
+    }
+
+    /// What the space said of its account when it was last read.
+    pub(crate) fn account_info(&self) -> Option<AccountInfo> {
+        self.inner().account_info.clone()
     }
 
     /// The link is gone (this device was removed, the space deleted, or this computer left): forget it and the account
@@ -597,6 +607,11 @@ impl Link {
 /// The `error.code` of a refusal, when it is one.
 pub(crate) fn code_of(e: &anyhow::Error) -> Option<&str> {
     e.downcast_ref::<Refused>().map(|r| r.code.as_str())
+}
+
+/// An answer that says the request was not done (a 4xx); no answer, or a 5xx, may have been done.
+pub(crate) fn is_answer(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Refused>().is_some_and(Refused::is_answer)
 }
 
 /// This computer may not rotate there: the words why.
@@ -1258,7 +1273,7 @@ impl Link {
         Ok(())
     }
 
-    fn unlink(&self) -> Result<()> {
+    pub(crate) fn unlink(&self) -> Result<()> {
         self.guarded(|| self.unlink_locked())
     }
 }
