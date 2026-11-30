@@ -414,6 +414,9 @@ fn attributes(tag: &str) -> Vec<(String, String)> {
     out
 }
 
+/// The widest a number in a template is padded to.
+const MOST_WIDTH: usize = 20;
+
 /// A template with what it names filled in: `$RepresentationID$`, `$Bandwidth$`, `$Number$` and `$Time$` (each with
 /// an optional `%0Nd` width), and `$$` for a dollar sign.
 fn fill(template: &str, id: &str, bandwidth: &str, number: u64, time: u64) -> String {
@@ -434,6 +437,8 @@ fn fill(template: &str, id: &str, bandwidth: &str, number: u64, time: u64) -> St
                     .strip_prefix('0')
                     .and_then(|f| f.strip_suffix('d'))
                     .and_then(|w| w.parse::<usize>().ok())
+                    // A hostile playlist must not make a number a terabyte wide.
+                    .map(|w| w.min(MOST_WIDTH))
                     .unwrap_or(0),
             ),
             None => (word, 0),
@@ -590,5 +595,16 @@ mod tests {
         // One file with byte ranges, and nonsense: nothing is guessed.
         assert!(first_pieces("<MPD><BaseURL>a.flac</BaseURL><SegmentBase indexRange=\"0-9\"/></MPD>", &at, 3).is_empty());
         assert!(first_pieces("not a playlist", &at, 3).is_empty());
+    }
+
+    #[test]
+    fn a_hostile_width_does_not_make_a_number_enormous() {
+        let at = Url::parse("https://addon.example/m/song.mpd").unwrap();
+        let text = r#"<MPD><SegmentTemplate initialization="i-$Number%0999999999999d$.mp4" media="m-$Number%0999999999999d$.m4s" duration="4"/></MPD>"#;
+        let got = first_pieces(text, &at, 3);
+        assert_eq!(got.len(), 3);
+        assert!(got.iter().all(|u| u.as_str().len() < 120), "{got:?}");
+        assert_eq!(fill("$Number%0999999999999d$", "", "", 7, 0).len(), MOST_WIDTH);
+        assert_eq!(fill("$Time%05d$", "", "", 0, 42), "00042");
     }
 }

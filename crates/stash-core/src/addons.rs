@@ -438,13 +438,18 @@ impl Answers {
     /// How long `info` may be kept, as of `now_secs` (Unix seconds); `None` when it should not be kept at all.
     ///
     /// The link is used for the whole song (a DASH song's pieces and every seek ask it), so an answer is let go
-    /// `max(60 s, the song's length + 60 s)` before it expires: a replay then never starts on a link that dies a
+    /// the song's length and 60 s before it expires (a song of unknown length is taken as ten minutes long): a replay then never starts on a link that dies a
     /// minute in. `expiresAt` is in Unix seconds (a value too large to be one is in milliseconds). An answer that
     /// names no expiry is kept [`ANSWER_KEPT`], or only [`ANSWER_KEPT_UNKNOWN_LENGTH`] when the song's length is not
     /// known either (the margin cannot be told then).
     fn life_of(info: &StreamInfo, now_secs: i64) -> Option<Duration> {
-        let song = info.duration_ms.map(Duration::from_millis);
-        let margin = song.map_or(ANSWER_MARGIN, |d| d + ANSWER_MARGIN);
+        // A length of nothing is no length (Stash's Tidal and Eclipse add-ons send none): the song is taken to be as
+        // long as the cap says, and the margin is that and a minute.
+        let song = info
+            .duration_ms
+            .filter(|ms| *ms > 0)
+            .map(Duration::from_millis);
+        let margin = song.unwrap_or(ANSWER_KEPT_UNKNOWN_LENGTH) + ANSWER_MARGIN;
         let cap = if song.is_some() {
             ANSWER_KEPT
         } else {
@@ -2169,7 +2174,7 @@ mod answers_tests {
         // And through the cache itself.
         let answers = Answers::default();
         let key = Answers::key("k", &StreamRequest::default());
-        answers.put(key.clone(), &info("https://a.example/1", Some(now_secs() + 600)));
+        answers.put(key.clone(), &info("https://a.example/1", Some(now_secs() + 1800)));
         assert_eq!(answers.get(&key).unwrap().url, "https://a.example/1");
     }
 
@@ -2187,12 +2192,25 @@ mod answers_tests {
         // A link that ends within the song and its minute is never kept.
         song.expires_at = Some(now + 10 * 60 + 30);
         assert_eq!(Answers::life_of(&song, now), None);
-        // A song of unknown length: a flat ten minutes at most.
+        // A song of unknown length (or of none): taken as ten minutes long, so it is let go eleven minutes before the
+        // link ends, and kept ten minutes at most.
         let unknown = info("https://a.example/2", Some(now + 3600));
-        assert_eq!(Answers::life_of(&unknown, now), Some(Duration::from_secs(10 * 60)));
-        let soon = info("https://a.example/3", Some(now + 5 * 60));
-        let life = Answers::life_of(&soon, now).unwrap();
-        assert!(life <= Duration::from_secs(4 * 60) && life > Duration::from_secs(3 * 60), "{life:?}");
+        assert_eq!(
+            Answers::life_of(&unknown, now),
+            Some(Duration::from_secs(10 * 60))
+        );
+        let mut nothing = info("https://a.example/2", Some(now + 3600));
+        nothing.duration_ms = Some(0);
+        assert_eq!(Answers::life_of(&nothing, now), Some(Duration::from_secs(10 * 60)));
+        // Five minutes left: not kept (a ten minute song would not finish on it).
+        assert_eq!(Answers::life_of(&info("https://a.example/3", Some(now + 5 * 60)), now), None);
+        // Half an hour left: kept for the nineteen minutes before the margin, and so for ten (the cap) at most.
+        let life = Answers::life_of(&info("https://a.example/4", Some(now + 30 * 60)), now).unwrap();
+        assert!(life <= Duration::from_secs(19 * 60), "{life:?}");
+        assert_eq!(life, ANSWER_KEPT_UNKNOWN_LENGTH);
+        // Twelve minutes left: a minute of it is kept, no more.
+        let life = Answers::life_of(&info("https://a.example/5", Some(now + 12 * 60)), now).unwrap();
+        assert!(life <= Duration::from_secs(60) && life > Duration::from_secs(50), "{life:?}");
     }
 
     #[test]

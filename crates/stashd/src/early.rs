@@ -9,7 +9,8 @@
 //! written to disk, and nothing of a stream's address or token is ever logged.
 //!
 //! Fetching ahead is kept small: only a few fetches run at once (when busy, a song is not warmed), a newer song's
-//! warm-up stops an older one's reads, and each fetch is given up on after [`FETCH_LIMIT`].
+//! warm-up stops the reads of songs older than the one before it (the song playing and the one after it are both
+//! kept going), and each fetch is given up on after [`FETCH_LIMIT`].
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -40,8 +41,12 @@ const FIRST_PIECES: usize = 3;
 const FETCH_LIMIT: Duration = Duration::from_secs(20);
 /// How long the engine's request waits for a piece that is on its way before it asks the server itself.
 const WAIT_FOR: Duration = Duration::from_secs(10);
-/// How many early fetches run at once; a song is not warmed while that many are.
-const MOST_IN_FLIGHT: usize = 6;
+/// How many early fetches of the songs that still count (see [`Early::superseded`]: the song playing and the next, a
+/// playlist and three pieces each) run at once; a song is not warmed while that many are.
+const MOST_IN_FLIGHT: usize = 8;
+/// How many early fetches run at once, whichever song they are for (a fetch of an abandoned song ends as soon as it
+/// next looks, but a slow server can hold it a while): the most threads this takes.
+const MOST_THREADS: usize = 12;
 /// How much of a body is read before the song's turn is looked at again.
 const CHUNK: usize = 64 * 1024;
 
@@ -138,12 +143,21 @@ impl Drop for Ticket {
     }
 }
 
-/// One early fetch running (counted against [`MOST_IN_FLIGHT`] until it is dropped).
-struct Flight(Arc<Early>);
+/// One early fetch running, for the warm-up `song` (counted until it is dropped, whatever ends it).
+struct Flight {
+    early: Arc<Early>,
+    song: u64,
+}
 
 impl Drop for Flight {
     fn drop(&mut self) {
-        self.0.in_flight.fetch_sub(1, Ordering::AcqRel);
+        let mut flights = self.early.flights.lock().unwrap();
+        if let Some(n) = flights.get_mut(&self.song) {
+            *n -= 1;
+            if *n == 0 {
+                flights.remove(&self.song);
+            }
+        }
     }
 }
 
@@ -155,7 +169,9 @@ pub(crate) struct Early {
     /// Counts what was fetched ahead (for the tests, and the notes).
     fetched: AtomicUsize,
     /// How many early fetches are running.
-    in_flight: AtomicUsize,
+    flights: Mutex<HashMap<u64, usize>>,
+    /// How long one early fetch may take.
+    fetch_limit: Duration,
     /// Which song's warm-up is the newest: an older one stops reading when a newer one starts.
     generation: AtomicU64,
 }
@@ -184,7 +200,8 @@ impl Early {
             slots: Mutex::new(HashMap::new()),
             kept_for,
             fetched: AtomicUsize::new(0),
-            in_flight: AtomicUsize::new(0),
+            flights: Mutex::new(HashMap::new()),
+            fetch_limit: FETCH_LIMIT,
             generation: AtomicU64::new(0),
         }
     }
@@ -207,15 +224,30 @@ impl Early {
         self.held(&self.slots.lock().unwrap())
     }
 
-    /// Takes a place among the running fetches: `None` when [`MOST_IN_FLIGHT`] are running.
-    fn flight(self: &Arc<Self>) -> Option<Flight> {
-        let taken = self
-            .in_flight
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < MOST_IN_FLIGHT).then_some(n + 1)
-            })
-            .is_ok();
-        taken.then(|| Flight(Arc::clone(self)))
+    /// Takes a place among the running fetches for the warm-up `song`: `None` when [`MOST_IN_FLIGHT`] fetches of the
+    /// songs that still count are running, or [`MOST_THREADS`] of any.
+    fn flight(self: &Arc<Self>, song: u64) -> Option<Flight> {
+        let mut flights = self.flights.lock().unwrap();
+        let total: usize = flights.values().sum();
+        let counting: usize = flights
+            .iter()
+            .filter(|(older, _)| !self.superseded(**older))
+            .map(|(_, n)| n)
+            .sum();
+        if total >= MOST_THREADS || counting >= MOST_IN_FLIGHT {
+            return None;
+        }
+        *flights.entry(song).or_insert(0) += 1;
+        Some(Flight {
+            early: Arc::clone(self),
+            song,
+        })
+    }
+
+    /// How many fetches are running.
+    #[cfg(test)]
+    fn running(&self) -> usize {
+        self.flights.lock().unwrap().values().sum()
     }
 
     /// The bytes the store holds: what arrived, and the length of what is on its way.
@@ -324,18 +356,19 @@ impl Early {
 
     /// Starts fetching the first pieces of the song whose playlist is at `url` (named by an add-on of `reach`), on
     /// threads of their own: the playlist, then, once it is read, the pieces it names first. Not while
-    /// [`MOST_IN_FLIGHT`] fetches are running. An older song's fetches that have not finished are given up on.
+    /// [`MOST_IN_FLIGHT`] fetches are running. The warm-up is marked newest first, so even one that is refused for
+    /// want of room gives up the fetches of the songs before the last one.
     pub(crate) fn warm(self: &Arc<Self>, url: &Url, reach: Reach) {
         let Some(key) = key_of(url.as_str(), reach) else {
             return;
         };
-        let Some(flight) = self.flight() else {
+        let song = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let Some(flight) = self.flight(song) else {
             return;
         };
         let Some(ticket) = self.expect(&key) else {
             return;
         };
-        let song = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let early = Arc::clone(self);
         let asked = url.to_string();
         // A thread that cannot start drops the closure, and with it the ticket: the slot is let go and the engine asks
@@ -345,9 +378,10 @@ impl Early {
             .spawn(move || early.warm_playlist(&asked, reach, song, ticket, flight));
     }
 
-    /// Whether a newer song's warm-up has begun since `song`'s.
+    /// Whether `song`'s warm-up is given up on: two newer ones have begun since. The one before the newest is the song
+    /// that is playing when the look-ahead warms the next, and it is not abandoned.
     fn superseded(&self, song: u64) -> bool {
-        self.generation.load(Ordering::Acquire) != song
+        self.generation.load(Ordering::Acquire) > song.saturating_add(1)
     }
 
     fn warm_playlist(
@@ -387,7 +421,7 @@ impl Early {
             let Some(piece_key) = key_of(url.as_str(), reach) else {
                 continue;
             };
-            let Some(flight) = self.flight() else {
+            let Some(flight) = self.flight(song) else {
                 break;
             };
             if let Some(piece_ticket) = self.expect(&piece_key) {
@@ -422,6 +456,16 @@ impl Early {
         }
     }
 
+    /// Counts the `n` bytes that are to come to `slot` against what the store may hold, from now on. Finished pieces
+    /// (of songs played already) make room first, the oldest going first; the answer is no only when what is on its
+    /// way alone is more than the store may hold.
+    fn admit(&self, slot: &Slot, n: usize) -> bool {
+        let mut slots = self.slots.lock().unwrap();
+        slot.reserved.store(n, Ordering::Relaxed);
+        self.tidy(&mut slots);
+        self.held(&slots) <= MOST_BYTES
+    }
+
     /// `url` read whole through the stream agents, for `slot` of the warm-up `song`: `None` when it does not answer in
     /// time, answers with anything but its content, is larger than `most` or than the store may hold, or a newer song's
     /// warm-up began meanwhile.
@@ -437,19 +481,17 @@ impl Early {
             return None;
         }
         let mut upstream =
-            downloads::open_stream_within(url, reach, None, Some(FETCH_LIMIT)).ok()?;
+            downloads::open_stream_within(url, reach, None, Some(self.fetch_limit)).ok()?;
         if upstream.status != 200
             || upstream.encoded
             || upstream.length.is_some_and(|n| n == 0 || n > most as u64)
         {
             return None;
         }
-        if let Some(n) = upstream.length {
-            // Counted against what the store may hold from now, while it is on its way.
-            slot.reserved.store(n as usize, Ordering::Relaxed);
-            if self.held(&self.slots.lock().unwrap()) > MOST_BYTES {
-                return None;
-            }
+        if let Some(n) = upstream.length
+            && !self.admit(slot, n as usize)
+        {
+            return None;
         }
         let mut bytes = Vec::with_capacity(upstream.length.unwrap_or(0).min(most as u64) as usize);
         let mut chunk = vec![0u8; CHUNK];
@@ -496,7 +538,7 @@ impl Early {
 mod tests {
     use super::*;
 
-    fn piece(text: &str) -> Piece {
+    pub(super) fn piece(text: &str) -> Piece {
         Piece {
             url: "https://cdn.example/x".into(),
             status: 200,
@@ -703,6 +745,27 @@ mod warm_tests {
                         }
                         let path = first.split_whitespace().nth(1).unwrap_or("/").to_string();
                         *counted.lock().unwrap().entry(path.clone()).or_insert(0) += 1;
+                        if path.starts_with("/redir/") {
+                            let answer = "HTTP/1.1 302 Found\r\nLocation: /m/song.mpd\r\nContent-Length: 0\r\n\r\n";
+                            if writer.write_all(answer.as_bytes()).is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        if path.starts_with("/trickle/") {
+                            // The headers at once, then a byte every 100 ms.
+                            let head = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nContent-Type: application/dash+xml\r\n\r\n";
+                            if writer.write_all(head.as_bytes()).is_err() {
+                                return;
+                            }
+                            for _ in 0..100 {
+                                std::thread::sleep(Duration::from_millis(100));
+                                if writer.write_all(b"<").is_err() {
+                                    return;
+                                }
+                            }
+                            return;
+                        }
                         // A playlist under /slow/ is slow to be answered.
                         if path.starts_with("/slow/") && path.ends_with(".mpd") {
                             std::thread::sleep(Duration::from_millis(300));
@@ -809,12 +872,27 @@ mod warm_tests {
         );
     }
 
+    /// A fetch that is running for the warm-up `song`, as far as the cap can tell.
+    fn busy(early: &Arc<Early>, song: u64, n: usize) -> Vec<Flight> {
+        (0..n).map(|_| early.flight(song).unwrap()).collect()
+    }
+
+    fn wait_for_none_running(early: &Early) {
+        for _ in 0..100 {
+            if early.running() == 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn a_song_is_not_warmed_while_the_most_fetches_are_running() {
         let (base, hits) = server();
         let early = Arc::new(Early::new());
         let playlist = Url::parse(&format!("{base}/m/song.mpd")).unwrap();
-        early.in_flight.store(MOST_IN_FLIGHT, Ordering::SeqCst);
+        // The most that count are running (for the song before this one, which still counts).
+        let running = busy(&early, 0, MOST_IN_FLIGHT);
         early.warm(&playlist, Reach::Here);
         assert_eq!(early.len(), 0);
         std::thread::sleep(Duration::from_millis(100));
@@ -822,8 +900,10 @@ mod warm_tests {
             hits.lock().unwrap().is_empty(),
             "nothing was asked of the server"
         );
+        // The refused warm-up was still marked newest: the generation moved on.
+        assert_eq!(early.generation.load(Ordering::SeqCst), 1);
         // A place free, and it is warmed; the places taken are given back when the fetches end.
-        early.in_flight.store(0, Ordering::SeqCst);
+        drop(running);
         early.warm(&playlist, Reach::Here);
         assert!(early.get(playlist.as_str(), None, Reach::Here).is_some());
         for n in 0..3 {
@@ -833,34 +913,179 @@ mod warm_tests {
                     .is_some()
             );
         }
-        for _ in 0..50 {
-            if early.in_flight.load(Ordering::SeqCst) == 0 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(early.in_flight.load(Ordering::SeqCst), 0);
+        wait_for_none_running(&early);
+        assert_eq!(early.running(), 0);
     }
 
     #[test]
-    fn a_newer_song_stops_an_older_one_s_reads() {
+    fn fetches_of_abandoned_songs_do_not_hold_the_cap_but_the_threads_are_limited() {
+        let early = Arc::new(Early::new());
+        // Two newer warm-ups have begun: song 1's fetches no longer count against the cap...
+        early.generation.store(5, Ordering::SeqCst);
+        let old = busy(&early, 1, MOST_IN_FLIGHT);
+        assert!(early.flight(5).is_some());
+        // ...until the threads themselves are as many as may run.
+        let more = busy(&early, 1, MOST_THREADS - MOST_IN_FLIGHT);
+        assert!(early.flight(5).is_none());
+        drop((old, more));
+        assert!(early.flight(5).is_some());
+    }
+
+    #[test]
+    fn a_newer_song_stops_the_reads_of_songs_before_the_one_that_is_playing() {
         let (base, hits) = server();
         let early = Arc::new(Early::new());
-        let older = Url::parse(&format!("{base}/slow/song.mpd")).unwrap();
-        let newer = Url::parse(&format!("{base}/m/song.mpd")).unwrap();
-        early.warm(&older, Reach::Here);
-        early.warm(&newer, Reach::Here);
-        assert!(early.get(newer.as_str(), None, Reach::Here).is_some());
-        assert!(
-            early
-                .get(&format!("{base}/m/i/0.mp4"), None, Reach::Here)
-                .is_some()
-        );
-        // The older song is given up on: none of its pieces is ever asked for.
-        assert!(early.get(older.as_str(), None, Reach::Here).is_none());
+        let oldest = Url::parse(&format!("{base}/slow/song.mpd")).unwrap();
+        let playing = Url::parse(&format!("{base}/m/song.mpd")).unwrap();
+        let next = Url::parse(&format!("{base}/n/song.mpd")).unwrap();
+        early.warm(&oldest, Reach::Here);
+        early.warm(&playing, Reach::Here);
+        // The look-ahead warms the next song: the one playing is not abandoned, the one before it is.
+        early.warm(&next, Reach::Here);
+        for url in [&playing, &next] {
+            assert!(early.get(url.as_str(), None, Reach::Here).is_some());
+        }
+        for (dir, n) in [("m", 0), ("m", 2), ("n", 0), ("n", 2)] {
+            assert!(
+                early
+                    .get(&format!("{base}/{dir}/i/{n}.mp4"), None, Reach::Here)
+                    .is_some(),
+                "{dir}/{n}"
+            );
+        }
+        // The oldest song is given up on: none of its pieces is ever asked for.
+        assert!(early.get(oldest.as_str(), None, Reach::Here).is_none());
         std::thread::sleep(Duration::from_millis(200));
         let hits = hits.lock().unwrap();
         assert!(!hits.keys().any(|p| p.starts_with("/slow/i/")), "{hits:?}");
-        assert_eq!(early.len(), 4);
+        assert_eq!(early.len(), 8);
+    }
+
+    #[test]
+    fn a_slow_body_is_given_up_on_at_the_limit_and_its_place_is_given_back() {
+        let (base, _) = server();
+        let mut store = Early::new();
+        store.fetch_limit = Duration::from_millis(400);
+        let early = Arc::new(store);
+        let began = Instant::now();
+        // The playlist's headers come at once, its body a byte at a time for ten seconds.
+        let playlist = Url::parse(&format!("{base}/trickle/song.mpd")).unwrap();
+        early.warm(&playlist, Reach::Here);
+        assert!(early.get(playlist.as_str(), None, Reach::Here).is_none());
+        assert!(
+            began.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            began.elapsed()
+        );
+        wait_for_none_running(&early);
+        assert_eq!(early.running(), 0);
+        assert_eq!(early.len(), 0);
+    }
+
+    #[test]
+    fn a_read_in_progress_is_given_up_when_the_song_is_abandoned() {
+        let (base, _) = server();
+        let early = Arc::new(Early::new());
+        let began = Instant::now();
+        let trickling = Url::parse(&format!("{base}/trickle/song.mpd")).unwrap();
+        early.warm(&trickling, Reach::Here);
+        std::thread::sleep(Duration::from_millis(300));
+        // Two songs after it: its body is being read when it is given up on.
+        early.warm(
+            &Url::parse(&format!("{base}/m/song.mpd")).unwrap(),
+            Reach::Here,
+        );
+        early.warm(
+            &Url::parse(&format!("{base}/n/song.mpd")).unwrap(),
+            Reach::Here,
+        );
+        assert!(early.get(trickling.as_str(), None, Reach::Here).is_none());
+        assert!(
+            began.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_fetch_that_fails_gives_back_its_place() {
+        let (base, _) = server();
+        let early = Arc::new(Early::new());
+        // The server has no such playlist (404).
+        let playlist = Url::parse(&format!("{base}/missing/nothing")).unwrap();
+        early.warm(&playlist, Reach::Here);
+        assert!(early.get(playlist.as_str(), None, Reach::Here).is_none());
+        wait_for_none_running(&early);
+        assert_eq!(early.running(), 0);
+        assert_eq!(early.len(), 0);
+        // And one that panics after its place was taken: the place and the slot go with the thread.
+        let flight = early.flight(7).unwrap();
+        let key = key_of("https://cdn.example/panics", Reach::Internet).unwrap();
+        let ticket = early.expect(&key).unwrap();
+        let ended = std::thread::spawn(move || {
+            let _held = (flight, ticket);
+            panic!("a fetch that goes wrong");
+        })
+        .join();
+        assert!(ended.is_err());
+        assert_eq!(early.running(), 0);
+        assert_eq!(early.len(), 0);
+    }
+
+    #[test]
+    fn a_redirected_playlist_is_kept_under_both_addresses() {
+        let (base, hits) = server();
+        let early = Arc::new(Early::new());
+        let asked = Url::parse(&format!("{base}/redir/song.mpd")).unwrap();
+        early.warm(&asked, Reach::Here);
+        let at_first = early.get(asked.as_str(), None, Reach::Here).unwrap();
+        let landed = format!("{base}/m/song.mpd");
+        let at_last = early.get(&landed, None, Reach::Here).unwrap();
+        assert_eq!(at_first.body, at_last.body);
+        assert_eq!(at_last.url, landed);
+        // Its pieces are those named from where it landed, and each was asked for once.
+        for n in 0..3 {
+            assert!(
+                early
+                    .get(&format!("{base}/m/i/{n}.mp4"), None, Reach::Here)
+                    .is_some()
+            );
+        }
+        let hits = hits.lock().unwrap();
+        assert_eq!(hits.get("/m/song.mpd"), Some(&1));
+    }
+
+    #[test]
+    fn a_full_store_of_old_pieces_still_takes_a_new_song_s() {
+        let early = Arc::new(Early::new());
+        let three_mb = "x".repeat(3 * 1024 * 1024);
+        // An old song's pieces fill the store...
+        for n in 0..8 {
+            early.put(
+                &format!("https://cdn.example/old{n}"),
+                Reach::Internet,
+                tests::piece(&three_mb),
+            );
+        }
+        assert_eq!(early.bytes(), MOST_BYTES);
+        // ...and a hi-res song's 8 MB piece is let in: the oldest finished pieces make room.
+        let key = key_of("https://cdn.example/new0", Reach::Internet).unwrap();
+        let ticket = early.expect(&key).unwrap();
+        assert!(early.admit(&ticket.slot, 8 * 1024 * 1024));
+        assert!(early.bytes() <= MOST_BYTES);
+        assert!(
+            early
+                .get("https://cdn.example/old7", None, Reach::Internet)
+                .is_some()
+        );
+        assert!(
+            early
+                .get("https://cdn.example/old0", None, Reach::Internet)
+                .is_none()
+        );
+        // What is on its way alone being more than the store may hold is refused.
+        let other = key_of("https://cdn.example/new1", Reach::Internet).unwrap();
+        let second = early.expect(&other).unwrap();
+        assert!(!early.admit(&second.slot, MOST_BYTES));
     }
 }
