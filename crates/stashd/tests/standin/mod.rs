@@ -59,6 +59,30 @@ pub struct SpaceS {
     pub account: Option<SpaceAccount>,
     /// Old-key data on the server (a log not compacted yet): a rotation without a snapshot then sets `compactDue`.
     pub old_data: bool,
+    /// The mirror log (the Worker's `space.js`): seq numbers never go back; compaction deletes rows up to the snapshot's `uptoSeq`.
+    pub log: Vec<LogRow>,
+    pub head: i64,
+    pub snapshot: Option<Snap>,
+    /// A snapshot being uploaded in parts.
+    pub staged: Option<Snap>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LogRow {
+    pub seq: i64,
+    pub device: String,
+    pub epoch: i64,
+    pub server_at: i64,
+    pub env: Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct Snap {
+    pub upto_seq: i64,
+    pub epoch: i64,
+    pub count: usize,
+    /// Part number to envelope.
+    pub parts: BTreeMap<usize, Value>,
 }
 
 impl SpaceS {
@@ -118,6 +142,9 @@ pub struct World {
     pub slow: Vec<(String, String, u64)>,
     /// The account routes (step 5's): their state.
     pub accounts: accounts::Accounts,
+    /// Log entries per page (`GET .../log/after`; the Worker's is 200) and batches before `409 compact` (its is 2,000).
+    pub log_page: usize,
+    pub log_limit: i64,
 }
 
 impl Default for World {
@@ -131,6 +158,8 @@ impl Default for World {
             lost: Vec::new(),
             slow: Vec::new(),
             accounts: accounts::Accounts::default(),
+            log_page: 200,
+            log_limit: 2000,
         }
     }
 }
@@ -346,6 +375,7 @@ fn route(w: &mut World, req: &SyncRequest<'_>, t: i64) -> (Answer, Vec<Effect>) 
         None => (rest.to_string(), String::new()),
     };
     let caller = presented(req.auth);
+    let (log_page, log_limit) = (w.log_page, w.log_limit);
     let Some(sp) = w.spaces.get_mut(&sid) else { return (fail(401, "revoked", json!({})), Vec::new()) };
     let Some(me) = caller.and_then(|(id, hash)| sp.device(&id).filter(|d| d.token_hash == hash).map(|d| d.id.clone())) else {
         return (fail(401, "revoked", json!({})), Vec::new());
@@ -360,8 +390,8 @@ fn route(w: &mut World, req: &SyncRequest<'_>, t: i64) -> (Answer, Vec<Effect>) 
                 "epoch": sp.epoch,
                 "rotationDue": sp.rotation_due,
                 "compactDue": sp.compact_due,
-                "head": 0,
-                "snapshot": null,
+                "head": sp.head,
+                "snapshot": sp.snapshot.as_ref().map(|s| json!({ "uptoSeq": s.upto_seq, "parts": s.count, "epoch": s.epoch })),
                 "devices": devices_of(sp),
                 "serverTime": t,
             });
@@ -423,6 +453,76 @@ fn route(w: &mut World, req: &SyncRequest<'_>, t: i64) -> (Answer, Vec<Effect>) 
             (ok(json!({ "serverAt": at })), Vec::new())
         }
         ("POST", "/rotate") => rotate(sp, &sid, &me, &body, t),
+        ("GET", r) if r.starts_with("/log/after/") => {
+            let Ok(after) = r["/log/after/".len()..].parse::<i64>() else { return (fail(400, "bad_request", json!({})), Vec::new()) };
+            if after < sp.snapshot.as_ref().map(|s| s.upto_seq).unwrap_or(0) {
+                return (fail(409, "snapshot", json!({})), Vec::new());
+            }
+            let rows: Vec<&LogRow> = sp.log.iter().filter(|r| r.seq > after).collect();
+            let page: Vec<Value> = rows
+                .iter()
+                .take(log_page)
+                .map(|r| json!({ "seq": r.seq, "device": r.device, "serverAt": r.server_at, "env": r.env }))
+                .collect();
+            let more = rows.len() > page.len();
+            (ok(json!({ "entries": page, "head": sp.head, "more": more })), Vec::new())
+        }
+        ("POST", "/log") => {
+            if sealed_write_due {
+                return (fail(409, "rotation_due", json!({})), Vec::new());
+            }
+            if body["env"]["e"].as_i64() != Some(sp.epoch) {
+                return (fail(409, "epoch", json!({ "epoch": sp.epoch })), Vec::new());
+            }
+            if sp.compact_due || sp.head - sp.snapshot.as_ref().map(|s| s.upto_seq).unwrap_or(0) >= log_limit {
+                return (fail(409, "compact", json!({})), Vec::new());
+            }
+            let seq = sp.head + 1;
+            sp.head = seq;
+            sp.log.push(LogRow { seq, device: me.clone(), epoch: sp.epoch, server_at: t, env: body["env"].clone() });
+            (Answer { status: 201, body: json!({ "seq": seq, "serverAt": t }), retry_after: None }, Vec::new())
+        }
+        ("PUT", r) if r.starts_with("/snapshot/") => {
+            let nums: Vec<i64> = r["/snapshot/".len()..].split('/').filter_map(|x| x.parse().ok()).collect();
+            let [upto, part, count] = nums[..] else { return (fail(400, "bad_request", json!({})), Vec::new()) };
+            if sealed_write_due {
+                return (fail(409, "rotation_due", json!({})), Vec::new());
+            }
+            if body["env"]["e"].as_i64() != Some(sp.epoch) {
+                return (fail(409, "epoch", json!({ "epoch": sp.epoch })), Vec::new());
+            }
+            if upto > sp.head {
+                return (fail(400, "bad_request", json!({})), Vec::new());
+            }
+            if upto < sp.snapshot.as_ref().map(|s| s.upto_seq).unwrap_or(0) || (sp.compact_due && upto != sp.head) {
+                return (fail(409, "stale", json!({})), Vec::new());
+            }
+            let (part, count) = (part as usize, count as usize);
+            let fresh = sp.staged.as_ref().is_none_or(|s| s.upto_seq != upto || s.count != count || s.epoch != sp.epoch);
+            if fresh {
+                sp.staged = Some(Snap { upto_seq: upto, epoch: sp.epoch, count, parts: BTreeMap::new() });
+            }
+            let staged = sp.staged.as_mut().expect("staged");
+            staged.parts.insert(part, body["env"].clone());
+            if staged.parts.len() < count {
+                return (ok(json!({ "complete": false })), Vec::new());
+            }
+            sp.snapshot = sp.staged.take();
+            sp.log.retain(|r| r.seq > upto);
+            sp.compact_due = false;
+            sp.old_data = false;
+            (ok(json!({ "complete": true })), Vec::new())
+        }
+        ("GET", r) if r.starts_with("/snapshot/") => {
+            let part: usize = r["/snapshot/".len()..].parse().unwrap_or(usize::MAX);
+            match sp.snapshot.as_ref().and_then(|s| s.parts.get(&part).map(|env| (s, env))) {
+                Some((s, env)) => (
+                    ok(json!({ "uptoSeq": s.upto_seq, "part": part, "count": s.count, "epoch": s.epoch, "env": env })),
+                    Vec::new(),
+                ),
+                None => (fail(404, "not_found", json!({})), Vec::new()),
+            }
+        }
         _ => (fail(404, "not_found", json!({})), Vec::new()),
     }
 }
@@ -472,7 +572,18 @@ fn rotate(sp: &mut SpaceS, sid: &str, me: &str, body: &Value, t: i64) -> (Answer
     }
     sp.epoch = epoch;
     sp.rotation_due = false;
-    sp.compact_due = sp.old_data && body.get("snapshot").is_none();
+    // The old-key log and snapshot stay until a snapshot under the new key lands (inline here, or uploaded: compactDue).
+    let old_data = sp.old_data || !sp.log.is_empty() || sp.snapshot.is_some();
+    match body.get("snapshot").filter(|s| !s.is_null()) {
+        Some(snap) => {
+            let upto = snap["uptoSeq"].as_i64().unwrap_or(0);
+            let parts: BTreeMap<usize, Value> = snap["parts"].as_array().cloned().unwrap_or_default().into_iter().enumerate().collect();
+            sp.snapshot = Some(Snap { upto_seq: upto, epoch, count: parts.len(), parts });
+            sp.log.retain(|r| r.seq > upto);
+            sp.compact_due = false;
+        }
+        None => sp.compact_due = old_data,
+    }
     for (id, b) in env {
         sp.envelopes.insert((id.clone(), epoch), b.clone());
     }

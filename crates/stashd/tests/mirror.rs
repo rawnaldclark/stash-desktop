@@ -1,0 +1,556 @@
+//! Stash accounts' mirror between computers (`stashd/src/mirror.rs`, stash-core `link/mirror/engine.rs`), against the stand-in
+//! sync service (`tests/standin`), with the real crypto: two test cores mirror likes, plays and playlists; a delete goes from
+//! every device; the first-merge question and its three answers; a rotation by the computer and the snapshot after it; a gap;
+//! the unlikes held back; a library copy put back.
+
+mod standin;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use md5::Digest;
+use serde_json::{Value, json};
+use stash_core::Library;
+use stash_core::import::Song;
+use stash_core::link::account::open_account_key;
+use stash_core::link::crypto::{Envelope, data_key, open, place, seal};
+use stash_core::link::mirror::song::song_in;
+use stash_core::link::mirror::wire::{MirrorOp, ops_doc, read_ops};
+
+use standin::harness::{account_key, core, core_cut, get, post, scratch};
+use standin::{LogRow, Peer, Standin};
+
+const PASSWORD: &str = "tulip-lantern-42";
+/// Plays are dated before the stand-in's clock starts (1_760_000_000_000).
+const PLAYED: i64 = 1_759_990_000_000;
+
+fn sync(base: &str) -> Value {
+    let (status, v) = post(base, "/api/mirror/sync", json!({}));
+    assert_eq!(status, 200, "{v}");
+    v
+}
+
+/// Runs the mirror until it reports done (the background run may hold it a moment).
+fn synced(base: &str) -> Value {
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let v = sync(base);
+        if v["outcome"] == "done" || Instant::now() > until {
+            assert_eq!(v["outcome"], "done", "{v}");
+            return v;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A scratch library with these songs liked (in order, the first liked first), these playlists and these plays.
+fn seeded(dir: &Path, liked: &[&str], playlists: &[(&str, &[&str])], plays: &[(&str, i64)]) {
+    let mut library = Library::open(&dir.join("library.db")).unwrap();
+    let id = |library: &mut Library, title: &str| {
+        library.adopt(&Song { title: title.into(), artist: "The Band".into(), duration_ms: Some(200_000), ..Song::default() }).unwrap()
+    };
+    for (i, t) in liked.iter().enumerate() {
+        let row = id(&mut library, t);
+        library.set_liked(row, true, 1_000 + i as i64).unwrap();
+    }
+    for (name, songs) in playlists {
+        let pl = library.create_playlist(name, 1_000).unwrap();
+        let rows: Vec<i64> = songs.iter().map(|t| id(&mut library, t)).collect();
+        library.add_to_playlist(pl, &rows, 1_000).unwrap();
+    }
+    for (t, at) in plays {
+        let row = id(&mut library, t);
+        library.record_play(row, *at).unwrap();
+    }
+}
+
+fn lib(dir: &Path) -> Library {
+    Library::open(&dir.join("library.db")).unwrap()
+}
+
+fn liked(dir: &Path) -> Vec<String> {
+    let mut t: Vec<String> = lib(dir).mirror_liked().unwrap().into_iter().map(|(_, s)| s.title).collect();
+    t.sort();
+    t
+}
+
+fn playlist_named(dir: &Path, name: &str) -> Option<Vec<String>> {
+    let library = lib(dir);
+    let p = library.playlists().unwrap().into_iter().find(|p| p.name == name)?;
+    Some(library.mirror_playlist(p.id).unwrap()?.items.into_iter().map(|s| s.title).collect())
+}
+
+fn titles(xs: &[&str]) -> Vec<String> {
+    let mut v: Vec<String> = xs.iter().map(|s| s.to_string()).collect();
+    v.sort();
+    v
+}
+
+fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < until {
+        if ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("never: {what}");
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+}
+
+/// A computer whose account `name` is made on it after its library is seeded: its folder, address and space.
+fn made(group: &str, standin: &Arc<Standin>, name: &str, seed: impl FnOnce(&Path)) -> (PathBuf, String, String) {
+    let dir = scratch("mirror", group);
+    seed(&dir);
+    let base = core(&dir, standin);
+    let (status, view) = post(&base, "/api/account/create", json!({ "name": name, "password": PASSWORD, "share": true }));
+    assert_eq!(status, 200, "{view}");
+    let sid = standin.world().accounts.by_name[name].space_id.clone();
+    (dir, base, sid)
+}
+
+/// Another computer signed in to `name`, its library seeded first.
+fn signed_in(group: &str, standin: &Arc<Standin>, name: &str, seed: impl FnOnce(&Path)) -> (PathBuf, String) {
+    let dir = scratch("mirror", group);
+    seed(&dir);
+    let base = core(&dir, standin);
+    let (status, view) = post(&base, "/api/account/signin", json!({ "name": name, "password": PASSWORD }));
+    assert_eq!(status, 200, "{view}");
+    (dir, base)
+}
+
+/// The space key the account's envelope opens to now: `(k, epoch)`.
+fn space_key(standin: &Standin, name: &str) -> (Vec<u8>, i64) {
+    let account = account_key(standin, name, PASSWORD);
+    let sid = standin.world().accounts.by_name[name].space_id.clone();
+    let sp = standin.space(&sid);
+    let env = sp.envelopes.get(&("acct".to_string(), sp.epoch)).cloned().expect("the account's envelope");
+    let o = open_account_key(&env, &sid, &account).unwrap();
+    (o.k.to_vec(), o.epoch)
+}
+
+/// Every op in the log as the other devices read it: `(writer, op)`, in log order.
+fn log_ops(standin: &Standin, sid: &str, k: &[u8]) -> Vec<(String, MirrorOp)> {
+    let sp = standin.space(sid);
+    let key = data_key(k, sid);
+    let mut out = Vec::new();
+    for row in &sp.log {
+        let env: Envelope = serde_json::from_value(row.env.clone()).unwrap();
+        let Ok(doc) = open(&key, sid, place::LOG, &env) else { continue };
+        let (device, ops) = read_ops(&doc, 0).unwrap();
+        out.extend(ops.into_iter().map(|o| (device.clone(), o)));
+    }
+    out
+}
+
+fn like_ops(ops: &[(String, MirrorOp)]) -> (usize, usize) {
+    let on = ops.iter().filter(|(_, o)| matches!(o, MirrorOp::Like { on: true, .. })).count();
+    let off = ops.iter().filter(|(_, o)| matches!(o, MirrorOp::Like { on: false, .. })).count();
+    (on, off)
+}
+
+fn playlist_id(base: &str, name: &str) -> i64 {
+    let (_, rows) = get(base, "/api/playlists");
+    rows["rows"].as_array().unwrap().iter().find(|p| p["name"] == name).unwrap()["id"].as_i64().unwrap()
+}
+
+// ------------------------------------------------------------------------------------------------ two computers
+
+#[test]
+fn two_computers_mirror_likes_plays_and_playlists_both_ways_and_a_delete_goes_from_both() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("two-a", &standin, "mirror_two", |d| {
+        seeded(d, &["Alpha", "Beta"], &[("Road trip", &["Alpha", "Gamma"])], &[("Alpha", PLAYED)])
+    });
+    synced(&a);
+    let (b_dir, b) = signed_in("two-b", &standin, "mirror_two", |_| {});
+    synced(&b);
+
+    // What the first computer had is on the second: its likes, its playlist with its songs, its play in History.
+    assert_eq!(liked(&b_dir), titles(&["Alpha", "Beta"]));
+    assert_eq!(playlist_named(&b_dir, "Road trip"), Some(vec!["Alpha".to_string(), "Gamma".to_string()]));
+    let (_, history) = get(&b, "/api/history/mirrored?offset=0&limit=10");
+    let rows = history["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{history}");
+    assert_eq!((rows[0]["title"].as_str(), rows[0]["playedAtMs"].as_i64()), (Some("Alpha"), Some(PLAYED)));
+    assert!(rows[0]["deviceName"].as_str().unwrap().starts_with("Stash on"), "named as the computer it came from");
+    // Never the second computer's own play: not in its plays, its play counts or its statistics.
+    let (_, own) = get(&b, "/api/history?offset=0&limit=10");
+    assert!(own["rows"].as_array().unwrap().is_empty());
+    let (_, stats) = get(&b, "/api/stats");
+    assert_eq!(stats["totals"]["plays"], 0, "{stats}");
+    let counted: i64 = rusqlite::Connection::open(b_dir.join("library.db"))
+        .unwrap()
+        .query_row("SELECT COALESCE(SUM(play_count), 0) + (SELECT COUNT(*) FROM plays) + (SELECT COUNT(*) FROM heard) FROM tracks", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(counted, 0, "no play count, no play, nothing heard here");
+
+    // The second computer likes one more and unlikes one, edits the playlist; the first takes all of it.
+    let gamma = lib(&b_dir).search("Gamma", 1).unwrap()[0].id;
+    let beta = lib(&b_dir).search("Beta", 1).unwrap()[0].id;
+    post(&b, "/api/tracks/like", json!({ "id": gamma, "liked": true }));
+    post(&b, "/api/tracks/like", json!({ "id": beta, "liked": false }));
+    let road = playlist_id(&b, "Road trip");
+    post(&b, &format!("/api/playlists/{road}/rename"), json!({ "name": "Road trip 2" }));
+    synced(&b);
+    synced(&a);
+    assert_eq!(liked(&a_dir), titles(&["Alpha", "Gamma"]));
+    assert_eq!(playlist_named(&a_dir, "Road trip 2"), Some(vec!["Alpha".to_string(), "Gamma".to_string()]));
+
+    // Nothing was sent twice: one like per song the first time, then exactly the two changes.
+    let (k, _) = space_key(&standin, "mirror_two");
+    let ops = log_ops(&standin, &sid, &k);
+    assert_eq!(like_ops(&ops), (3, 1), "Alpha, Beta, then Gamma on and Beta off");
+    synced(&a);
+    synced(&b);
+    assert_eq!(like_ops(&log_ops(&standin, &sid, &k)), (3, 1), "runs with nothing new send nothing");
+
+    // Deleted on the first computer: gone from every device.
+    let road_a = playlist_id(&a, "Road trip 2");
+    let (_, removal) = get(&a, &format!("/api/mirror/removal/{road_a}"));
+    assert_eq!(removal, json!({ "how": "allDevices", "send": true }));
+    let (status, _) = post(&a, &format!("/api/playlists/{road_a}/delete"), json!({}));
+    assert_eq!(status, 200);
+    assert!(playlist_named(&a_dir, "Road trip 2").is_none());
+    synced(&a);
+    synced(&b);
+    assert!(playlist_named(&b_dir, "Road trip 2").is_none(), "deleted on the second computer too");
+    // The songs stay in both libraries.
+    assert!(!lib(&b_dir).search("Gamma", 1).unwrap().is_empty());
+}
+
+#[test]
+fn a_computer_s_own_new_playlist_and_a_play_reach_the_other() {
+    let standin = Standin::new();
+    let (a_dir, a, _) = made("new-a", &standin, "mirror_new", |d| seeded(d, &["One"], &[], &[]));
+    synced(&a);
+    let (b_dir, b) = signed_in("new-b", &standin, "mirror_new", |d| seeded(d, &[], &[("Night drive", &["Two"])], &[("Two", PLAYED + 5)]));
+    synced(&b);
+    synced(&a);
+    assert_eq!(playlist_named(&a_dir, "Night drive"), Some(vec!["Two".to_string()]));
+    let (_, history) = get(&a, "/api/history/mirrored?offset=0&limit=10");
+    assert_eq!(history["rows"][0]["title"], "Two");
+    // The second computer's like list is the first's (nothing there to ask about: it had none).
+    assert_eq!(liked(&b_dir), titles(&["One"]));
+}
+
+// ------------------------------------------------------------------------------------------------ the first merge
+
+#[test]
+fn the_first_merge_asks_when_both_hold_likes_and_each_answer_does_what_it_says() {
+    for (choice, b_after, a_after) in [
+        ("combine", &["Both", "Mine", "Theirs"][..], &["Both", "Mine", "Theirs"][..]),
+        ("theirs", &["Both", "Theirs"][..], &["Both", "Theirs"][..]),
+        ("mine", &["Both", "Mine"][..], &["Both", "Mine"][..]),
+    ] {
+        let standin = Standin::new();
+        let name = format!("mirror_q_{choice}");
+        let (a_dir, a, _) = made(&format!("q-{choice}-a"), &standin, &name, |d| seeded(d, &["Both", "Theirs"], &[], &[]));
+        synced(&a);
+        let (b_dir, b) = signed_in(&format!("q-{choice}-b"), &standin, &name, |d| seeded(d, &["Both", "Mine"], &[], &[]));
+        let v = synced(&b);
+        // Both sides hold likes the other lacks: asked, with the counts, and nothing changed meanwhile.
+        let q = v["question"].clone();
+        assert_eq!((q["here"].as_u64(), q["there"].as_u64(), q["both"].as_u64(), q["combined"].as_u64()), (Some(2), Some(2), Some(1), Some(3)), "{v}");
+        assert_eq!(liked(&b_dir), titles(&["Both", "Mine"]));
+        let (status, v) = post(
+            &b,
+            "/api/mirror/answer",
+            json!({ "choice": choice, "since": q["since"], "here": q["here"], "there": q["there"], "both": q["both"] }),
+        );
+        assert_eq!(status, 200, "{v}");
+        assert!(v["question"].is_null(), "{v}");
+        assert_eq!(liked(&b_dir), titles(b_after), "{choice} here");
+        synced(&a);
+        assert_eq!(liked(&a_dir), titles(a_after), "{choice} on the other computer");
+    }
+}
+
+#[test]
+fn an_answer_to_counts_that_moved_is_asked_again() {
+    let standin = Standin::new();
+    let (_, a, _) = made("moved-a", &standin, "mirror_moved", |d| seeded(d, &["Both", "Theirs"], &[], &[]));
+    synced(&a);
+    let (b_dir, b) = signed_in("moved-b", &standin, "mirror_moved", |d| seeded(d, &["Both", "Mine"], &[], &[]));
+    let q = synced(&b)["question"].clone();
+    // Liked one more before answering: the counts the answer names no longer hold.
+    let extra = lib(&b_dir).adopt(&Song { title: "Late".into(), artist: "The Band".into(), ..Song::default() }).unwrap();
+    post(&b, "/api/tracks/like", json!({ "id": extra, "liked": true }));
+    let (_, v) = post(&b, "/api/mirror/answer", json!({ "choice": "theirs", "since": q["since"], "here": 2, "there": 2, "both": 1 }));
+    assert_eq!(v["question"]["here"], 3, "{v}");
+    assert_eq!(v["question"]["changedSinceAnswer"], true);
+    assert_eq!(liked(&b_dir), titles(&["Both", "Late", "Mine"]), "nothing taken on the old counts");
+}
+
+// ------------------------------------------------------------------------------------------------ held unlikes
+
+#[test]
+fn a_run_that_would_remove_most_likes_holds_them_for_the_listener() {
+    let standin = Standin::new();
+    let many: Vec<String> = (0..60).map(|i| format!("Song {i:02}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let (a_dir, a, sid) = made("held-a", &standin, "mirror_held", |d| seeded(d, &many, &[], &[]));
+    synced(&a);
+    let (k, _) = space_key(&standin, "mirror_held");
+    // Every like taken off here at once (a library emptied by mistake): held, not sent.
+    {
+        let mut library = lib(&a_dir);
+        for (id, _) in library.mirror_liked().unwrap() {
+            library.set_liked(id, false, 2_000).unwrap();
+        }
+    }
+    let v = synced(&a);
+    assert_eq!(v["heldRemovals"], 60, "{v}");
+    assert_eq!(like_ops(&log_ops(&standin, &sid, &k)).1, 0);
+    // "Keep them": liked here again, nothing goes.
+    let (_, v) = post(&a, "/api/mirror/release", json!({ "send": false }));
+    assert_eq!(v["heldRemovals"], 0, "{v}");
+    assert_eq!(liked(&a_dir).len(), 60);
+    assert_eq!(like_ops(&log_ops(&standin, &sid, &k)).1, 0);
+    // Taken off again and sent on purpose: they go.
+    {
+        let mut library = lib(&a_dir);
+        for (id, _) in library.mirror_liked().unwrap() {
+            library.set_liked(id, false, 3_000).unwrap();
+        }
+    }
+    assert_eq!(synced(&a)["heldRemovals"], 60);
+    let (_, v) = post(&a, "/api/mirror/release", json!({ "send": true }));
+    assert_eq!(v["outcome"], "done", "{v}");
+    assert_eq!(like_ops(&log_ops(&standin, &sid, &k)).1, 60);
+}
+
+// ------------------------------------------------------------------------------------------------ a library copy put back
+
+#[test]
+fn a_library_copy_put_back_catches_up_sends_nothing_twice_and_unlikes_nothing() {
+    let standin = Standin::new();
+    let many: Vec<String> = (0..60).map(|i| format!("Kept {i:02}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let (a_dir, a, sid) = made("restore-a", &standin, "mirror_restore", |d| seeded(d, &many, &[("Mix", &["Kept 00"])], &[]));
+    synced(&a);
+    // The listener's copy of the library, made now (state and all, as `library.before-*` copies are).
+    let copy_dir = scratch("mirror", "restore-copy");
+    {
+        let conn = rusqlite::Connection::open(a_dir.join("library.db")).unwrap();
+        conn.execute("VACUUM INTO ?1", [copy_dir.join("library.db").to_string_lossy()]).unwrap();
+    }
+    // Afterwards, on this computer: 5 more likes, 2 taken off, the playlist edited; all sent.
+    {
+        let mut library = lib(&a_dir);
+        for i in 0..5 {
+            let id = library.adopt(&Song { title: format!("Later {i}"), artist: "The Band".into(), ..Song::default() }).unwrap();
+            library.set_liked(id, true, 5_000 + i).unwrap();
+        }
+        for t in ["Kept 00", "Kept 01"] {
+            let id = library.search(t, 1).unwrap()[0].id;
+            library.set_liked(id, false, 6_000).unwrap();
+        }
+    }
+    let mix = playlist_id(&a, "Mix");
+    let later = lib(&a_dir).search("Later 0", 1).unwrap()[0].id;
+    post(&a, &format!("/api/playlists/{mix}/add"), json!({ "ids": [later] }));
+    synced(&a);
+    let (k, _) = space_key(&standin, "mirror_restore");
+    let before = log_ops(&standin, &sid, &k);
+    let rows_before = standin.space(&sid).log.len();
+    let now_liked = liked(&a_dir);
+    assert_eq!(now_liked.len(), 63);
+
+    // The copy put back (the same link beside it) and opened: it reads its own batches it had not seen and takes them in.
+    for f in ["stash-sync.dat", "phone-link.json"] {
+        if a_dir.join(f).exists() {
+            std::fs::copy(a_dir.join(f), copy_dir.join(f)).unwrap();
+        }
+    }
+    let restored = core(&copy_dir, &standin);
+    let v = synced(&restored);
+    assert_eq!(v["heldRemovals"], 0, "nothing looked like a mass unlike: {v}");
+    assert_eq!(liked(&copy_dir), now_liked, "the likes made and taken off since the copy are here");
+    assert_eq!(playlist_named(&copy_dir, "Mix"), Some(vec!["Kept 00".to_string(), "Later 0".to_string()]));
+    // Not one op went from the copy: no unlike of the 5 newer likes, nothing that was in already.
+    let after = log_ops(&standin, &sid, &k);
+    assert_eq!(after.len(), before.len(), "{} rows before, {} after", rows_before, standin.space(&sid).log.len());
+    assert_eq!(like_ops(&after), like_ops(&before));
+}
+
+// ------------------------------------------------------------------------------------------------ rotation, snapshots, gaps
+
+#[test]
+fn the_computer_rotates_after_a_sign_out_and_writes_the_snapshot_a_new_device_then_reads() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("rot-a", &standin, "mirror_rot", |d| seeded(d, &["Kept"], &[("Kept list", &["Kept"])], &[]));
+    synced(&a);
+    let (b_dir, b) = signed_in("rot-b", &standin, "mirror_rot", |_| {});
+    synced(&b);
+    let epoch = standin.space(&sid).epoch;
+    // The second computer signs out: a rotation is due; the first makes it on its next run, then the snapshot under the new
+    // key (the old-key log must go before any batch), then its push.
+    let (status, _) = post(&b, "/api/account/signout", json!({}));
+    assert_eq!(status, 200);
+    assert!(standin.space(&sid).rotation_due);
+    // Signed out: its mirror state and every playlist's mirror id go; the playlist and the likes it took stay.
+    wait_until("the signed-out computer forgets the mirror", || {
+        let l = lib(&b_dir);
+        l.mirror_space().unwrap().is_none() && l.mirror_ids().unwrap().is_empty()
+    });
+    assert_eq!(playlist_named(&b_dir, "Kept list"), Some(vec!["Kept".to_string()]));
+    assert_eq!(liked(&b_dir), titles(&["Kept"]));
+    let liked_now = lib(&a_dir).search("Kept", 1).unwrap()[0].id;
+    post(&a, "/api/tracks/like", json!({ "id": liked_now, "liked": false }));
+    synced(&a);
+    let sp = standin.space(&sid);
+    assert_eq!(sp.epoch, epoch + 1);
+    assert!(!sp.rotation_due && !sp.compact_due);
+    let snap = sp.snapshot.clone().expect("a snapshot");
+    assert_eq!(snap.epoch, epoch + 1);
+    assert!(sp.log.iter().all(|r| r.epoch == epoch + 1 && r.seq > snap.upto_seq), "the old-key log is gone");
+    // A new computer signs in after it: it reads the snapshot, and the like taken off since.
+    let (c_dir, c) = signed_in("rot-c", &standin, "mirror_rot", |_| {});
+    synced(&c);
+    assert!(liked(&c_dir).is_empty());
+    assert_eq!(playlist_named(&c_dir, "Kept list"), Some(vec!["Kept".to_string()]));
+}
+
+#[test]
+fn a_log_entry_under_a_key_never_held_is_a_gap_and_no_snapshot_is_written_over_it() {
+    let standin = Standin::new();
+    let (_, a, sid) = made("gap-a", &standin, "mirror_gap", |d| seeded(d, &["One"], &[], &[]));
+    synced(&a);
+    // An entry sealed under an epoch this computer never had a key for (a device of before it joined).
+    {
+        let mut w = standin.world();
+        let now = w.time;
+        let sp = w.spaces.get_mut(&sid).unwrap();
+        let old = sp.epoch - 1;
+        let env = seal(&data_key(&[7u8; 32], &sid), &sid, old.max(0), place::LOG, &ops_doc("d_someoneelse01", &[])).unwrap();
+        sp.head += 1;
+        let seq = sp.head;
+        sp.log.push(LogRow { seq, device: "d_someoneelse01".into(), epoch: old, server_at: now, env: serde_json::to_value(env).unwrap() });
+    }
+    synced(&a);
+    // Asked to compact now: it can't, so it says it waits for another device, and the log stays whole.
+    standin.world().spaces.get_mut(&sid).unwrap().compact_due = true;
+    let v = sync(&a);
+    assert_eq!(v["outcome"], "failed", "{v}");
+    assert_eq!(v["message"], "Mirroring waits for another of your devices to catch up.");
+    assert!(standin.space(&sid).snapshot.is_none());
+}
+
+#[test]
+fn a_like_from_the_future_is_skipped_and_an_hlc_far_ahead_comes_back_to_now() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("future-a", &standin, "mirror_future", |d| seeded(d, &[], &[], &[]));
+    synced(&a);
+    let (k, epoch) = space_key(&standin, "mirror_future");
+    // A phone of the account writes a like stamped an hour ahead of the server, and one stamped now.
+    let phone = Peer::new("phone", "Pixel");
+    let t = standin.world().time;
+    {
+        let mut w = standin.world();
+        let sp = w.spaces.get_mut(&sid).unwrap();
+        sp.devices.push(phone.dev(&sid, epoch, &k, t));
+    }
+    let song = |t: &str| song_in(&json!({ "title": t, "artist": "The Band" }), 0).unwrap();
+    let ops = vec![
+        MirrorOp::Like { s: song("Ahead"), on: true, at: stash_core::link::mirror::clock::Hlc(t + 3_600_000, 0, phone.id.clone()) },
+        MirrorOp::Like { s: song("Now"), on: true, at: stash_core::link::mirror::clock::Hlc(t, 0, phone.id.clone()) },
+    ];
+    let env = seal(&data_key(&k, &sid), &sid, epoch, place::LOG, &ops_doc(&phone.id, &ops)).unwrap();
+    let (status, body) = phone.call(&standin, "POST", &format!("/spaces/{sid}/log"), Some(&json!({ "env": env })));
+    assert_eq!(status, 201, "{body}");
+    post(&a, "/api/link/refresh", json!({}));
+    synced(&a);
+    assert_eq!(liked(&a_dir), titles(&["Now"]));
+}
+
+// ------------------------------------------------------------------------------------------------ a Subsonic app's delete
+
+#[test]
+fn a_subsonic_app_s_delete_goes_from_every_device_too() {
+    let standin = Standin::new();
+    let (a_dir, a, _) = made("sub-a", &standin, "mirror_sub", |d| seeded(d, &[], &[("Gym", &["One"])], &[]));
+    synced(&a);
+    let (b_dir, b) = signed_in("sub-b", &standin, "mirror_sub", |_| {});
+    synced(&b);
+    assert!(playlist_named(&b_dir, "Gym").is_some());
+    let port = free_port();
+    let (_, on) = post(&a, "/api/lan", json!({ "on": true, "port": port }));
+    assert_eq!(on["listening"], port, "{on}");
+    let (_, added) = post(&a, "/api/lan/devices", json!({ "name": "My Phone" }));
+    let device = &added["devices"][0];
+    let (user, password) = (device["user"].as_str().unwrap(), device["password"].as_str().unwrap());
+    let salt = "c0ffee";
+    let token: String = md5::Md5::digest(format!("{password}{salt}").as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let id = playlist_id(&a, "Gym");
+    let url = format!("http://127.0.0.1:{port}/rest/deletePlaylist.view?u={user}&t={token}&s={salt}&v=1.16.1&c=test&f=json&id=pl-{id}");
+    let answer: Value = ureq::get(&url).call().unwrap().body_mut().read_json().unwrap();
+    assert_eq!(answer["subsonic-response"]["status"], "ok", "{answer}");
+    assert!(playlist_named(&a_dir, "Gym").is_none());
+    synced(&a);
+    synced(&b);
+    assert!(playlist_named(&b_dir, "Gym").is_none(), "deleted on the other computer too");
+}
+
+// ------------------------------------------------------------------------------------------------ a big library
+
+#[test]
+fn thousands_of_likes_go_up_once_in_batches_and_come_down_whole() {
+    const N: usize = 3_400;
+    let standin = Standin::new();
+    // 3,400 likes seal to well under 768,000 bytes (one batch, as on the phone and the web): cut at 16 KB here, to see a push
+    // of several batches, each base moved as it lands.
+    let a_dir = scratch("mirror", "many-a");
+    {
+        let d = &a_dir;
+        let mut library = Library::open(&d.join("library.db")).unwrap();
+        let songs: Vec<Song> = (0..N)
+            .map(|i| Song {
+                title: format!("Track {i:04}"),
+                artist: format!("Artist {}", i % 97),
+                duration_ms: Some(150_000 + i as u64),
+                ..Song::default()
+            })
+            .collect();
+        let ids = library.adopt_songs(&songs).unwrap();
+        for (i, id) in ids.iter().enumerate() {
+            library.set_liked(*id, true, 1_000 + i as i64).unwrap();
+        }
+    }
+    let a = core_cut(&a_dir, &standin, 16_000);
+    let (status, view) = post(&a, "/api/account/create", json!({ "name": "mirror_many", "password": PASSWORD, "share": true }));
+    assert_eq!(status, 200, "{view}");
+    let sid = standin.world().accounts.by_name["mirror_many"].space_id.clone();
+    synced(&a);
+    let (k, _) = space_key(&standin, "mirror_many");
+    let rows = standin.space(&sid).log.len();
+    assert!(rows > 1, "cut into several batches, not one: {rows}");
+    assert_eq!(like_ops(&log_ops(&standin, &sid, &k)), (N, 0));
+    let ops_of_a = log_ops(&standin, &sid, &k).len();
+    let (b_dir, b) = signed_in("many-b", &standin, "mirror_many", |_| {});
+    synced(&b);
+    assert_eq!(lib(&b_dir).mirror_liked().unwrap().len(), N);
+    // The second computer sends that it joined, and none of the likes it took.
+    let ops = log_ops(&standin, &sid, &k);
+    assert!(ops[ops_of_a..].iter().all(|(_, o)| matches!(o, MirrorOp::Joined { .. })), "{:?}", &ops[ops_of_a..]);
+    let rows = standin.space(&sid).log.len();
+    // Neither sends anything again, nor an unlike, run after run.
+    for _ in 0..2 {
+        synced(&b);
+        synced(&a);
+    }
+    assert_eq!(standin.space(&sid).log.len(), rows, "nothing sent again");
+    assert_eq!(like_ops(&log_ops(&standin, &sid, &k)), (N, 0));
+    assert_eq!(lib(&a_dir).mirror_liked().unwrap().len(), N);
+    // One unlike on the second computer is one op, and the first computer has N - 1.
+    let one = lib(&b_dir).mirror_liked().unwrap()[0].0;
+    post(&b, "/api/tracks/like", json!({ "id": one, "liked": false }));
+    synced(&b);
+    synced(&a);
+    assert_eq!(like_ops(&log_ops(&standin, &sid, &k)), (N, 1));
+    assert_eq!(lib(&a_dir).mirror_liked().unwrap().len(), N - 1);
+}

@@ -1158,6 +1158,8 @@ pub(crate) struct State {
     pub(crate) sign_in: Option<SignInShell>,
     /// Sessions: where the share service is, and the queue autoplay leaves alone (see [`crate::sessions`]).
     pub(crate) sessions: crate::sessions::Sessions,
+    /// Stash accounts' mirror: likes, plays and playlists kept alike with the account's other devices (see [`crate::mirror`]).
+    pub(crate) mirror: crate::mirror::Mirror,
 }
 
 /// An add-on as its link gave it when it was checked, waiting for the listener to say yes. What is taken is what they
@@ -1196,6 +1198,8 @@ impl State {
     pub(crate) fn edited(&self) {
         self.edits.fetch_add(1, Ordering::Relaxed);
         self.saving.ring();
+        // In an account's space the change goes to the other devices in a few seconds.
+        self.mirror.changed();
     }
 
     /// The folder the library is in, where the core's own notes (a phone transfer's log) go too.
@@ -1511,6 +1515,7 @@ impl Core {
                 away: crate::away::Away::default(),
                 tidal,
                 sessions: crate::sessions::Sessions::from_env(),
+                mirror: crate::mirror::Mirror::default(),
             },
         })
         .map(|mut core: Self| {
@@ -1614,6 +1619,13 @@ impl Core {
     /// test's, with the smallest the server allows.
     pub fn with_account_kdf(self, m: u32, t: u32, p: u32) -> Self {
         self.state.account.set_kdf_base((m, t, p));
+        self
+    }
+
+    /// The most one mirrored batch seals to, in place of 768,000 bytes: a test's, to see a push cut into batches (the phone's
+    /// `partBytes` seam).
+    pub fn with_mirror_part_bytes(self, bytes: usize) -> Self {
+        self.state.mirror.set_part_bytes(bytes);
         self
     }
 
@@ -1729,6 +1741,11 @@ impl Core {
             {
                 let (state, stop) = (&state, &stop);
                 scope.spawn(move || crate::scrobbling::run(state, stop));
+            }
+            // Stash accounts' mirror, with accounts on.
+            if state.link.accounts_on() {
+                let (state, stop) = (&state, &stop);
+                scope.spawn(move || crate::mirror::run(state, stop));
             }
             // The stations' next songs, from Last.fm and the add-ons.
             {
@@ -2131,6 +2148,7 @@ fn offline_route(state: &State, request: &mut Request, path: &str) -> Result<Opt
         // holds stand: an allowance spent is still spent).
         if !on {
             state.scrobbling.ring(None);
+            state.mirror.soon();
             if was {
                 state.saving.release_away();
             }
@@ -3100,6 +3118,16 @@ fn lists_route(state: &State, request: &mut Request, path: &str) -> Result<Optio
     let body = body_json(request)?;
     let rules_in =
         |body: &Value| stash_core::smart::Rules::read(body.get("rules").unwrap_or(&Value::Null));
+    // In a Stash account's space a playlist deleted here goes from every device, through the mirror (asked before the
+    // library is held: the mirror holds it itself).
+    let mut deleted_everywhere = None;
+    if let Some((id, "delete")) = playlist_verb {
+        match crate::mirror::delete_playlist(state, id)? {
+            crate::mirror::Deleted::Here => {}
+            crate::mirror::Deleted::Everywhere(done) => deleted_everywhere = Some(done),
+            crate::mirror::Deleted::NotYet => return Ok(Some(refuse(409, crate::mirror::CATCHING_UP))),
+        }
+    }
     // What rules would pick, for the editor: how many, and the first few. Nothing changes.
     if path == "/api/playlists/preview" {
         let rules = match rules_in(&body) {
@@ -3215,7 +3243,10 @@ fn lists_route(state: &State, request: &mut Request, path: &str) -> Result<Optio
                     body.get("name").and_then(Value::as_str).unwrap_or_default(),
                     now,
                 )?,
-                "delete" => library.delete_playlist(id)?,
+                "delete" => match deleted_everywhere {
+                    Some(done) => done,
+                    None => library.delete_playlist(id)?,
+                },
                 // Into a folder, or (`folder` null) out of any.
                 "folder" => {
                     library.set_playlist_folder(id, body.get("folder").and_then(Value::as_i64))?
@@ -3449,6 +3480,9 @@ fn route(state: &State, request: &mut Request) -> Result<(Reply, bool)> {
         return Ok((response, false));
     }
     if let Some(response) = crate::account::route(state, request, &path)? {
+        return Ok((response, false));
+    }
+    if let Some(response) = crate::mirror::route(state, request, &path)? {
         return Ok((response, false));
     }
     if let Some(response) = crate::fill::route(state, request, &path)? {

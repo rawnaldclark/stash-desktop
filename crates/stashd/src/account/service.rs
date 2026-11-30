@@ -1092,7 +1092,12 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
         (Method::Post, "/api/account/create") => {
             let body = crate::serve::body_json(request)?;
             let password = Zeroizing::new(text(&body, "password"));
-            answer(accounts.create(state, &text(&body, "name"), &password, body["share"] == true))
+            let done = accounts.create(state, &text(&body, "name"), &password, body["share"] == true);
+            if done.is_ok() {
+                // A new Stash mirrors at once (this computer's likes, plays and playlists go up).
+                state.mirror.soon();
+            }
+            answer(done)
         }
         (Method::Post, "/api/account/discard") => {
             accounts.discard();
@@ -1127,12 +1132,17 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
             let body = crate::serve::body_json(request)?;
             let password = body["password"].as_str().map(|p| Zeroizing::new(p.to_string()));
             let code = body["code"].as_str().map(|c| Zeroizing::new(c.to_string()));
-            answer(accounts.sign_in(
+            let done = accounts.sign_in(
                 state,
                 &text(&body, "name"),
                 password.as_deref().map(String::as_str),
                 code.as_deref().map(String::as_str),
-            ))
+            );
+            if done.is_ok() {
+                // Signed in: the first merge (and its question, when one is asked) comes now.
+                state.mirror.soon();
+            }
+            answer(done)
         }
         (Method::Post, "/api/account/password") => {
             let body = crate::serve::body_json(request)?;
