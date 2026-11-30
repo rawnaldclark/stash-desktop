@@ -37,6 +37,7 @@ use stash_core::reach::Reach;
 use tiny_http::{Header, Method, Request, Response, StatusCode};
 use url::Url;
 
+use crate::early::Early;
 use crate::pieces;
 use crate::serve::{Reply, State, body_json, now_ms, reply_json};
 
@@ -50,6 +51,9 @@ const PICK_UPS: u32 = 3;
 const MOST_ORIGINS: usize = 256;
 /// The largest playlist the relay reads and rewrites.
 const PLAYLIST_MOST: u64 = 4 * 1024 * 1024;
+
+/// What lets go of the add-on's answer a link came from (its link failed: the add-on is asked afresh next time).
+pub(crate) type Forget = Arc<dyn Fn() + Send + Sync>;
 
 /// The streams being relayed, and the folder the copies go to.
 pub(crate) struct Relays {
@@ -65,6 +69,8 @@ pub(crate) struct Relays {
     handed: Mutex<HashMap<i64, Instant>>,
     /// The servers the engine reaches through the relay (the playlists of pieces and their pieces), by token.
     origins: Mutex<HashMap<String, Arc<Origin>>>,
+    /// The first pieces of songs, fetched before the engine asks for them.
+    early: Arc<Early>,
 }
 
 /// A server whose playlists and pieces the engine asks of the relay: its scheme, host and port, and the reach of the
@@ -73,6 +79,8 @@ struct Origin {
     origin: String,
     reach: Reach,
     at: Instant,
+    /// Lets go of the add-on's answer that named this server, when a piece of it fails.
+    forget: Mutex<Option<Forget>>,
 }
 
 /// A stream the engine may ask for: where it is, which song it is, and where it came from.
@@ -87,6 +95,8 @@ struct Link {
     tier: Option<String>,
     addon: Option<String>,
     at: Instant,
+    /// Lets go of the add-on's answer this link came from, when it fails.
+    forget: Option<Forget>,
     /// A copy is being written from one of the link's answers (one at a time).
     copying: Arc<AtomicBool>,
 }
@@ -107,7 +117,14 @@ impl Relays {
             undeleted: Arc::new(Mutex::new(Vec::new())),
             handed: Mutex::new(HashMap::new()),
             origins: Mutex::new(HashMap::new()),
+            early: Arc::new(Early::new()),
         }
+    }
+
+    /// Starts fetching the first pieces of the song whose playlist is at `url` (named by an add-on of `reach`), so the
+    /// engine finds them ready when it asks. Only what the engine would ask for anyway, held to `reach`.
+    pub(crate) fn warm(&self, url: &Url, reach: Reach) {
+        self.early.warm(url, reach);
     }
 
     /// A token hard to guess (the hasher's keys are random for each run), and never the same twice.
@@ -122,7 +139,14 @@ impl Relays {
 
     /// The relay's address for `url` (http or https), an address an add-on of `reach` named that the engine is to
     /// fetch: the same path and query, asked of the relay, which fetches it from `url`'s server held to `reach`.
-    pub(crate) fn origin_address(&self, port: u16, url: &Url, reach: Reach) -> String {
+    /// Where the add-on's answer came from is `forget`, which lets go of it when a piece from the server fails.
+    pub(crate) fn origin_address_for(
+        &self,
+        port: u16,
+        url: &Url,
+        reach: Reach,
+        forget: Option<Forget>,
+    ) -> String {
         let origin = url.origin().ascii_serialization();
         let mut origins = self.origins.lock().unwrap();
         let known = origins
@@ -130,7 +154,12 @@ impl Relays {
             .find(|(_, o)| o.origin == origin && o.reach == reach && o.at.elapsed() < ANSWERED_FOR)
             .map(|(token, _)| token.clone());
         let token = match known {
-            Some(token) => token,
+            Some(token) => {
+                if let (Some(forget), Some(o)) = (forget, origins.get(&token)) {
+                    *o.forget.lock().unwrap() = Some(forget);
+                }
+                token
+            }
             None => {
                 origins.retain(|_, o| o.at.elapsed() < ANSWERED_FOR);
                 while origins.len() >= MOST_ORIGINS {
@@ -150,6 +179,7 @@ impl Relays {
                         origin,
                         reach,
                         at: Instant::now(),
+                        forget: Mutex::new(forget),
                     }),
                 );
                 token
@@ -242,6 +272,7 @@ impl Relays {
         song: Option<i64>,
         located: Located,
         reach: Reach,
+        forget: Option<Forget>,
     ) -> Located {
         let id = song.unwrap_or(0);
         let token = self.token(id);
@@ -267,6 +298,7 @@ impl Relays {
                 tier: located.tier.clone(),
                 addon: located.addon.clone(),
                 at: Instant::now(),
+                forget,
                 copying: Arc::new(AtomicBool::new(false)),
             }),
         );
@@ -331,10 +363,18 @@ impl Relays {
         let mut upstream = match downloads::open_stream(&link.url, link.reach, range.as_deref()) {
             Ok(upstream) => upstream,
             Err(trouble) => {
+                if let Some(forget) = &link.forget {
+                    forget();
+                }
                 let _ = request.respond(plain(502, &said(trouble)));
                 return;
             }
         };
+        if gone_for_good(upstream.status)
+            && let Some(forget) = &link.forget
+        {
+            forget();
+        }
         // A playlist of pieces (whatever its server calls it: what starts as text is one) is not passed on as it is:
         // the engine is sent to the relay's own address for it, where it is rewritten and its pieces come through
         // the relay too.
@@ -353,7 +393,9 @@ impl Relays {
         };
         if pieces::is_playlist(&content_type(&upstream), "") || is_text(&head) {
             let to = Url::parse(&upstream.url)
-                .map(|landed| self.origin_address(port, &landed, link.reach))
+                .map(|landed| {
+                    self.origin_address_for(port, &landed, link.reach, link.forget.clone())
+                })
                 .ok()
                 .and_then(|to| Header::from_bytes(&b"Location"[..], to.as_bytes()).ok());
             match to {
@@ -476,19 +518,38 @@ impl Relays {
             .iter()
             .find(|h| h.field.equiv("Range"))
             .map(|h| h.value.as_str().to_string());
-        let mut upstream = match downloads::open_stream(&asked, origin.reach, range.as_deref()) {
-            Ok(upstream) => upstream,
-            Err(trouble) => {
-                let _ = request.respond(plain(502, &said(trouble)));
-                return;
+        let forget = origin.forget.lock().unwrap().clone();
+        let began = Instant::now();
+        // What was fetched ahead (or is on its way) is given as it is; the rest is asked of its server.
+        let early = self.early.get(&asked, range.as_deref(), origin.reach);
+        let mut upstream = match early {
+            Some(piece) => {
+                stash_core::timing::note("relay piece (from memory)", began.elapsed());
+                piece.upstream()
             }
+            None => match downloads::open_stream(&asked, origin.reach, range.as_deref()) {
+                Ok(upstream) => upstream,
+                Err(trouble) => {
+                    if let Some(forget) = &forget {
+                        forget();
+                    }
+                    let _ = request.respond(plain(502, &said(trouble)));
+                    return;
+                }
+            },
         };
+        if gone_for_good(upstream.status)
+            && let Some(forget) = &forget
+        {
+            forget();
+        }
         let (head, body) = peek(upstream.body);
         upstream.body = body;
         let landed_path = Url::parse(&upstream.url)
             .map(|u| u.path().to_string())
             .unwrap_or_default();
         if !(pieces::is_playlist(&content_type(&upstream), &landed_path) || is_text(&head)) {
+            upstream.body = Box::new(Timed::new(upstream.body, "relay piece body"));
             pass_on(request, upstream);
             return;
         }
@@ -519,7 +580,7 @@ impl Relays {
         // A DASH playlist names its pieces from where it is: one that came from elsewhere (a redirect) is asked of
         // the relay at its own address, so they are named from there.
         if kind == pieces::Kind::Dash && landed.as_str() != asked {
-            let to = self.origin_address(port, &landed, origin.reach);
+            let to = self.origin_address_for(port, &landed, origin.reach, forget.clone());
             if let Ok(to) = Header::from_bytes(&b"Location"[..], to.as_bytes()) {
                 let _ = request.respond(Response::empty(StatusCode(302)).with_header(to));
                 return;
@@ -528,7 +589,7 @@ impl Relays {
         let mut servers = std::collections::HashSet::new();
         let rewritten = pieces::rewrite(kind, &text, &landed, &mut |url: &Url| {
             servers.insert(url.origin().ascii_serialization());
-            self.origin_address(port, url, origin.reach)
+            self.origin_address_for(port, url, origin.reach, forget.clone())
         });
         let rewritten = match rewritten {
             Ok(_) if servers.len() > pieces::MOST_SERVERS => Err(format!(
@@ -553,6 +614,41 @@ impl Relays {
                 let _ = request.respond(plain(502, &why));
             }
         }
+    }
+}
+
+/// Whether a server's `status` says the link it was asked at is no good any more (expired, refused, gone).
+fn gone_for_good(status: u16) -> bool {
+    matches!(status, 401 | 403 | 404 | 410)
+}
+
+/// A body read through, its time noted when it ends (see [`stash_core::timing`]).
+struct Timed {
+    body: Box<dyn Read + Send>,
+    what: &'static str,
+    began: Instant,
+    noted: bool,
+}
+
+impl Timed {
+    fn new(body: Box<dyn Read + Send>, what: &'static str) -> Self {
+        Self {
+            body,
+            what,
+            began: Instant::now(),
+            noted: false,
+        }
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.body.read(buf)?;
+        if n == 0 && !self.noted {
+            self.noted = true;
+            stash_core::timing::note(self.what, self.began.elapsed());
+        }
+        Ok(n)
     }
 }
 
@@ -1010,5 +1106,117 @@ mod tests {
             ErrorKind::UnexpectedEof
         );
         assert_eq!(got, [1, 2]);
+    }
+
+    /// A GET on this computer, read whole: the status and the body.
+    fn get(port: u16, path: &str) -> (u16, String) {
+        use std::io::Write;
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+        let mut text = Vec::new();
+        stream.read_to_end(&mut text).unwrap();
+        let text = String::from_utf8_lossy(&text).into_owned();
+        let status = text.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, text.split("\r\n\r\n").nth(1).unwrap_or_default().to_string())
+    }
+
+    #[test]
+    fn a_link_the_server_refuses_lets_go_of_the_add_on_s_answer() {
+        let origin = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let origin_port = origin.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            for request in origin.incoming_requests() {
+                let refused = Response::from_string("\0\0expired").with_status_code(StatusCode(403));
+                let _ = request.respond(refused);
+            }
+        });
+        let folder = std::env::temp_dir().join(format!("stash-relay-forget-{}", std::process::id()));
+        let library = Arc::new(Mutex::new(Library::open_in_memory().unwrap()));
+        let relays = Arc::new(Relays::new(folder, &library.lock().unwrap()));
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let (served, shared) = (Arc::clone(&relays), Arc::clone(&library));
+        std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                served.answer(Arc::clone(&shared), request, port);
+            }
+        });
+        let forgotten = Arc::new(AtomicU64::new(0));
+        let counted = Arc::clone(&forgotten);
+        let forget: Forget = Arc::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let located = Located {
+            locator: format!("http://127.0.0.1:{origin_port}/song.flac"),
+            tier: None,
+            addon: None,
+        };
+        let handed = relays.link(port, None, located, Reach::Here, Some(forget));
+        let path = handed
+            .locator
+            .strip_prefix(&format!("http://127.0.0.1:{port}"))
+            .unwrap()
+            .to_string();
+        assert_eq!(get(port, &path).0, 403);
+        assert_eq!(forgotten.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_dash_song_s_playlist_and_first_pieces_come_from_what_was_fetched_ahead() {
+        const MPD: &str = r#"<MPD><Period><AdaptationSet><Representation id="F" bandwidth="1"><SegmentTemplate timescale="1" initialization="i/0.mp4" media="i/$Number$.mp4" startNumber="1"><SegmentTimeline><S d="4" r="9"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#;
+        let hits: Arc<Mutex<HashMap<String, usize>>> = Arc::default();
+        let origin = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let origin_port = origin.server_addr().to_ip().unwrap().port();
+        let counted = Arc::clone(&hits);
+        std::thread::spawn(move || {
+            for request in origin.incoming_requests() {
+                let path = request.url().to_string();
+                *counted.lock().unwrap().entry(path.clone()).or_insert(0) += 1;
+                let (kind, body) = if path == "/m/song.mpd" {
+                    ("application/dash+xml", MPD.to_string())
+                } else {
+                    // Sound starts with bytes that are not text.
+                    ("audio/mp4", format!("\0\0PIECE{path}"))
+                };
+                let header = Header::from_bytes(&b"Content-Type"[..], kind.as_bytes()).unwrap();
+                let _ = request.respond(Response::from_string(body).with_header(header));
+            }
+        });
+        let folder = std::env::temp_dir().join(format!("stash-relay-early-{}", std::process::id()));
+        let library = Arc::new(Mutex::new(Library::open_in_memory().unwrap()));
+        let relays = Arc::new(Relays::new(folder, &library.lock().unwrap()));
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let (served, shared) = (Arc::clone(&relays), Arc::clone(&library));
+        std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                served.answer(Arc::clone(&shared), request, port);
+            }
+        });
+        let playlist = Url::parse(&format!("http://127.0.0.1:{origin_port}/m/song.mpd")).unwrap();
+        relays.warm(&playlist, Reach::Here);
+        let address = relays.origin_address_for(port, &playlist, Reach::Here, None);
+        let path = address.strip_prefix(&format!("http://127.0.0.1:{port}")).unwrap();
+        // The engine's first requests: the playlist, then the first piece, then the audio. Each is asked of the relay
+        // twice (a seek back), and each of the origin once.
+        for _ in 0..2 {
+            let (status, text) = get(port, path);
+            assert_eq!(status, 200);
+            assert!(text.contains("SegmentTemplate"), "{text}");
+            for n in 0..3 {
+                let (status, text) = get(port, &path.replace("song.mpd", &format!("i/{n}.mp4")));
+                assert_eq!(status, 200);
+                assert_eq!(text, format!("\0\0PIECE/m/i/{n}.mp4"));
+            }
+        }
+        // Past what was fetched ahead the origin is asked, as before.
+        assert_eq!(
+            get(port, &path.replace("song.mpd", "i/3.mp4")).1,
+            "\0\0PIECE/m/i/3.mp4"
+        );
+        let hits = hits.lock().unwrap();
+        for p in ["/m/song.mpd", "/m/i/0.mp4", "/m/i/1.mp4", "/m/i/2.mp4", "/m/i/3.mp4"] {
+            assert_eq!(hits.get(p), Some(&1), "{p} was asked of the origin once");
+        }
     }
 }
