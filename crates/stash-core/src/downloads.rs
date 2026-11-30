@@ -387,6 +387,17 @@ pub struct Upstream {
 /// only (http on this computer), redirects followed to https only and only as near as `reach`, no file larger than a
 /// song can be.
 pub fn open_stream(url: &str, reach: Reach, range: Option<&str>) -> Result<Upstream, Trouble> {
+    open_stream_within(url, reach, range, None)
+}
+
+/// As [`open_stream`], with the whole request (its answer's body read included) given up on after `limit`, when one is
+/// named: for what is fetched ahead of the engine, which must never wait long on a slow server.
+pub fn open_stream_within(
+    url: &str,
+    reach: Reach,
+    range: Option<&str>,
+    limit: Option<Duration>,
+) -> Result<Upstream, Trouble> {
     crate::addons::checked_url(url, "the stream's link")
         .map_err(|e| Trouble::Failed(e.in_words()))?;
     let started = std::time::Instant::now();
@@ -400,6 +411,7 @@ pub fn open_stream(url: &str, reach: Reach, range: Option<&str>) -> Result<Upstr
         .config()
         // Only this computer's own server may be asked over http (the rest of the settings are the agent's).
         .https_only(!is_loopback(url))
+        .timeout_global(limit)
         .build()
         .header("Accept-Encoding", "identity");
     if let Some(range) = range {
@@ -480,21 +492,7 @@ impl Streams {
             .get_or_init(|| {
                 self.built
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let config = ureq::Agent::config_builder()
-                    .http_status_as_error(false)
-                    .timeout_connect(Some(Duration::from_secs(15)))
-                    .timeout_recv_response(Some(Duration::from_secs(30)))
-                    // The engine reads as it plays once its own buffer is full: a long song keeps the stream open
-                    // that long.
-                    .timeout_recv_body(Some(Duration::from_secs(4 * 3600)))
-                    .max_redirects(5)
-                    .max_idle_age(KEPT_IDLE)
-                    .max_idle_connections_per_host(6)
-                    .max_idle_connections(24)
-                    // Through a proxy, the guard would look up the proxy and never the server: none is used.
-                    .proxy(None)
-                    .build();
-                Guarded::agent(reach, config)
+                pooled_agent(Guarded::new(reach))
             })
             .clone()
     }
@@ -509,6 +507,29 @@ impl Default for Streams {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// An agent for the engine's streams whose every request is looked up through `resolver` (a [`Guarded`]) before any
+/// connection, new or kept, is taken.
+fn pooled_agent(resolver: impl ureq::unversioned::resolver::Resolver) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        // The engine reads as it plays once its own buffer is full: a long song keeps the stream open that long.
+        .timeout_recv_body(Some(Duration::from_secs(4 * 3600)))
+        .max_redirects(5)
+        .max_idle_age(KEPT_IDLE)
+        .max_idle_connections_per_host(6)
+        .max_idle_connections(24)
+        // Through a proxy, the guard would look up the proxy and never the server: none is used.
+        .proxy(None)
+        .build();
+    ureq::Agent::with_parts(
+        config,
+        ureq::unversioned::transport::DefaultConnector::default(),
+        resolver,
+    )
 }
 
 /// The agents the engine's streams are fetched with.
@@ -707,15 +728,30 @@ mod tests {
     fn keep_alive_server(
         body: &'static str,
     ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let (url, accepted, _) = keep_alive_counted(body);
+        (url, accepted)
+    }
+
+    /// As [`keep_alive_server`], and the requests answered are counted too.
+    fn keep_alive_counted(
+        body: &'static str,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
         use std::io::{BufRead, BufReader};
         use std::sync::atomic::{AtomicUsize, Ordering};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}/song", listener.local_addr().unwrap().port());
         let accepted = std::sync::Arc::new(AtomicUsize::new(0));
         let counted = std::sync::Arc::clone(&accepted);
+        let requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let answered = std::sync::Arc::clone(&requests);
         std::thread::spawn(move || {
             for connection in listener.incoming().flatten() {
                 counted.fetch_add(1, Ordering::SeqCst);
+                let answered = std::sync::Arc::clone(&answered);
                 std::thread::spawn(move || {
                     let mut writer = connection.try_clone().unwrap();
                     let mut reader = BufReader::new(connection);
@@ -730,6 +766,7 @@ mod tests {
                                 Ok(_) => {}
                             }
                         }
+                        answered.fetch_add(1, Ordering::SeqCst);
                         let answer = format!(
                             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: audio/flac\r\n\r\n{body}",
                             body.len()
@@ -741,7 +778,7 @@ mod tests {
                 });
             }
         });
-        (url, accepted)
+        (url, accepted, requests)
     }
 
     fn read_all(mut upstream: Upstream) -> String {
@@ -794,5 +831,51 @@ mod tests {
         pool.agent(Reach::Home);
         pool.agent(Reach::Internet);
         assert_eq!(pool.built(), 3);
+    }
+
+    /// A resolver that is the guard until it is switched to refuse everything.
+    #[derive(Debug)]
+    struct Switched {
+        inner: Guarded,
+        refusing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl ureq::unversioned::resolver::Resolver for Switched {
+        fn resolve(
+            &self,
+            uri: &ureq::http::Uri,
+            config: &ureq::config::Config,
+            timeout: ureq::unversioned::transport::NextTimeout,
+        ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+            if self.refusing.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(ureq::Error::Other("the guard refuses".into()));
+            }
+            self.inner.resolve(uri, config, timeout)
+        }
+    }
+
+    #[test]
+    fn the_guard_is_asked_again_before_a_kept_connection_is_used() {
+        use std::sync::atomic::Ordering;
+        let (url, accepted, requests) = keep_alive_counted("x");
+        let refusing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let agent = pooled_agent(Switched {
+            inner: Guarded::new(Reach::Here),
+            refusing: std::sync::Arc::clone(&refusing),
+        });
+        // A connection is made and kept...
+        for _ in 0..2 {
+            let mut answer = agent.get(&url).call().unwrap();
+            assert_eq!(answer.body_mut().read_to_string().unwrap(), "x");
+        }
+        assert_eq!((accepted.load(Ordering::SeqCst), requests.load(Ordering::SeqCst)), (1, 2));
+        // ...and when the guard turns to refusing, the next request is refused though the connection is there, and
+        // the server sees nothing of it.
+        refusing.store(true, Ordering::SeqCst);
+        assert!(agent.get(&url).call().is_err());
+        assert_eq!((accepted.load(Ordering::SeqCst), requests.load(Ordering::SeqCst)), (1, 2));
+        refusing.store(false, Ordering::SeqCst);
+        assert!(agent.get(&url).call().is_ok());
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
     }
 }
