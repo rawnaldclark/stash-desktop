@@ -561,15 +561,11 @@ impl Link {
         self.with_kept(|kept| kept.space = Some(space));
     }
 
-    /// Marks device `id` signed out here at the space's epoch now (`signed_out`), or takes the mark back, in the space `space_id`.
-    fn mark_removed(&self, space_id: &str, id: &str, signed_out: bool) {
+    /// Marks device `id` signed out here, at the epoch of the space `space_id` now.
+    fn mark_removed(&self, space_id: &str, id: &str) {
         self.with_kept(|kept| {
             if let Some(s) = kept.space.as_mut().filter(|s| s.id == space_id) {
-                if signed_out {
-                    s.removed.insert(id.to_string(), s.epoch);
-                } else {
-                    s.removed.remove(id);
-                }
+                s.removed.insert(id.to_string(), s.epoch);
             }
         });
     }
@@ -793,6 +789,17 @@ impl std::error::Error for NotKept {}
 /// What the listener reads when what this computer keeps couldn't be written.
 pub(crate) const NOT_KEPT: &str = "Stash couldn't save this on your computer. Try again.";
 
+/// The service listed a device under an id that is no device's: nothing is done from that list.
+#[derive(Debug)]
+pub(crate) struct BadList;
+
+impl std::fmt::Display for BadList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the service listed a device under an id that is no device's")
+    }
+}
+impl std::error::Error for BadList {}
+
 /// This computer may not rotate there: the words why.
 #[derive(Debug)]
 pub(crate) struct CantRotate(pub(crate) &'static str);
@@ -811,6 +818,9 @@ fn message_of(e: &anyhow::Error) -> String {
     }
     if e.downcast_ref::<NotKept>().is_some() {
         return NOT_KEPT.into();
+    }
+    if e.downcast_ref::<BadList>().is_some() {
+        return "Something went wrong. Try again.".into();
     }
     match e.downcast_ref::<Refused>() {
         Some(r) => match r.code.as_str() {
@@ -1313,18 +1323,18 @@ impl Link {
         {
             return Err(CantRotate(FINISH_HERE).into());
         }
+        // A listed id that is no device's (`me`, the service's word for the caller, or anything that would make another path)
+        // goes into no path and gets no key; and a rotation must name every listed device. Only a broken or hostile service
+        // lists one: nothing goes on from it.
+        if info["devices"].as_array().is_some_and(|ds| ds.iter().any(|d| !d["id"].as_str().is_some_and(is_device_id))) {
+            return Err(BadList.into());
+        }
         let mut sealable: Vec<(String, Label, Vec<u8>)> = Vec::new();
         let mut removed = false;
         for d in info["devices"].as_array().cloned().unwrap_or_default() {
             let id = d["id"].as_str().unwrap_or_default().to_string();
             if id == device.id {
                 sealable.push((id, device.label(), device.pub_bytes()));
-                continue;
-            }
-            // An id that is no device's (`me`, the service's word for the caller, or anything that would make another path)
-            // never goes into a path: it is neither sealed to nor asked to be removed (a service that lists one then refuses
-            // the rotation, and nothing is sealed to it).
-            if !is_device_id(&id) {
                 continue;
             }
             match self.label_for(&space, device, &d) {
@@ -1477,18 +1487,13 @@ impl Link {
                 // Shown as a refresh shows it: caught up first, so no label is "not verified" for a key not held yet.
                 return self.refresh_locked();
             }
-            // Marked before it goes, and kept until the rotation lands: until then the device is never sealed the new key, even
-            // if the service lists it again. A refusal took nothing: the mark goes (no answer may have landed: it stays).
-            self.mark_removed(&space.id, id, true);
+            // Marked before it goes, and kept until the key moves on: until then the device is never sealed the new key, whatever
+            // the service lists (a rotation removes it again first).
+            self.mark_removed(&space.id, id);
             match self.call("DELETE", &format!("/spaces/{}/devices/{id}", space.id), Some(&device.auth()), None) {
                 Ok(_) => {}
                 Err(e) if code_of(&e) == Some("not_found") => {}
-                Err(e) => {
-                    if is_answer(&e) {
-                        self.mark_removed(&space.id, id, false);
-                    }
-                    return Err(e);
-                }
+                Err(e) => return Err(e),
             }
             let info = self.info(&device, &space.id)?;
             let waits = match self.settle_locked(&device, info) {

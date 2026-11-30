@@ -686,10 +686,12 @@ fn a_device_the_service_lists_under_an_id_that_is_no_device_s_is_never_asked_to_
         sp.devices.push(odd);
         sp.rotation_due = true;
     }
-    post(&base, "/api/link/refresh", json!({}));
-    // Its id never went into a path: this computer didn't remove itself.
+    let (_, view) = post(&base, "/api/link/refresh", json!({}));
+    // Its id never went into a path (this computer didn't remove itself), and no rotation went from that list.
     assert!(t.standin.calls("DELETE", &format!("/spaces/{}/devices/me", t.sid)).is_empty());
     assert!(t.standin.space(&t.sid).device(&t.me.id).is_some(), "this computer removed itself");
+    assert!(t.standin.calls("POST", &format!("/spaces/{}/rotate", t.sid)).is_empty());
+    assert_eq!(view["problem"], "Something went wrong. Try again.", "{view}");
 }
 
 #[test]
