@@ -20,15 +20,21 @@
 	import Sound from './Sound.svelte';
 	import HowStashRuns from '../../lib/desktop/HowStashRuns.svelte';
 	import YourPhone from '../../lib/desktop/YourPhone.svelte';
-	import { ui } from '../../lib/ui/state.svelte';
+	import { L, ui } from '../../lib/ui/state.svelte';
+	import Cover from '../../lib/ui/Cover.svelte';
+	import { listenerCovers, tiles } from '../../lib/account/covers';
+	import YourStash from './YourStash.svelte';
 	import Sources from './Sources.svelte';
 	import { prefs, readOuts, readUse } from './prefs.svelte';
 	import './settings.css';
 
 	// ---- The categories, and the one shown
 
-	type Cat = 'general' | 'phone' | 'sound' | 'playback' | 'sources' | 'library' | 'scrobbling' | 'shortcuts' | 'appearance' | 'about';
+	type Cat = 'stash' | 'general' | 'phone' | 'sound' | 'playback' | 'sources' | 'library' | 'scrobbling' | 'shortcuts' | 'appearance' | 'about';
 	const CATS: [Cat, string, IconName][] = [
+		// Stash accounts, first (only in a build with them, and not on the listener's own files only): signed in, its icon is
+		// the ring of the listener's covers.
+		['stash', 'Your Stash', 'person'],
 		['general', 'General', 'settings'],
 		['phone', 'Your phone', 'smartphone'],
 		['sound', 'Sound', 'volume_up'],
@@ -47,7 +53,10 @@
 	/** Whether this computer can hold keys system-wide (null until the core says): Shortcuts is listed only where it can. */
 	let shortcutsOk = $state<boolean | null>(null);
 	// On the listener's own files only, there are no sources to set up and nothing to scrobble to.
-	const cats = $derived(CATS.filter(([id]) => (id !== 'shortcuts' || shortcutsOk === true) && (!ui.local || (id !== 'sources' && id !== 'scrobbling' && id !== 'phone'))));
+	const cats = $derived(
+		CATS.filter(([id]) => (id !== 'shortcuts' || shortcutsOk === true) && (id !== 'stash' || ui.accounts) && (!ui.local || (id !== 'sources' && id !== 'scrobbling' && id !== 'phone')))
+	);
+	const ring = $derived(tiles(listenerCovers({ likes: L.likes, history: L.history, playlists: L.playlists }, 4), 4));
 
 	function idOf(hash: string): string {
 		try {
@@ -61,7 +70,7 @@
 	/** The category asked for: by a part's link, or by ?c=. None: the list alone in a narrow column, Sound beside it. */
 	const picked = $derived.by<Cat | null>(() => {
 		const c = isCat(part) ? part : (PARTS[part] ?? page.url.searchParams.get('c'));
-		if (!isCat(c) || (c === 'shortcuts' && shortcutsOk === false)) return null;
+		if (!isCat(c) || (c === 'shortcuts' && shortcutsOk === false) || (c === 'stash' && !ui.accounts)) return null;
 		return c;
 	});
 	const cat = $derived<Cat>(picked ?? 'sound');
@@ -180,7 +189,7 @@
 						{@const on = !narrow && cat === id}
 						<li>
 							<a class="set-nav-i" class:on href={href(id)} data-cat={id} aria-current={on ? 'page' : undefined} data-sveltekit-keepfocus data-sveltekit-noscroll>
-								<Icon name={icon} />
+								{#if id === 'stash' && ui.account?.signedIn}<span class="set-ring" aria-hidden="true">{#each ring as t, i (i)}<Cover artwork={t.artwork} seed={t.seed} min={64} class="set-ring-c" eager />{/each}</span>{:else}<Icon name={icon} />{/if}
 								<span>{name}</span>
 								{#if narrow}<Icon name="chevron_right" class="ic set-nav-go" />{/if}
 							</a>
@@ -202,7 +211,9 @@
 				<section class="set-cat view-in" id={cat} aria-labelledby="set-title">
 					<h2 class="set-title" id="set-title" tabindex="-1" bind:this={heading}>{title}</h2>
 					<div class="set-body">
-						{#if cat === 'general'}
+						{#if cat === 'stash'}
+							<YourStash />
+						{:else if cat === 'general'}
 							<section class="set-card">
 								<p class="set-name" style="margin: 0 0 10px">How Stash runs</p>
 								<HowStashRuns />

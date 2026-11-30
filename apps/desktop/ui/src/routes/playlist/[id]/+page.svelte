@@ -17,6 +17,9 @@
 	import { songs, totalLength } from '../../../lib/ui/format';
 	import { describe } from '../../../lib/desktop/smart';
 	import { folderHref, playlistMenu, under } from '../../../lib/desktop/playlist-folders';
+	import * as acct from '../../../lib/account/account-client';
+	import type { Removal } from '../../../lib/account/account-client';
+	import { removalLine } from '../../../lib/account/words';
 
 	const pl = $derived(L.playlists.find((p) => p.id === page.params.id));
 	/** A followed mix is its owner's (it came in with an imported library): it plays; its songs are not edited here. */
@@ -38,6 +41,22 @@
 	let editing = $state(false);
 	let draft = $state('');
 	let confirmDelete = $state(false);
+	/** What the delete does here, asked when the question opens (in a Stash account's space it goes from every device signed
+	 *  in to it, or waits while this computer catches up): null until the core said, or without accounts. */
+	let removal = $state<Removal | null>(null);
+	async function ask() {
+		removal = null;
+		confirmDelete = true;
+		if (!ui.accounts || !pl) return;
+		const asked = pl.id;
+		try {
+			const r = await acct.removal(asked);
+			if (pl?.id === asked && confirmDelete) removal = r;
+		} catch {
+			/* the core answers the delete itself */
+		}
+	}
+	const removalSaid = $derived(removalLine(removal, followed));
 
 	const play = (items: LibraryItem[], i = 0) => void player.playItems(items, i, { from: pl?.name });
 
@@ -66,7 +85,7 @@
 		editing = false;
 	}
 	async function remove() {
-		if (!pl) return;
+		if (!pl || removal?.how === 'notYet') return;
 		try {
 			await library.deletePlaylist(pl.id);
 			await goto('/library?tab=playlists');
@@ -103,10 +122,11 @@
 			<button type="button" class="act-ib" aria-label="Rename playlist" title="Rename" onclick={() => { draft = pl.name; editing = true; }}><Icon name="edit" /></button>
 			<button type="button" class="act-ib" aria-label="Save as a playlist file" title="Save as a playlist file (.m3u8)" onclick={() => void savePlaylistFile(pl.id)}><Icon name="ios_share" /></button>
 			{#if confirmDelete}
-				<button type="button" class="btn danger" onclick={remove}>Delete this playlist</button>
+				{#if removalSaid}<span class="del-where" role={removal?.how === 'notYet' ? 'status' : undefined}>{removalSaid}</span>{/if}
+				<button type="button" class="btn danger" disabled={removal?.how === 'notYet'} onclick={remove}>Delete this playlist</button>
 				<button type="button" class="btn ghost" onclick={() => (confirmDelete = false)}>Keep it</button>
 			{:else}
-				<button type="button" class="act-ib" aria-label="Delete playlist" title="Delete" onclick={() => (confirmDelete = true)}><Icon name="delete" /></button>
+				<button type="button" class="act-ib" aria-label="Delete playlist" title="Delete" onclick={ask}><Icon name="delete" /></button>
 			{/if}
 		</div>
 		{#if pl.items.length}
@@ -141,4 +161,6 @@
 
 <style>
 	.pl-rules { margin: 6px 0 0; color: var(--wp-text-2); font: 400 13px/1.45 var(--font-body); }
+	/* what a delete in a Stash account's space does, said before it is done */
+	.del-where { flex: 1 1 220px; max-width: 360px; color: var(--wp-text-2); font: 400 13px/1.4 var(--font-body); }
 </style>

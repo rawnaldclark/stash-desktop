@@ -832,7 +832,8 @@ function caughtUp(now: number | undefined): void {
 	if (now === edits || rereading) return;
 	edits = now;
 	rereading = true;
-	void Promise.all([core.counts().then(setCounts), loadLikes(), loadFolders(), core.playlists().then((rows) => syncPlaylists(rows)), loadFollowing(), loadMixesQuietly()])
+	// (History too: a mirror run brings other devices' plays.)
+	void Promise.all([core.counts().then(setCounts), loadLikes(), loadFolders(), core.playlists().then((rows) => syncPlaylists(rows)), loadHistory(), loadFollowing(), loadMixesQuietly()])
 		.catch(() => {})
 		.finally(() => (rereading = false));
 }

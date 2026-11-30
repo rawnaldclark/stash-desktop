@@ -1,8 +1,12 @@
 <!-- Settings › Your phone: link this computer with the Stash app on the listener's phone, so the phone can be the remote for
-     what plays here. A QR code to scan in the app, the six digits both screens show, then the linked devices. -->
+     what plays here. A QR code to scan in the app, the six digits both screens show, then the linked devices.
+     Signed in to a Stash account, no code (D16: it would take this computer out of the account's devices): the account's
+     phones, which can play here, and how a phone becomes the remote (it signs in to the Stash). -->
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import * as core from '../core';
+	import { REMOTE_SIGN_IN } from '../account/words';
+	import { ui } from '../ui/state.svelte';
 	import { qrPath } from './qr';
 
 	let view = $state<core.LinkView | null>(null);
@@ -42,12 +46,32 @@
 	const left = $derived(view?.pair.step === 'code' ? Math.max(0, Math.round((view.pair.expiresAt - now) / 1000)) : 0);
 	const mmss = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 	const others = $derived(view?.devices.filter((d) => !d.me) ?? []);
+	/** Signed in to a Stash account here: the phones are the account's. */
+	const inAccount = $derived(!!ui.account?.signedIn);
+	const phones = $derived(others.filter((d) => d.type === 'phone'));
 	const kindName = (t: string) => (t === 'phone' ? 'Phone' : t === 'desktop' ? 'Computer' : 'Browser');
 </script>
 
 <div class="set-card yp">
 	{#if !view}
 		<div class="set-row"><span class="set-sub">{failure ?? 'Reading…'}</span></div>
+	{:else if inAccount}
+		{#each phones as d (d.id)}
+			<div class="set-row">
+				<div class="set-lab">
+					<span class="set-name">{d.name}</span>
+					<span class="set-sub">{d.status === 'keyChanged' ? 'Its key changed: sign it out in Your Stash, then sign in there again' : d.status === 'unverified' ? 'Not verified yet' : 'Can play here, add to the queue and control what plays'}</span>
+				</div>
+			</div>
+		{/each}
+		<div class="set-row">
+			<div class="set-lab">
+				<span class="set-name">{phones.length ? 'Another phone' : 'Use your phone as the remote'}</span>
+				<span class="set-sub">{REMOTE_SIGN_IN}</span>
+			</div>
+			<a class="btn ghost" href="/settings?c=stash">Your Stash</a>
+		</div>
+		{#if view.problem || failure}<div class="set-row"><span class="set-sub" role="alert">{view.problem ?? failure}</span></div>{/if}
 	{:else if view.pair.step === 'code' && qr}
 		<div class="set-row yp-code">
 			<svg class="yp-qr" viewBox="0 0 {qr.size} {qr.size}" role="img" aria-label="Code to scan with the Stash app on your phone">

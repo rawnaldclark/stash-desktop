@@ -8,6 +8,7 @@ import { LIB_REF, songIndex } from '../identity';
 import type { Counts, Descriptor, FollowedArtist, HistoryEntry, LibraryItem, NewRelease, Playlist, PlaylistFolder, SourceStatus } from '../api';
 import type { IconName } from './icons';
 import type { PlayerState } from '../api';
+import type { AccountView } from '../account/account-client';
 
 /**
  * The player state, with the position split from the rest. A fresh state object is published about four times a second while a
@@ -221,6 +222,15 @@ class UIState {
 	choices = $state.raw<ChoicesState | null>(null);
 	/** The text in the header search box (shared with the Search page). */
 	q = $state('');
+	/** Stash accounts, as the core last said (lib/account/live.svelte.ts reads it): null until read; `available` false in a
+	 *  build without them. The Stash name in it is for the account page and the sign-in only. */
+	account = $state.raw<AccountView | null>(null);
+	/** The whole-window sign-in (lib/account/AccountFlow.svelte), and the step it opens at; null: closed. */
+	accountFlow = $state<'start' | 'create' | 'signin' | 'password' | 'likes' | null>(null);
+	/** Your Stash and the header's pill are shown: the build has accounts, and Stash isn't on the listener's own files only. */
+	get accounts() {
+		return !!this.account?.available && !this.local;
+	}
 	/** Stash is offline: only what is on this computer plays (Settings › Your library, Ctrl+K, the header's chip). */
 	/** How Stash runs: undefined until the core has said, null when the listener has not chosen yet. */
 	get mode() {

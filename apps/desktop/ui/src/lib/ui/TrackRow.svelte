@@ -23,10 +23,11 @@
 		onplay,
 		extra = {},
 		tag,
+		on,
 		hit,
 		pick,
 		at
-	}: { item: LibraryItem; num?: number; cover?: boolean; album?: boolean; /** a drag handle for reordering (the list wires it with the reorder action) */ handle?: boolean; onplay: () => void; extra?: Partial<MenuState>; /** a small label before the artist (what an add-on says a track's best quality is: "Lossless") */ tag?: string; /** what the row does, when it is not playing the song */ hit?: string; /** the list the row is in, so its songs can be picked (Ctrl or Shift+click, Ctrl+A) */ pick?: PickList; /** the row's place in that list */ at?: number } = $props();
+	}: { item: LibraryItem; num?: number; cover?: boolean; album?: boolean; /** a drag handle for reordering (the list wires it with the reorder action) */ handle?: boolean; onplay: () => void; extra?: Partial<MenuState>; /** a small label before the artist (what an add-on says a track's best quality is: "Lossless") */ tag?: string; /** History: the device of the listener's Stash it was played on ("on Pixel 6"), said in the line's own words */ on?: string; /** what the row does, when it is not playing the song */ hit?: string; /** the list the row is in, so its songs can be picked (Ctrl or Shift+click, Ctrl+A) */ pick?: PickList; /** the row's place in that list */ at?: number } = $props();
 	/** No add-on could find it: drawn dimmed (Library › Not found fixes it). */
 	const off = $derived(NF.has(item));
 	/** Offline, a song that is not on this computer is drawn dimmed, and is not played. */
@@ -117,7 +118,7 @@
 			<span class="tr-n">{#if current}<i class="eq" class:still={!playing} aria-hidden="true"><b></b><b></b><b></b></i>{:else}{num}{/if}</span>
 		{/if}
 		{#if cover}<Cover artwork={item.artwork} seed={item.title} min={80} class="cv trk-cv" />{/if}
-		<span class="tr-t"><b>{item.title}</b><i>{#if item.saved}<Icon name="check_circle" class="kept-mk" label="On this computer" />{/if}{#if tag}<span class="fmt tr-tag">{tag}</span>{/if}<Credit credit={item.artist} to={artistTo} cls="nl" /></i></span>
+		<span class="tr-t"><b>{item.title}</b><i>{#if item.saved}<Icon name="check_circle" class="kept-mk" label="On this computer" />{/if}{#if tag}<span class="fmt tr-tag">{tag}</span>{/if}{#if on}<span class="tr-on">on {on}</span><span class="sep" aria-hidden="true"> · </span>{/if}<Credit credit={item.artist} to={artistTo} cls="nl" /></i></span>
 		{#if album}<span class="tr-al">{#if albumTo && item.album}<a class="nl" href={albumHref(albumTo)}>{item.album}</a>{:else}{item.album ?? ''}{/if}</span>{/if}
 		<span class="tr-d">{item.durationMs ? mmss(item.durationMs) : ''}</span>
 	</div>

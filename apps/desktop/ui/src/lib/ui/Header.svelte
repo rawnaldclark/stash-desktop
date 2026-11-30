@@ -1,4 +1,5 @@
-<!-- Header: back/forward, the search box (Settings is in the navigation, as on Android). -->
+<!-- Header: back/forward, the search box (Settings is in the navigation, as on Android), and with Stash accounts the
+     account's pill at its end (lib/account/AccountPill.svelte). -->
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -7,6 +8,7 @@
 	import { ui } from './state.svelte';
 	import { goOffline } from '../app';
 	import { K, withKeys } from './keys';
+	import AccountPill from '../account/AccountPill.svelte';
 
 	let input = $state<HTMLInputElement>();
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -54,4 +56,5 @@
 	</form>
 	{#if ui.local}<a class="hd-dev hd-off" href="/settings?c=general" aria-label="Stash plays only your own music files. Change it in Settings" title="Only your own music files: Stash stays off the internet. Click to change"><Icon name="folder" /><span class="hd-dt">My files</span></a>
 	{:else if ui.offline}<button type="button" class="hd-dev hd-off" aria-label="Offline: only what is on this computer plays. Go back online" title="Offline: only what is on this computer plays. Click to go back online" onclick={() => void goOffline(false)}><Icon name="download" /><span class="hd-dt">Offline</span></button>{/if}
+	<AccountPill />
 </header>

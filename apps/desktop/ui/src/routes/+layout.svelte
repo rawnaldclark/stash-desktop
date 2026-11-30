@@ -32,6 +32,7 @@
 	import { NF } from '../lib/desktop/unfound.svelte';
 	import { DEFAULT_PALETTE, forScheme, loadPalette, paletteStyle, wordmarkInk, type Palette } from '../lib/ui/palette';
 	import { S, ui } from '../lib/ui/state.svelte';
+	import { cameToFront, readAccount } from '../lib/account/live.svelte';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -43,6 +44,11 @@
 	const loadMenu = () => void import('../lib/ui/ContextMenu.svelte').then((m) => (ContextMenu = m.default as Component)).catch(() => {});
 	$effect(() => {
 		if (ui.menu && !ContextMenu) loadMenu();
+	});
+	/** The whole-window sign-in (lib/account/AccountFlow.svelte): its own chunk, fetched the first time it opens. */
+	let AccountFlow = $state<Component | null>(null);
+	$effect(() => {
+		if (ui.accountFlow && !AccountFlow) void import('../lib/account/AccountFlow.svelte').then((m) => (AccountFlow = m.default as Component)).catch(() => {});
 	});
 	let palette = $state<Palette>(DEFAULT_PALETTE);
 	let mainEl = $state<HTMLElement>();
@@ -134,6 +140,16 @@
 		if (!measuring) void NF.refresh();
 		if (!measuring) void R.refresh();
 		void readOffline();
+		// Stash accounts: what the core says of the account (the pill, Settings), and a mirror run each time the window comes to
+		// the front (the core keeps it to one every 30 s).
+		if (!measuring && !mini) void readAccount();
+		const front = () => {
+			if (!document.hidden) void cameToFront();
+		};
+		if (!measuring && !mini) {
+			window.addEventListener('focus', front);
+			document.addEventListener('visibilitychange', front);
+		}
 		// Measuring: the whole library's list is what is measured.
 		if (measuring && !(page.url.pathname === '/library' && page.url.searchParams.get('tab') === 'songs')) void goto('/library?tab=songs', { replaceState: true });
 		const idle = (window as Window & { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
@@ -163,6 +179,8 @@
 		rm.addEventListener('change', sync);
 		lt.addEventListener('change', sync);
 		return () => {
+			window.removeEventListener('focus', front);
+			document.removeEventListener('visibilitychange', front);
 			ro.disconnect();
 			rm.removeEventListener('change', sync);
 			lt.removeEventListener('change', sync);
@@ -182,6 +200,8 @@
 	}
 
 	function onkey(e: KeyboardEvent) {
+		// The sign-in has the whole window: no shortcut reaches what is under it.
+		if (ui.accountFlow) return;
 		// Ctrl+K (Cmd+K on a Mac): the command palette, from anywhere.
 		if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k' && !mini) {
 			e.preventDefault();
@@ -268,5 +288,6 @@
 	{#if ui.deleting}<DeleteSongs />{/if}
 	{#if ui.editing}<EditTags />{/if}
 	{#if ui.filling}<FillTags />{/if}
+	{#if ui.accountFlow && AccountFlow}{@const Flow = AccountFlow}<Flow />{/if}
 </div>
 {/if}

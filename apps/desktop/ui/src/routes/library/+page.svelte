@@ -349,7 +349,7 @@
 			<p class="caps hist-day">{g.day}</p>
 			<div class="trk-list">
 				{#each g.entries as h, i (h.playedAt + h.item.key + i)}
-					<TrackRow item={h.item} album tag={h.origin ? `on ${h.origin}` : undefined} pick={historyPick} at={historyItems.indexOf(h.item)} onplay={() => play(historyItems, historyItems.indexOf(h.item), 'History')} />
+					<TrackRow item={h.item} album on={h.origin} pick={historyPick} at={historyItems.indexOf(h.item)} onplay={() => play(historyItems, historyItems.indexOf(h.item), 'History')} />
 				{/each}
 			</div>
 		{/each}
