@@ -554,3 +554,42 @@ fn thousands_of_likes_go_up_once_in_batches_and_come_down_whole() {
     assert_eq!(like_ops(&log_ops(&standin, &sid, &k)), (N, 1));
     assert_eq!(lib(&a_dir).mirror_liked().unwrap().len(), N - 1);
 }
+
+// ------------------------------------------------------------------------------------------------ pages, and the log full
+
+#[test]
+fn a_log_read_in_pages_and_a_full_log_compacted_before_the_push_and_read_by_one_behind_it() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("pages-a", &standin, "mirror_pages", |d| seeded(d, &["S0"], &[], &[]));
+    synced(&a);
+    standin.world().log_page = 2;
+    let like = |t: &str| {
+        let id = lib(&a_dir).adopt(&Song { title: t.into(), artist: "The Band".into(), ..Song::default() }).unwrap();
+        post(&a, "/api/tracks/like", json!({ "id": id, "liked": true }));
+        synced(&a);
+    };
+    for t in ["S1", "S2", "S3", "S4"] {
+        like(t);
+    }
+    // A second computer reads the log 2 entries a page.
+    let pages = |standin: &Standin| standin.calls("GET", &format!("/spaces/{sid}/log/after/*")).len();
+    let before = pages(&standin);
+    let (b_dir, b) = signed_in("pages-b", &standin, "mirror_pages", |_| {});
+    synced(&b);
+    assert_eq!(liked(&b_dir), titles(&["S0", "S1", "S2", "S3", "S4"]));
+    let head = standin.space(&sid).head;
+    assert!(pages(&standin) - before >= (head as usize).div_ceil(2), "{} pages for {head} entries", pages(&standin) - before);
+    // Two more batches, then the service is full: the next push meets `409 compact`, writes the snapshot, then its batch.
+    like("S5");
+    like("S6");
+    standin.world().log_limit = standin.space(&sid).head;
+    like("S7");
+    let sp = standin.space(&sid);
+    let snap = sp.snapshot.clone().expect("a snapshot on 409 compact");
+    assert!(sp.head == snap.upto_seq + 1, "the batch after the snapshot: head {}, snapshot {}", sp.head, snap.upto_seq);
+    // The second computer was behind it: `409 snapshot`, the snapshot read, then the log after it.
+    let snaps = standin.calls("GET", &format!("/spaces/{sid}/snapshot/*")).len();
+    synced(&b);
+    assert!(standin.calls("GET", &format!("/spaces/{sid}/snapshot/*")).len() > snaps);
+    assert_eq!(liked(&b_dir), titles(&["S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7"]));
+}
