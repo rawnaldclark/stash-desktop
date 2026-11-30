@@ -1,0 +1,3 @@
+# Vendored from MP3APK byte for byte: no line-ending changes, so the hashes in tests/vendored.rs hold.
+cpp/stash_tuning_core.h -text
+cpp/third_party/** -text

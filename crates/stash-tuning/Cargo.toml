@@ -1,0 +1,20 @@
+[package]
+name = "stash-tuning"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Stash's Tuning engine: the phone's Signalsmith Stretch pitch stage, its glide and its limiter"
+
+# `rlib` for Stash's own code; `cdylib` is `stash_tuning.dll` (see include/stash_tuning.h), what a patched libmpv loads.
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+libloading = "0.9.1"
+sha2 = "0.10.9"

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/desktop/src-tauri","crates/stash-core", "crates/stash-mornye", "crates/stashd"]
+members = ["apps/desktop/src-tauri","crates/stash-core", "crates/stash-mornye", "crates/stash-tuning", "crates/stashd"]
 
 [workspace.package]
 version = "0.1.0"

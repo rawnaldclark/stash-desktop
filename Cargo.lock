@@ -4542,6 +4542,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "stash-tuning"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libloading 0.9.1",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "stashd"
 version = "0.1.0"
 dependencies = [
@@ -4562,6 +4571,7 @@ dependencies = [
  "sha2 0.10.9",
  "stash-core",
  "stash-mornye",
+ "stash-tuning",
  "tiny_http",
  "trash",
  "tungstenite",
