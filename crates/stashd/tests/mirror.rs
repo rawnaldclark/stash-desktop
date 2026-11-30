@@ -1118,3 +1118,36 @@ fn a_run_in_progress_never_holds_up_the_delete_question_and_a_delete_waits_only_
     assert_eq!(status, 200);
     assert!(playlist_named(&a_dir, "Road trip").is_none());
 }
+
+#[test]
+fn a_delete_from_another_device_that_couldn_t_be_done_here_is_done_on_the_next_run_and_never_comes_back() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("gone-a", &standin, "mirror_gone", |d| seeded(d, &[], &[("Road trip", &["Alpha"])], &[]));
+    synced(&a);
+    let (b_dir, b) = signed_in("gone-b", &standin, "mirror_gone", |_| {});
+    synced(&b);
+    assert_eq!(playlist_named(&b_dir, "Road trip"), songs(&["Alpha"]));
+    let b_device = newest_device(&standin, &sid);
+    // Deleted on the first computer, for every device.
+    let road = playlist_id(&a, "Road trip");
+    let (status, _) = post(&a, &format!("/api/playlists/{road}/delete"), json!({}));
+    assert_eq!(status, 200);
+    synced(&a);
+    // On the second, the library refuses the delete for one run (a full disk, a lock): the run stops.
+    let db = rusqlite::Connection::open(b_dir.join("library.db")).unwrap();
+    db.execute_batch("CREATE TRIGGER test_delete_fails BEFORE DELETE ON playlists BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;")
+        .unwrap();
+    let v = sync(&b);
+    assert_eq!(v["outcome"], "retry", "{v}");
+    assert_eq!(playlist_named(&b_dir, "Road trip"), songs(&["Alpha"]));
+    // Written again: the delete is done here, and the playlist never goes out again as a new one (before, it was left here
+    // unmapped and the next run sent it to every device).
+    db.execute_batch("DROP TRIGGER test_delete_fails;").unwrap();
+    synced(&b);
+    assert!(playlist_named(&b_dir, "Road trip").is_none());
+    synced(&a);
+    assert!(playlist_named(&a_dir, "Road trip").is_none(), "the deleted playlist came back");
+    let (k, _) = space_key(&standin, "mirror_gone");
+    let sent = posted_playlists(&standin, &sid, &k, &b_device, 0);
+    assert!(sent.is_empty(), "{sent:?}");
+}

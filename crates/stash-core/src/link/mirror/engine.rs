@@ -434,6 +434,14 @@ impl<'a, H: Host> Run<'a, H> {
         Ok(())
     }
 
+    /// [`Self::save`], and deletes playlist `pid` in the same transaction: the record that says it is gone and the delete
+    /// land together or not at all.
+    fn save_deleting(&mut self, pid: i64) -> R<()> {
+        let (saved, r) = (&mut *self.saved, &self.r);
+        self.h.lib(&mut |l| l.mirror_save_deleting(saved, r, Some(pid)))?;
+        Ok(())
+    }
+
     /// A run that stopped: the record as its last save point wrote it, with when and how the run ended. An allowance to send
     /// many unlikes at once (the listener's "Send them", or "Use this computer's") covers the push it was given for: it never
     /// outlives a run that stopped, so a later run that would remove many asks again (the likes may have gone since).
@@ -1156,17 +1164,17 @@ impl<'a, H: Host> Run<'a, H> {
             local: local.as_ref().map(|(v, h)| (v, h.as_str())),
             remote: PlRemote { v: &remote, parent: op.parent.as_deref(), from_phone },
         });
+        let mut delete_here = None;
         if matches!(res.action, PlAction::Take | PlAction::Merge) {
             let mapped = self.r.map.get(&op.id).copied();
             match res.local.as_ref().and_then(|v| v.items.as_ref().map(|items| (v, items))) {
                 None => {
                     if let Some(pid) = mapped {
-                        // Deleted everywhere by another device: unmapped and saved before the library forgets it, so a crash
-                        // between the two can't read as "gone here".
+                        // Deleted everywhere by another device: unmapped, its base moved and the playlist deleted in one
+                        // transaction (below). Apart, a stop between them left the playlist here unmapped, and the next run
+                        // sent it to every device as a new one.
                         self.r.map.remove(&op.id);
-                        self.save()?;
-                        self.lib(|l| l.delete_playlist(pid))?;
-                        self.h.wrote();
+                        delete_here = Some(pid);
                     }
                 }
                 Some((v, items)) => {
@@ -1179,21 +1187,26 @@ impl<'a, H: Host> Run<'a, H> {
                 }
             }
         }
-        if res.base == base {
-            return Ok(()); // an ignored op keeps the old base
+        // An ignored op keeps the old base.
+        let moved = res.base != base;
+        if moved {
+            match res.base {
+                None => {
+                    self.r.base_playlists.remove(&op.id);
+                    self.r.past_playlists.remove(&op.id);
+                }
+                Some(nb) => {
+                    let next = BasePl { name: nb.name, items: nb.items, follow: nb.follow, ro: nb.ro, at: nb.at, hash: hash.to_string() };
+                    self.move_base(&op.id, next);
+                }
+            }
         }
-        match res.base {
-            None => {
-                self.r.base_playlists.remove(&op.id);
-                self.r.past_playlists.remove(&op.id);
-            }
-            Some(nb) => {
-                let next = BasePl { name: nb.name, items: nb.items, follow: nb.follow, ro: nb.ro, at: nb.at, hash: hash.to_string() };
-                self.move_base(&op.id, next);
-            }
+        if let Some(pid) = delete_here {
+            self.save_deleting(pid)?;
+            self.h.wrote();
         }
         // Both sides switched on a playlist of one name at once: this computer's copy becomes "Night drive (computer)".
-        if res.action == PlAction::Take && op.parent.is_none() && op.items.is_some() {
+        if moved && res.action == PlAction::Take && op.parent.is_none() && op.items.is_some() {
             self.rename_clash(&op.id, &op.name)?;
         }
         Ok(())
