@@ -196,8 +196,9 @@ fn likes_go_both_ways_one_per_song_and_an_unlike_clears_every_row_of_it() {
 // ------------------------------------------------------------------------------------------------ plays
 
 #[test]
-fn plays_from_another_device_are_in_history_and_nowhere_else() {
-    let mut library = Library::open_in_memory().unwrap();
+fn plays_from_another_device_are_in_history_and_statistics_and_nowhere_else() {
+    let db = scratch("plays").join("library.db");
+    let mut library = Library::open(&db).unwrap();
     library.add_tracks([file_track("Mine", "A", "C:/m/mine.flac", None)]).unwrap();
     let mine = id_of(&library, "Mine");
     library.record_play(mine, NOW - 3000).unwrap();
@@ -213,8 +214,13 @@ fn plays_from_another_device_are_in_history_and_nowhere_else() {
             played_at_ms: NOW - 2000,
         })
         .unwrap();
-    let stats_before = serde_json::to_value(library.library_stats(10).unwrap()).unwrap();
-    let count_before: i64 = library.search("Mine", 1).unwrap().len() as i64;
+    let stats_before = library.library_stats(10).unwrap();
+    assert_eq!(stats_before.totals.plays, 1);
+    let play_count = || -> i64 {
+        rusqlite::Connection::open(&db).unwrap().query_row("SELECT play_count FROM tracks WHERE id = ?1", [mine], |r| r.get(0)).unwrap()
+    };
+    let count_before = play_count();
+    assert_eq!(count_before, 1);
 
     // This computer's own plays: the library's and the heard, newest first.
     let own = library.mirror_own_plays(0, 100).unwrap();
@@ -241,10 +247,15 @@ fn plays_from_another_device_are_in_history_and_nowhere_else() {
     assert!(m[0].row.is_none());
     assert_eq!(m[0].source.as_deref(), Some("youtube"));
 
-    // Never this computer's own: not in its plays, its play counts, its statistics, nor what it sends.
+    // Counted in Statistics (the listener's plays on every device, as the phone's "Your listening"): both, the one of a song
+    // the library lacks too, though only the library's songs are ranked.
+    let stats = library.library_stats(10).unwrap();
+    assert_eq!((stats.totals.plays, stats.totals.played_ms), (3, 200_000 + 200_000 + 200_000));
+    assert_eq!(stats.most_played.iter().map(|b| (b.label.as_str(), b.value)).collect::<Vec<_>>(), vec![("Mine", 2)]);
+    assert_eq!(stats.artists_by_plays.iter().map(|b| (b.label.as_str(), b.value)).collect::<Vec<_>>(), vec![("A", 2)]);
+    // Never this computer's own: not in its plays, its play counts, nor what it sends.
     assert_eq!(library.history_at(0, 100).unwrap().len(), 1);
-    assert_eq!(library.search("Mine", 1).unwrap().len() as i64, count_before);
-    assert_eq!(serde_json::to_value(library.library_stats(10).unwrap()).unwrap(), stats_before);
+    assert_eq!(play_count(), count_before);
     assert_eq!(library.mirror_own_plays(0, 100).unwrap().len(), 2);
     assert!(library.search("Elsewhere", 5).unwrap().is_empty(), "a play adds no song to the library");
     let played_often = Rules::read(&json!({ "rules": [{ "field": "played_often", "op": "at_least", "value": 2, "days": 3650 }] })).unwrap();

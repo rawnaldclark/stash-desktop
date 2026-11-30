@@ -6,7 +6,7 @@
 //!   exactly as every other device keys it.
 //! - A like is `tracks.liked_at_ms`. An unlike clears every liked row of that song.
 //! - This computer's own plays are `plays` and `heard`; another device's go into `mirror_plays` (History shows them "on
-//!   ‹device›"; nothing that reads `plays` ever sees them).
+//!   ‹device›", and Statistics counts them; nothing that reads `plays` ever sees them).
 //! - A playlist is a plain playlist or a followed shared mix: never a smart playlist (rules, not songs) nor one that follows a
 //!   source's list (a service's, matched by its own id later).
 //!

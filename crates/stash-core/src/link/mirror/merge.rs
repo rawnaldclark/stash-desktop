@@ -82,7 +82,8 @@ pub fn diff_likes<S: SongLike + Clone>(base: &[LikeRec<S>], liked: &[Liked<S>], 
 
 // ------------------------------------------------------------------------------------------------ plays
 
-/// A play; `origin` is set on plays that came from another device (they never go back, never feed mixes or statistics).
+/// A play; `origin` is set on plays that came from another device (they never go back, never feed mixes or play counts; only
+/// History and Statistics show them).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayRec<S> {
     pub s: S,

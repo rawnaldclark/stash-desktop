@@ -178,11 +178,12 @@ fn two_computers_mirror_likes_plays_and_playlists_both_ways_and_a_delete_goes_fr
     assert_eq!(rows.len(), 1, "{history}");
     assert_eq!((rows[0]["title"].as_str(), rows[0]["playedAtMs"].as_i64()), (Some("Alpha"), Some(PLAYED)));
     assert!(rows[0]["deviceName"].as_str().unwrap().starts_with("Stash on"), "named as the computer it came from");
-    // Never the second computer's own play: not in its plays, its play counts or its statistics.
+    // Counted in its Statistics (the listener's plays on every device), and never the second computer's own play: not in
+    // its plays or its play counts.
+    let (_, stats) = get(&b, "/api/stats");
+    assert_eq!(stats["totals"]["plays"], 1, "{stats}");
     let (_, own) = get(&b, "/api/history?offset=0&limit=10");
     assert!(own["rows"].as_array().unwrap().is_empty());
-    let (_, stats) = get(&b, "/api/stats");
-    assert_eq!(stats["totals"]["plays"], 0, "{stats}");
     let counted: i64 = rusqlite::Connection::open(b_dir.join("library.db"))
         .unwrap()
         .query_row("SELECT COALESCE(SUM(play_count), 0) + (SELECT COUNT(*) FROM plays) + (SELECT COUNT(*) FROM heard) FROM tracks", [], |r| r.get(0))

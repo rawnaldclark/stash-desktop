@@ -525,8 +525,9 @@ const V14: &str = "
 
 /// Version 29: Stash accounts' mirror (stash-core `link/mirror/`).
 ///
-/// - `mirror_plays`: plays of the listener's other devices, shown in History ("on Pixel 6") and nowhere else: statistics,
-///   mixes, smart playlists, autoplay, play counts and scrobbles read `plays`, so they never see one. Each is linked to the
+/// - `mirror_plays`: plays of the listener's other devices, shown in History ("on Pixel 6") and counted in Statistics (the
+///   listener's plays on every device, as the phone's "Your listening"); nowhere else: mixes, smart playlists, autoplay,
+///   play counts and scrobbles read `plays`, so they never see one. Each is linked to the
 ///   library's row when the library had the song as it came (`track_id`), else kept by its description. One play per words and
 ///   start (`words_key`, `played_at_ms`), as sync-v1 §7.2 identifies a play.
 /// - `playlists.mirror_id`: the id a playlist mirrors under (`m_…`), set only while it does; it lives and dies with its playlist.

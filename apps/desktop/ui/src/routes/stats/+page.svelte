@@ -1,6 +1,8 @@
 <!-- Library › Statistics: the files on this computer in numbers (how much, in what quality and format, from which
      decades, in which genres, by whom, how complete their tags are) and what has been listened to: the songs and the
-     artists played most, and the song of each of the last twelve months. Laid out as the cards of Namida's "Your year"
+     artists played most, and the song of each of the last twelve months. The plays are the listener's on every device
+     (this computer's and the ones its account's other devices mirror here, as the phone's "Your listening" counts them).
+     Laid out as the cards of Namida's "Your year"
      (StoryCard.svelte), with their pictures, in the album's colour; every value is printed beside its bar or named on
      hover and focus. -->
 <script lang="ts">
