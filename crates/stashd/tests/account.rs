@@ -715,3 +715,62 @@ fn signed_in_this_computer_shows_no_code_for_a_phone() {
     assert_eq!(view["pair"]["message"], "To use a phone as the remote, sign in to your Stash on it.");
     assert!(standin.calls("POST", "/desktop/pair").is_empty());
 }
+
+/// What the computer in `dir` keeps, held open by another program with no sharing: no write gets through while it is held.
+#[cfg(windows)]
+fn held(dir: &std::path::Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("stash-sync.dat")).unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn a_sign_in_that_can_t_be_kept_leaves_nothing_behind_and_the_old_link_stays() {
+    let standin = Standin::new();
+    let (_, account_sid) = made("unkept-a", &standin, "listener_one");
+    let dir = scratch("account", "unkept-b");
+    let old = format!("s_{}", stash_core::link::crypto::b64u(&random_bytes(16)));
+    let k = random_bytes(32);
+    let (me, phone) = (Peer::new("desktop", "Stash on test"), Peer::new("phone", "Test phone"));
+    seed_space(&standin, &old, 1, &k, &[&me, &phone]);
+    seed_computer(&dir, &me, &old, 1, &[(1, &k)], &[&phone], None);
+    let base = core(&dir, &standin);
+    assert_eq!(post(&base, "/api/account/refresh", json!({})).1["linkedOldWay"], true);
+
+    // The sign-in can't be written: not signed in, and the link it was in is not left.
+    let lock = held(&dir);
+    let (status, err) = sign_in(&base, "listener_one", PASSWORD);
+    drop(lock);
+    assert_eq!((status, err["message"].as_str()), (400, Some("Stash couldn't save this on your computer. Try again.")), "{err}");
+    assert!(standin.calls("DELETE", &format!("/spaces/{old}/devices/me")).is_empty(), "left the old link");
+    assert!(standin.space(&old).device(&me.id).is_some());
+    let (_, view) = get(&base, "/api/account");
+    assert_eq!((view["signedIn"].clone(), view["linkedOldWay"].clone()), (json!(false), json!(true)), "{view}");
+
+    // Again, once it can be written: in, as the same device, and only then out of the old link.
+    let (status, view) = sign_in(&base, "listener_one", PASSWORD);
+    assert_eq!(status, 200, "{view}");
+    assert!(standin.space(&account_sid).device(&me.id).is_some());
+    assert!(standin.space(&old).device(&me.id).is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_sign_out_everywhere_whose_new_key_can_t_be_kept_is_never_sent() {
+    let standin = Standin::new();
+    let dir = scratch("account", "unkept-reset");
+    let base = core(&dir, &standin);
+    let (status, view) = create(&base, "listener_one", PASSWORD);
+    assert_eq!(status, 200, "{view}");
+    let lock = held(&dir);
+    let (status, err) = post(&base, "/api/account/everywhere", json!({ "password": OTHER_PASSWORD }));
+    drop(lock);
+    assert_eq!((status, err["message"].as_str()), (400, Some("Stash couldn't save this on your computer. Try again.")), "{err}");
+    assert!(standin.calls("POST", "/account/reset").is_empty(), "a key only this computer would hold was sent");
+    let (_, view) = get(&base, "/api/account");
+    assert_eq!((view["signedIn"].clone(), view["unfinished"].clone()), (json!(true), json!(false)), "{view}");
+    // Once it can be kept, it goes.
+    let (status, view) = post(&base, "/api/account/everywhere", json!({ "password": OTHER_PASSWORD }));
+    assert_eq!(status, 200, "{view}");
+    assert_eq!(standin.calls("POST", "/account/reset").len(), 1);
+}

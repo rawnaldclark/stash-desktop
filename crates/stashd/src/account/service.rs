@@ -26,7 +26,7 @@ use tiny_http::{Method, Request};
 use zeroize::Zeroizing;
 
 use super::{AccountRecord, PendingKey, RecordChoice, promoted, reconciled};
-use crate::link::{Device, Link, Refused, Space, code_of, is_answer};
+use crate::link::{Device, Link, NOT_KEPT, NotKept, Refused, Space, code_of, is_answer};
 use crate::serve::{Reply, State, reply_json};
 
 /// Which wording of the listening choice the window shows ("Share my listening" / "Keep it private"), stored with the answer:
@@ -134,6 +134,9 @@ fn mapped(e: anyhow::Error, secret: Secret) -> AccountError {
     }
     if e.downcast_ref::<AccountCryptoError>().is_some() {
         return AccountError::new("unsupported", "This computer can't open that account. Update Stash and try again.");
+    }
+    if e.downcast_ref::<NotKept>().is_some() {
+        return AccountError::new("failed", NOT_KEPT);
     }
     if let Some(r) = e.downcast_ref::<Refused>() {
         return match r.code.as_str() {
@@ -441,7 +444,7 @@ impl Accounts {
 
     /// One sign-up request. True when it made a new space. The caller holds the sync lock.
     fn create_once(&self, link: &Link, name: &str, password: &str, share: bool) -> Result<bool> {
-        let d = link.device();
+        let d = link.device()?;
         let space = link.kept().space;
         let space_tag = space.as_ref().map(|s| format!("{}@{}", s.id, s.epoch)).unwrap_or_default();
         let mut slot = self.draft.lock().unwrap();
@@ -535,14 +538,15 @@ impl Accounts {
         };
         let fresh = sent.fresh.as_ref().map(|(id, k)| Space::new(id, 1, &std::collections::BTreeMap::from([(1, k.to_vec())]), &d));
         let made = fresh.is_some();
-        // The space (when new) and the account in one write.
-        link.with_kept(|kept| {
+        // The space (when new) and the account in one write. One that fails is tried again by the listener: the same request
+        // goes, which the server answers as the first time.
+        link.try_with_kept(|kept| {
             if let Some(space) = fresh {
                 kept.space = Some(space);
             }
             kept.account = Some(record);
             kept.signed_out = false;
-        });
+        })?;
         Ok(made)
     }
 
@@ -645,7 +649,7 @@ impl Accounts {
     /// One sign-in. True: sign in again (the space's key moved before the join, or the join's answer was lost: the next try is
     /// then `member` and adopted, so no ghost device is left). The caller holds the sync lock.
     fn sign_in_once(&self, link: &Link, name: &str, secret: Secret, proof: &[u8], wrap: &[u8]) -> Result<bool> {
-        let d = link.device();
+        let d = link.device()?;
         let proof_field = if secret == Secret::Code { "recAuth" } else { "authKey" };
         let body = json!({
             "name": name,
@@ -741,12 +745,13 @@ impl Accounts {
             stale: false,
         };
         // The space and the account's record in one write, before anything else: from here this computer is signed in,
-        // whatever happens next. A recovery sign-in's "make a new password" is part of that write.
-        link.with_kept(|kept| {
+        // whatever happens next. A recovery sign-in's "make a new password" is part of that write. Not written: not signed
+        // in, and the link it was in is not left (a sign-in again finds this device a member and goes on).
+        link.try_with_kept(|kept| {
             kept.space = Some(space);
             kept.account = Some(record);
             kept.signed_out = false;
-        });
+        })?;
         // Only now does it leave the link it was in (D17). If this is lost, the old link keeps a device nobody uses, which
         // its other devices can remove; the sign-in stands.
         if moving && let Some(old) = old {
@@ -929,9 +934,10 @@ impl Accounts {
         let mut rec = a;
         match &rec.pending {
             None => {
+                // Kept before the request goes, or the request doesn't go: a reset that lands holds the account's only key.
                 let pair = made.get_or_insert_with(KeyPair::generate);
                 rec.pending = Some(PendingKey { public: b64u(&pair.public), pkcs8: b64u(&pair.to_pkcs8()), unsure: false });
-                put_account(link, &rec);
+                link.try_with_kept(|k| k.account = Some(rec.clone()))?;
             }
             Some(p) if made.as_ref().map(|m| b64u(&m.public)).as_deref() != Some(p.public.as_str()) => *made = None,
             Some(_) => {}

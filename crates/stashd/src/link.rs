@@ -434,20 +434,36 @@ impl Link {
         }
     }
 
-    fn save(&self, kept: &Kept) {
-        self.write_sealed(kept);
+    /// Writes what is kept: true when it was written (a failure is logged by [`Self::write_sealed`]).
+    fn save(&self, kept: &Kept) -> bool {
+        self.write_sealed(kept)
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap()
     }
 
-    /// Changes what is kept and writes it, in one step.
+    /// Changes what is kept and writes it, in one step. A write that fails is logged and the change stands in memory: what
+    /// must be on disk before anything is sent goes through [`Self::try_with_kept`].
     pub(crate) fn with_kept<T>(&self, f: impl FnOnce(&mut Kept) -> T) -> T {
         let mut inner = self.inner();
         let out = f(&mut inner.kept);
         self.save(&inner.kept);
         out
+    }
+
+    /// Changes what is kept only once it is written: [`NotKept`] when the write failed, and then nothing changed (what is
+    /// kept in memory and on disk never disagree about it). For what a request is about to rely on: a new device's token, a
+    /// pending account key, a sign-in.
+    pub(crate) fn try_with_kept<T>(&self, f: impl FnOnce(&mut Kept) -> T) -> std::result::Result<T, NotKept> {
+        let mut inner = self.inner();
+        let mut next = inner.kept.clone();
+        let out = f(&mut next);
+        if !self.save(&next) {
+            return Err(NotKept);
+        }
+        inner.kept = next;
+        Ok(out)
     }
 
     /// A copy of what is kept.
@@ -492,9 +508,13 @@ impl Link {
     }
 
     /// This computer's device, made on first use and kept before any request names it (a lost answer must not lose its
-    /// token: the next try is then answered as the first).
-    pub(crate) fn device(&self) -> Device {
-        self.with_kept(|kept| kept.device.get_or_insert_with(|| Device::new(computer_name())).clone())
+    /// token: the next try is then answered as the first). [`NotKept`] when a new one couldn't be written: nothing may
+    /// name it then.
+    pub(crate) fn device(&self) -> std::result::Result<Device, NotKept> {
+        if let Some(d) = self.inner().kept.device.clone() {
+            return Ok(d);
+        }
+        self.try_with_kept(|kept| kept.device.get_or_insert_with(|| Device::new(computer_name())).clone())
     }
 
     /// Keeps a newer space.
@@ -671,6 +691,20 @@ pub(crate) fn is_answer(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Refused>().is_some_and(Refused::is_answer)
 }
 
+/// What this computer keeps of the sync service couldn't be written: what depended on it was not sent.
+#[derive(Debug)]
+pub(crate) struct NotKept;
+
+impl std::fmt::Display for NotKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("what this computer keeps of the sync service couldn't be written")
+    }
+}
+impl std::error::Error for NotKept {}
+
+/// What the listener reads when what this computer keeps couldn't be written.
+pub(crate) const NOT_KEPT: &str = "Stash couldn't save this on your computer. Try again.";
+
 /// This computer may not rotate there: the words why.
 #[derive(Debug)]
 pub(crate) struct CantRotate(pub(crate) &'static str);
@@ -686,6 +720,9 @@ impl std::error::Error for CantRotate {}
 fn message_of(e: &anyhow::Error) -> String {
     if let Some(c) = e.downcast_ref::<CantRotate>() {
         return c.0.into();
+    }
+    if e.downcast_ref::<NotKept>().is_some() {
+        return NOT_KEPT.into();
     }
     match e.downcast_ref::<Refused>() {
         Some(r) => match r.code.as_str() {
@@ -716,7 +753,10 @@ impl Link {
             inner.pair = PairStep::Opening;
             inner.answer = None;
         }
-        self.device();
+        if let Err(e) = self.device() {
+            self.set_pair(generation, PairStep::Error { message: message_of(&e.into()) });
+            return;
+        }
         let link = Arc::clone(self);
         let _ = std::thread::Builder::new().name("stash-link-pair".into()).spawn(move || {
             if let Err(e) = link.pairing(generation, renewals) {
@@ -726,7 +766,7 @@ impl Link {
     }
 
     fn pairing(self: &Arc<Self>, generation: u64, renewals: u32) -> Result<()> {
-        let device = self.device();
+        let device = self.device()?;
         let secret = random_bytes(16);
         let e_b = KeyPair::generate();
         let label_ct = seal(&pair_label_key(&secret), "pair", 0, &place::label(&device.id), &label_doc(&device.label()))?;
@@ -827,7 +867,7 @@ impl Link {
 
     /// Joins the phone's space. The caller holds the sync lock.
     fn join(&self, a: &Answer) -> Result<()> {
-        let device = self.device();
+        let device = self.device()?;
         let reply = seal(&a.kpair, "pair", 0, &place::pair_reply(&a.pair_id), &json!({ "kind": "stash-pair-reply", "v": 1 }))?;
         // One reply: a lost answer is tried again, and `used` after a lost try means that try landed.
         let mut lost = false;
@@ -1693,7 +1733,7 @@ mod tests {
         assert_eq!(set_aside(&dir), vec![b"sealed for someone else".to_vec()], "kept aside, not destroyed");
         assert!(!dir.join(SEALED_FILE).exists());
         // Linking again starts from a new device, in a new sealed file.
-        let device = link.device();
+        let device = link.device().unwrap();
         let again = Link::default();
         again.keep_in(dir.clone());
         assert_eq!(again.inner().kept.device.as_ref().map(|d| d.id.clone()), Some(device.id));
@@ -1732,8 +1772,8 @@ mod tests {
         drop(lock);
         assert!(link.linked().is_none(), "nothing read");
         assert!(set_aside(&dir).is_empty(), "not set aside");
-        // What this run changes is never written over the file it couldn't read.
-        link.device();
+        // What this run changes is never written over the file it couldn't read (nor is a device it couldn't keep handed out).
+        assert!(link.device().is_err());
         link.with_kept(|k| k.signed_out = true);
         assert!(std::fs::read(dir.join(SEALED_FILE)).unwrap() == good, "written over");
         // The next start reads it whole.
@@ -1788,6 +1828,26 @@ mod tests {
         let again = Link::default();
         again.keep_in(dir.clone());
         assert_eq!(again.linked().map(|(d, _)| d.name), Some("Sealed".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_device_that_can_t_be_kept_is_never_handed_out() {
+        // Nowhere to keep it (no folder): no device, nothing kept in memory either.
+        let nowhere = Link::default();
+        assert!(nowhere.device().is_err());
+        assert!(nowhere.kept().device.is_none());
+        assert!(nowhere.try_with_kept(|k| k.signed_out = true).is_err());
+        assert!(!nowhere.kept().signed_out, "a change that wasn't written doesn't stand");
+        // Kept: the same device every time, from the file too.
+        let dir = scratch("device");
+        let link = Link::default();
+        link.keep_in(dir.clone());
+        let device = link.device().unwrap();
+        assert_eq!(link.device().unwrap().id, device.id);
+        let again = Link::default();
+        again.keep_in(dir.clone());
+        assert_eq!(again.device().unwrap().token, device.token);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
