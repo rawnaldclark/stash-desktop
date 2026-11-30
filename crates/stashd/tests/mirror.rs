@@ -1285,3 +1285,27 @@ fn a_kept_link_locked_as_the_core_starts_never_costs_the_mirror_its_state() {
     let (status, _) = post(&c, &format!("/api/playlists/{road}/delete"), json!({}));
     assert_eq!(status, 409);
 }
+
+#[test]
+fn a_snapshot_another_device_took_over_is_never_taken_for_one_that_landed() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("snap-over-a", &standin, "mirror_snap_over", |d| seeded(d, &["Kept"], &[], &[]));
+    synced(&a);
+    let (_, b) = signed_in("snap-over-b", &standin, "mirror_snap_over", |_| {});
+    synced(&b);
+    let epoch = standin.space(&sid).epoch;
+    let (status, _) = post(&b, "/api/account/signout", json!({}));
+    assert_eq!(status, 200);
+    // The first computer rotates and uploads the snapshot under the new key; another device takes the staging over as its part
+    // goes (`200 {complete: false}`): it never lands, and the log under the old key is still there.
+    standin.queue("PUT", &format!("/spaces/{sid}/snapshot/*"), 200, "", json!({ "complete": false }));
+    let v = sync(&a);
+    assert_ne!(v["outcome"], "done", "{v}");
+    let sp = standin.space(&sid);
+    assert_eq!((sp.epoch, sp.compact_due), (epoch + 1, true));
+    assert!(kept_epochs(&a_dir).contains(&epoch), "the old key went with its log still there");
+    // The next run uploads again; once it landed, the old key goes.
+    synced(&a);
+    assert!(!standin.space(&sid).compact_due);
+    assert_eq!(kept_epochs(&a_dir), vec![epoch + 1]);
+}

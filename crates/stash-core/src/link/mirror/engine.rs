@@ -1797,11 +1797,11 @@ impl<'a, H: Host> Run<'a, H> {
             let envs = seal_parts(&key, self.sid(), self.m.epoch, |i, n| place::snapshot(upto, i, n), &state_doc(&st), PART_BYTES)
                 .map_err(|_| Stop::Api(Refused { status: 413, code: "space_full".into(), message: String::new(), body: Value::Null, retry_after: None }))?;
             let count = envs.len();
-            let mut stale = false;
+            let (mut stale, mut complete) = (false, false);
             for (i, env) in envs.into_iter().enumerate() {
                 let path = format!("/spaces/{}/snapshot/{upto}/{i}/{count}", self.sid());
                 match self.call("PUT", &path, Some(&json!({ "env": env })), None) {
-                    Ok(_) => {}
+                    Ok((_, answer)) => complete = answer["complete"].as_bool() == Some(true),
                     Err(Stop::Api(r)) if r.code == "stale" && attempt == 0 => {
                         stale = true;
                         break;
@@ -1811,6 +1811,13 @@ impl<'a, H: Host> Run<'a, H> {
             }
             if stale {
                 continue;
+            }
+            if !complete {
+                // The last part went in and the snapshot still isn't whole: another device took the staging over (its upload
+                // replaced these parts), or a rotation cleared them. It never landed, so nothing of it is recorded: the log it
+                // would have replaced is still there, and so are the keys it is sealed under. After a key change that is a run
+                // to try again soon (nothing is sent before a snapshot under the new key); else the next compaction does it.
+                return if whole_log { Err(Stop::Bad("the snapshot didn't land".into())) } else { Ok(()) };
             }
             self.r.snap_upto = upto;
             self.r.snap_epoch = self.r.snap_epoch.max(self.m.epoch);
