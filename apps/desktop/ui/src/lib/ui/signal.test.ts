@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Signal } from '../api';
-import { formatLabel, origin, outputSentence, verdict } from './signal';
+import { formatLabel, outputSentence, verdict } from './signal';
 
 const sig = (over: Partial<Signal> & { decoded?: Signal['decoded'] } = {}): Signal => ({
 	codec: 'flac',
@@ -69,19 +69,6 @@ describe('verdict', () => {
 		expect(verdict(sig({ codec: 'mp3', mode: 'exclusive', equalized: true }))?.word).toBe('Lossy');
 		expect(verdict(sig({ resampled: true, equalized: true }))?.word).toBe('Resampled');
 		expect(verdict(sig({ mode: 'exclusive', resampled: true, equalized: true }))?.word).toBe('Resampled');
-	});
-});
-
-describe('origin (an add-on’s stream)', () => {
-	it('names the add-on and the tier it claimed', () => {
-		expect(origin('Demo folder', 'lossless', sig())).toEqual({ text: 'Demo folder · lossless', disagrees: false });
-		expect(origin('Demo folder', 'hires', sig({ decoded: { sample_rate: 96000, format: 's32' } }))).toEqual({ text: 'Demo folder · hi-res', disagrees: false });
-		expect(origin('Demo folder', null, sig())).toEqual({ text: 'Demo folder', disagrees: false });
-		expect(origin(null, 'lossless', sig())).toBeNull();
-	});
-	it('says so when the sound is not what the add-on claimed', () => {
-		expect(origin('Demo folder', 'lossless', sig({ codec: 'mp3' }))).toEqual({ text: 'Demo folder said lossless; this is MP3', disagrees: true });
-		expect(origin('Demo folder', 'hires', sig())).toEqual({ text: 'Demo folder said hi-res; this is 16-bit 44.1 kHz', disagrees: true });
 	});
 });
 

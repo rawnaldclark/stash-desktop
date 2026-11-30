@@ -2,7 +2,7 @@
  * Format and signal path: what the song playing is, and what happens to it on the way to the sound card, in the words and colours
  * of the Stash Android app. Everything here is read from what the core's audio engine reports (`signal`), not from a file's label.
  */
-import type { Signal, Tier } from '../api';
+import type { Signal } from '../api';
 
 const CODECS: Record<string, string> = { flac: 'FLAC', alac: 'ALAC', mp3: 'MP3', aac: 'AAC', opus: 'Opus', vorbis: 'Vorbis', wavpack: 'WavPack', ape: 'APE' };
 const LOSSLESS = ['flac', 'alac', 'wavpack', 'ape'];
@@ -74,24 +74,6 @@ export function verdict(signal: Signal | null | undefined): Verdict | null {
 	if (signal.mode === 'exclusive' && !signal.converted && !signal.scaled && !signal.equalized) return VERDICTS.bitPerfect;
 	if (isLossless(signal.codec)) return VERDICTS.lossless;
 	return null;
-}
-
-const TIERS: Record<Tier, string> = { low: 'low', high: 'high', lossless: 'lossless', hires: 'hi-res' };
-
-/**
- * Where an add-on's stream comes from and what the add-on said it is ("Demo folder · lossless"), and whether the sound agrees: an
- * add-on that said lossless or hi-res while the engine decodes a lossy codec, or said hi-res while the samples are CD's, is told so.
- */
-export function origin(addonName: string | null, tier: Tier | null, signal: Signal | null | undefined, sourceBitDepth?: number | null): { text: string; disagrees: boolean } | null {
-	if (!addonName) return null;
-	if (!tier) return { text: addonName, disagrees: false };
-	const said = TIERS[tier] ?? tier;
-	const codec = signal?.codec ?? '';
-	if ((tier === 'lossless' || tier === 'hires') && isLossy(codec)) return { text: `${addonName} said ${said}; this is ${codecName(codec)}`, disagrees: true };
-	const rate = signal?.decoded.sample_rate ?? null;
-	const format = (signal?.decoded.format ?? '').replace(/p$/, '');
-	if (tier === 'hires' && rate !== null && rate <= 48_000 && format === 's16') return { text: `${addonName} said ${said}; this is ${[bitDepth(format, sourceBitDepth), kHz(rate)].filter(Boolean).join(' ')}`, disagrees: true };
-	return { text: `${addonName} · ${said}`, disagrees: false };
 }
 
 /** What the sound card gets right now, in a few words (Settings › Sound › Advanced): the rate in and out, and whether

@@ -1,7 +1,7 @@
 <!-- Format and signal path of the song playing: the format badge ("FLAC · 24-bit/44.1 kHz") and the verdict word beside it
      (Bit-perfect, Lossless, Lossless + your EQ, Resampled, Lossy), from what the core's audio engine reports. While the equalizer
      changes the sound, the tooltip names what it does. `kind` 'bar' is the player bar's third line (the web player's small badge),
-     'fs' the Now playing one. -->
+     'fs' the Now playing one (the format badge alone, no verdict word). -->
 <script lang="ts">
 	import { formatLabel, verdict } from './signal';
 	import { S } from './state.svelte';
@@ -18,7 +18,7 @@
 	{@const [codec, detail] = fmt.split(' · ')}
 	<span class="sig sig-{kind}" {title}>
 		<span class="fmt" class:b-fmt={kind === 'bar'}>{codec}{#if detail}<span class="fmt-d">{` · ${detail}`}</span>{/if}</span>
-		{#if says}<span class="sig-v" style="color:{says.color}">{says.word}</span>{/if}
+		{#if says && kind === 'bar'}<span class="sig-v" style="color:{says.color}">{says.word}</span>{/if}
 	</span>
 {/if}
 
