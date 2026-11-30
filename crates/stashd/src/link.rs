@@ -1301,6 +1301,12 @@ impl Link {
                 sealable.push((id, device.label(), device.pub_bytes()));
                 continue;
             }
+            // An id that is no device's (`me`, the service's word for the caller, or anything that would make another path)
+            // never goes into a path: it is neither sealed to nor asked to be removed (a service that lists one then refuses
+            // the rotation, and nothing is sealed to it).
+            if !is_device_id(&id) {
+                continue;
+            }
             match self.label_for(&space, device, &d) {
                 (Some(label), Status::Ok) => {
                     let public = space.roster.get(&id).and_then(|p| unb64(&p.public).ok()).unwrap_or_else(|| label.public.clone());

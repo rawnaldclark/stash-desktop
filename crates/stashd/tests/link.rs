@@ -670,3 +670,24 @@ fn a_device_list_shown_after_a_removal_that_found_nothing_is_read_caught_up() {
     assert_eq!(names(&view), vec!["Test phone", "Stash on test", "Test browser"]);
     assert!(view["devices"].as_array().unwrap().iter().all(|d| d["status"] == "ok"), "{view}");
 }
+
+#[test]
+fn a_device_the_service_lists_under_an_id_that_is_no_device_s_is_never_asked_to_be_removed() {
+    let t = three("odd-id");
+    let base = core(&t.dir, &t.standin, true, None, "http://127.0.0.1:9");
+    post(&base, "/api/link/refresh", json!({}));
+    // The service lists a device whose id is "me" (no device's: the service's word for the caller), and a rotation is due.
+    {
+        let mut w = t.standin.world();
+        let time = w.time;
+        let sp = w.spaces.get_mut(&t.sid).unwrap();
+        let mut odd = Peer::new("web", "Odd").dev(&t.sid, 1, &t.k1, time);
+        odd.id = "me".into();
+        sp.devices.push(odd);
+        sp.rotation_due = true;
+    }
+    post(&base, "/api/link/refresh", json!({}));
+    // Its id never went into a path: this computer didn't remove itself.
+    assert!(t.standin.calls("DELETE", &format!("/spaces/{}/devices/me", t.sid)).is_empty());
+    assert!(t.standin.space(&t.sid).device(&t.me.id).is_some(), "this computer removed itself");
+}
