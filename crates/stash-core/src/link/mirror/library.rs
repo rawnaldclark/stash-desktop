@@ -42,6 +42,8 @@ pub struct LocalVersion {
     pub name: String,
     pub items: Vec<MSong>,
     pub follow: Option<Follow>,
+    /// When it was last changed here (this computer's clock), 0 when unknown: the edit's stamp (sync-v1 §7.3).
+    pub updated_at: i64,
 }
 
 /// What a mirrored playlist is called here: trimmed, "Playlist" when empty, at most 100 UTF-16 units.
@@ -371,15 +373,16 @@ impl Library {
 
     /// Playlist `id`'s content now, or None when it is gone or not one the mirror carries.
     pub fn mirror_playlist(&self, id: i64) -> Result<Option<LocalVersion>> {
-        let head: Option<(String, Option<String>, Option<i64>)> = self
+        let head: Option<(String, Option<String>, Option<i64>, Option<i64>)> = self
             .conn
             .query_row(
-                "SELECT name, follow_id, follow_version FROM playlists WHERE id = ?1 AND rules IS NULL AND source_list IS NULL",
+                "SELECT name, follow_id, follow_version, updated_at_ms FROM playlists
+                 WHERE id = ?1 AND rules IS NULL AND source_list IS NULL",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((name, follow_id, follow_version)) = head else { return Ok(None) };
+        let Some((name, follow_id, follow_version, updated_at)) = head else { return Ok(None) };
         let sql = format!(
             "SELECT {SONG} FROM playlist_items i JOIN tracks t ON t.id = i.track_id {JOINS}
              WHERE i.playlist_id = ?1 ORDER BY i.position LIMIT {MAX_PL_ITEMS}"
@@ -397,6 +400,7 @@ impl Library {
             name: name_of(&name),
             items,
             follow: follow_id.map(|id| Follow { id, version: follow_version.unwrap_or(1).max(1) }),
+            updated_at: updated_at.unwrap_or(0),
         }))
     }
 

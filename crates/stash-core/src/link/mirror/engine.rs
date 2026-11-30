@@ -1,0 +1,1593 @@
+//! The mirror's run on this computer (stash-player `docs/sync-v1.md` §5, §7, §11.6): a port of the phone's `MirrorEngine.kt`
+//! (its later fixes) with the web's `mirror.ts` where the desktop is a browser's like (it sends a kind on `both` / `toPhone`,
+//! applies it on `both` / `toWeb`; the settings writer, its account defaults and the renaming of a clash of names).
+//!
+//! A run (one at a time: the caller holds the link's lock):
+//!   1. reads the space; a key change due or missed is the link's to settle first ([`Outcome::Settle`]);
+//!   2. reads the shared settings, never going back to an older one;
+//!   3. pulls what the others wrote (the snapshot when behind it, then the log), keeps the view of the space and applies what
+//!      this computer receives; saved;
+//!   4. in an account's space, makes the settings mirror everything both ways (§11.6), then joins a kind just turned on (the
+//!      first merge); saved;
+//!   5. diffs the library against the base and pushes; the base moves only as each batch lands, so the diff is the outbox;
+//!   6. compacts the log into a snapshot when it is long or after a key change, never over entries it couldn't read.
+//!
+//! Where the desktop differs from both (each in the progress log): it mirrors only in an account's space; read-only (service)
+//! playlists wait for phase A5 (never applied, never sent); every song is held (no ghosts); a batch of its own it reads back
+//! past what its record has seen (a library copy put back, a run cut short after a batch landed) is applied as anyone's, so a
+//! restored library catches up with what it had sent and sends nothing twice.
+
+use std::collections::{BTreeMap, HashSet};
+
+use serde_json::{Value, json};
+
+use super::clock::{Hlc, MAX_FUTURE_MS, from_the_future, hlc_recv, hlc_tick};
+use super::first::{account_likes_wait, combined_name, first_merge_counts};
+use super::library::{LocalPlaylist, LocalVersion};
+use super::merge::{
+    Liked, PlAction, PlMergeInput, PlRemote, PlVersion, PlayOp, PlayRec, PlaysBase, PlaysState, apply_likes, diff_likes, diff_plays,
+    local_version_at, merge_playlist, play_id, playlist_hash, same_version, version_hash,
+};
+use super::record::{BasePl, BasePlays, Choice, LikesAnswer, LikesQuestion, Record, Saved};
+use super::song::MSong;
+use super::view::{join_mark, since_filter, state_of, view_from_state};
+use super::wire::{
+    Dir, Kind, KindConfig, MirrorConfig, MirrorOp, PlOp, WireError, config_doc, ops_doc, read_config, read_ops, read_state, state_doc,
+};
+use crate::Library;
+use crate::identity::{SongIndex, fold};
+use crate::link::crypto::{Envelope, PART_BYTES, data_key, open, open_parts, place, seal, seal_parts};
+use crate::link::transport::{Refused, SyncClient, SyncError, SyncRequest};
+
+/// After this many log batches since the snapshot, a device compacts (the server refuses past 2,000).
+pub const COMPACT_BATCHES: i64 = 500;
+pub const COMPACT_BYTES: i64 = 4 * 1024 * 1024;
+/// Own plays a first merge sends at most.
+pub const FIRST_PLAYS: usize = 5_000;
+/// How far behind now the plays base's floor stays (a play is recorded when it ends, with when it started).
+pub const FLOOR_LAG_MS: i64 = 2 * 86_400_000;
+/// This many unlikes or more in one run are held for the listener; so are [`MASS_REMOVALS_MIN`] or more when over a quarter.
+pub const MASS_REMOVALS: usize = 200;
+pub const MASS_REMOVALS_MIN: usize = 50;
+/// Earlier bases kept per playlist for a concurrent op to name as its `parent`.
+pub const PAST_BASES: usize = 4;
+/// A delete intent whose playlist is still here after this long is stale (the delete never happened).
+pub const STALE_INTENT_MS: i64 = 2 * 60 * 1000;
+/// What this computer adds to the name of its copy in a clash of names: "Night drive (computer)".
+pub const WORD: &str = "computer";
+const OWN_PLAYS_MAX: usize = 50_000;
+const LOG_PAGES: usize = 1_000;
+const NO_DEVICE: &str = "d_00000000";
+
+pub const OFFLINE: &str = "Can't reach your other devices right now. Mirroring tries again shortly.";
+pub const UNFINISHED: &str = "Mirroring didn't finish. It tries again shortly.";
+pub const SLOW: &str = "Mirroring waits a little: too many changes at once.";
+pub const FULL: &str = "Your Stash holds too much to mirror more.";
+pub const CANT_COMPACT: &str = "Mirroring waits for another of your devices to catch up.";
+pub const UPDATE: &str = "Another device wrote with a newer Stash. Update Stash on this computer to keep mirroring.";
+
+fn sends(d: Dir) -> bool {
+    matches!(d, Dir::Both | Dir::ToPhone)
+}
+
+fn applies(d: Dir) -> bool {
+    matches!(d, Dir::Both | Dir::ToWeb)
+}
+
+/// What a run knows of the link: this computer, the space, its keys and who is in it.
+#[derive(Debug, Clone)]
+pub struct Member {
+    pub device: String,
+    /// `Stash-Device <id>:<token>`.
+    pub auth: String,
+    pub space_id: String,
+    pub epoch: i64,
+    /// The space key of each epoch held (not the data keys).
+    pub keys: BTreeMap<i64, Vec<u8>>,
+    /// The other devices: id → type (`phone`, `web`, `desktop`).
+    pub roster: BTreeMap<String, String>,
+    /// The members an account's key envelope named, until the labels were first read.
+    pub members: Option<Vec<String>>,
+}
+
+/// Where the library is: the core's (behind its lock, waiting out another writer) or a test's.
+pub trait Host {
+    fn lib<T>(&mut self, f: &mut dyn FnMut(&mut Library) -> crate::Result<T>) -> crate::Result<T>;
+    /// The mirror changed the library (the window reads its lists again; no run is scheduled for it).
+    fn wrote(&mut self) {}
+    /// This computer's clock (ms).
+    fn now(&self) -> i64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    }
+}
+
+impl Host for Library {
+    fn lib<T>(&mut self, f: &mut dyn FnMut(&mut Library) -> crate::Result<T>) -> crate::Result<T> {
+        f(self)
+    }
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Reached the service and did everything there was to do.
+    Done,
+    /// The space has no account: the mirror doesn't run (a plain link stays remote-only).
+    NoAccount,
+    /// The key must be settled first (a rotation due, or one this computer missed): the link does it, then the run again.
+    Settle,
+    /// This device isn't in the space any more.
+    Revoked,
+    /// Couldn't reach the service, or it asked to slow down: tried again later. Nothing is lost (the diff waits).
+    Retry(String),
+    /// Stopped for a reason a retry soon won't fix.
+    Failed(String),
+}
+
+/// What the listener asked a run to do besides its work.
+#[derive(Debug, Clone)]
+pub enum Ask {
+    /// The first-merge answer, bound to the counts on the screen.
+    Answer(LikesAnswer),
+    /// The unlikes held back: send them (`true`), or keep the likes (`false`).
+    Release(bool),
+}
+
+/// What removing playlist `id` here does in an account's space (the web's `Removal`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    /// No account's mirror here: as it always was.
+    Here,
+    /// Goes from every device. `send`: a delete goes with the next run (it has been mirrored); else it is this computer's
+    /// own, never sent, and goes from here alone.
+    AllDevices { send: bool },
+    /// It has been mirrored, but this computer hasn't joined playlists under the settings as they are: a delete kept now would be
+    /// undone by the first merge. Nothing is removed ("still catching up").
+    NotYet,
+}
+
+enum Stop {
+    Api(Refused),
+    Offline(String),
+    Settle,
+    CantCompact,
+    Newer,
+    Lib(crate::Error),
+    Bad(String),
+}
+
+impl From<crate::Error> for Stop {
+    fn from(e: crate::Error) -> Stop {
+        Stop::Lib(e)
+    }
+}
+
+type R<T> = std::result::Result<T, Stop>;
+
+/// A change to the settings (the web's `ConfigChange`).
+#[derive(Default)]
+struct Change {
+    dirs: Vec<(Kind, Dir)>,
+    /// This computer's playlists to mirror.
+    add: Vec<i64>,
+    /// Mirror ids to take out of the shared choice.
+    remove: Vec<String>,
+    new_ones: Option<bool>,
+}
+
+/// A log entry as `log/after` lists it.
+struct Entry {
+    seq: i64,
+    device: String,
+    server_at: i64,
+    env: Envelope,
+}
+
+/// The mirror on this computer: what it saved last, and how it mints ids and cuts batches.
+pub struct Engine {
+    saved: Saved,
+    pub mint: fn() -> String,
+    /// The most one pushed batch may seal to (a test seam).
+    pub part_bytes: usize,
+}
+
+impl Default for Engine {
+    fn default() -> Engine {
+        Engine { saved: Saved::default(), mint: mint_mirror_id, part_bytes: PART_BYTES }
+    }
+}
+
+/// `m_` + 16 of A–Z a–z 0–9, unbiased.
+pub fn mint_mirror_id() -> String {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut s = String::from("m_");
+    while s.len() < 18 {
+        let b = crate::link::crypto::random_bytes(1)[0];
+        if b < 248 {
+            s.push(CHARS[(b % 62) as usize] as char);
+        }
+    }
+    s
+}
+
+impl Engine {
+    /// One run. The caller holds the link's lock, settles on [`Outcome::Settle`] and runs again.
+    pub fn run<H: Host>(&mut self, client: &SyncClient, m: &Member, h: &mut H, ask: Option<Ask>) -> Outcome {
+        let mut run = match Run::open(self, client, m, h) {
+            Ok(Some(run)) => run,
+            Ok(None) => return Outcome::NoAccount,
+            Err(stop) => return outcome_of(stop).0,
+        };
+        let (outcome, why) = match run.once(ask) {
+            Ok(()) => (Outcome::Done, "ok".to_string()),
+            Err(stop) => outcome_of(stop),
+        };
+        // For diagnostics: when the last run ended and how (never ids, keys or names).
+        run.r.last_run_at = run.h.now();
+        run.r.last_result = Some(why);
+        let _ = run.save();
+        outcome
+    }
+
+    /// The record as kept, for the window (no network).
+    pub fn load<H: Host>(&mut self, h: &mut H) -> crate::Result<Option<Record>> {
+        let saved = &mut self.saved;
+        h.lib(&mut |l| l.mirror_load(saved))
+    }
+
+    /// Forgets the mirror: its state and every playlist's mirror id (signed out, or the link ended). The library stays.
+    pub fn forget<H: Host>(&mut self, h: &mut H) -> crate::Result<()> {
+        let saved = &mut self.saved;
+        h.lib(&mut |l| l.mirror_clear(saved))
+    }
+
+    /// What removing playlist `id` does (from the saved state: offline too).
+    pub fn removal<H: Host>(&mut self, h: &mut H, space_id: &str, id: i64) -> crate::Result<Removal> {
+        let Some(r) = self.load(h)?.filter(|r| r.space_id == space_id && r.account) else { return Ok(Removal::Here) };
+        let Some(mid) = r.map.iter().find(|(_, p)| **p == id).map(|(m, _)| m.clone()) else {
+            return Ok(Removal::AllDevices { send: false });
+        };
+        let Some(cfg) = &r.config else { return Ok(Removal::NotYet) };
+        let joined = cfg.playlists.dir != Dir::Off && r.joined.get(&Kind::Playlists) == Some(&cfg.playlists.since);
+        if cfg.ids.contains(&mid) && sends(cfg.playlists.dir) && joined {
+            return Ok(Removal::AllDevices { send: true });
+        }
+        if !cfg.ids.contains(&mid) {
+            return Ok(Removal::AllDevices { send: false });
+        }
+        Ok(Removal::NotYet)
+    }
+
+    /// Deletes playlist `id` on every device: the intent (stamped `wall`, so a delete chosen offline still beats an older edit
+    /// elsewhere and loses to a newer one) and the delete here in one transaction. False when it wasn't one to send (then
+    /// nothing was done: the caller deletes it as [`Self::removal`] said).
+    pub fn delete_everywhere<H: Host>(&mut self, h: &mut H, m: &Member, wall: i64, id: i64) -> crate::Result<bool> {
+        if self.removal(h, &m.space_id, id)? != (Removal::AllDevices { send: true }) {
+            return Ok(false);
+        }
+        let Some(mut r) = self.load(h)? else { return Ok(false) };
+        let Some(mid) = r.map.iter().find(|(_, p)| **p == id).map(|(m, _)| m.clone()) else { return Ok(false) };
+        let stamp = hlc_tick(r.last.as_ref(), wall, &m.device);
+        r.last = Some(stamp.clone());
+        r.everywhere.insert(mid, stamp);
+        let saved = &mut self.saved;
+        h.lib(&mut |l| l.mirror_save_deleting(saved, &r, Some(id)))?;
+        h.wrote();
+        Ok(true)
+    }
+}
+
+/// How a run that stopped ended, and in a few words why (kept for diagnostics).
+fn outcome_of(stop: Stop) -> (Outcome, String) {
+    match stop {
+        Stop::Api(r) => {
+            let why = format!("{} {}", r.status, r.code);
+            let outcome = match r.code.as_str() {
+                "revoked" => Outcome::Revoked,
+                "rotation_due" | "epoch" => Outcome::Settle,
+                _ if r.status == 429 || r.status >= 500 => Outcome::Retry(SLOW.into()),
+                "space_full" | "too_large" => Outcome::Failed(FULL.into()),
+                _ => Outcome::Failed(UNFINISHED.into()),
+            };
+            (outcome, why)
+        }
+        Stop::Offline(why) => (Outcome::Retry(OFFLINE.into()), format!("offline: {why}")),
+        Stop::Settle => (Outcome::Settle, "settle".into()),
+        Stop::CantCompact => (Outcome::Failed(CANT_COMPACT.into()), "gaps".into()),
+        Stop::Newer => (Outcome::Failed(UPDATE.into()), "newer".into()),
+        Stop::Lib(e) => (Outcome::Retry(UNFINISHED.into()), format!("library: {e}")),
+        Stop::Bad(why) => (Outcome::Retry(UNFINISHED.into()), format!("bad: {why}")),
+    }
+}
+
+struct Run<'a, H: Host> {
+    client: &'a SyncClient,
+    m: &'a Member,
+    h: &'a mut H,
+    saved: &'a mut Saved,
+    mint: fn() -> String,
+    part_bytes: usize,
+    r: Record,
+    info: Value,
+    cfg: MirrorConfig,
+    /// Songs whose like changed here since the base and wasn't sent: a remote op read in the same run doesn't undo them.
+    pending: Option<SongIndex<()>>,
+}
+
+impl<'a, H: Host> Run<'a, H> {
+    /// Reads the saved state and the space. None: the space has no account.
+    fn open(e: &'a mut Engine, client: &'a SyncClient, m: &'a Member, h: &'a mut H) -> R<Option<Run<'a, H>>> {
+        let saved = &mut e.saved;
+        let kept = h.lib(&mut |l| l.mirror_load(saved))?;
+        let r = match kept {
+            Some(r) if r.space_id == m.space_id => r,
+            // Another space's (a library copy from another account, a new sign-in): started over; its mirror ids go at the save.
+            Some(_) => Record::new(&m.space_id),
+            // None kept, or one this build can't read: the playlists' mirror ids stay theirs, so a rejoin merges, not copies.
+            None => {
+                let mut r = Record::new(&m.space_id);
+                r.map = h.lib(&mut |l| l.mirror_ids())?;
+                r
+            }
+        };
+        let mut run = Run {
+            client,
+            m,
+            h,
+            saved,
+            mint: e.mint,
+            part_bytes: e.part_bytes,
+            r,
+            info: Value::Null,
+            cfg: MirrorConfig::off(Hlc(0, 0, NO_DEVICE.into())),
+            pending: None,
+        };
+        run.info = run.space()?;
+        let server_time = run.info["serverTime"].as_i64().unwrap_or(0);
+        // Stamps taken while this computer's clock ran ahead left the HLC in the future, and `tick` never goes below it: every op
+        // it sent would be skipped by every reader as from the future. Back to now.
+        if server_time > 0 && run.r.last.as_ref().is_some_and(|l| l.wall() > server_time + MAX_FUTURE_MS) {
+            run.r.last = Some(Hlc(server_time, 0, m.device.clone()));
+        }
+        run.r.account = run.info["account"].is_object();
+        if !run.r.account {
+            return Ok(None);
+        }
+        let epoch = run.info["epoch"].as_i64().unwrap_or(m.epoch);
+        if run.info["rotationDue"].as_bool() == Some(true) || epoch > m.epoch {
+            return Err(Stop::Settle);
+        }
+        if let Some(c) = &run.r.config {
+            run.cfg = c.clone();
+        }
+        Ok(Some(run))
+    }
+
+    fn once(&mut self, ask: Option<Ask>) -> R<()> {
+        self.read_config()?;
+        self.settle_let_go()?;
+        self.pending = self.pending_likes()?;
+        self.pull()?;
+        self.save()?;
+        if let Some(ask) = ask {
+            self.ask(ask)?;
+        }
+        self.account_defaults()?;
+        self.join()?;
+        self.mirror_new_ones()?;
+        self.save()?;
+        // After a key change the service takes no batch before a snapshot under the new key: that first, then the push.
+        if self.info["compactDue"].as_bool() == Some(true) {
+            self.compact(true)?;
+        }
+        self.push()?;
+        self.save()?;
+        self.compact_if_due()?;
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------------------------- plumbing
+
+    fn me(&self) -> &str {
+        &self.m.device
+    }
+
+    fn sid(&self) -> &str {
+        &self.m.space_id
+    }
+
+    /// Server-corrected time (the HLC's wall clock).
+    fn wall(&self) -> i64 {
+        self.client.server_now()
+    }
+
+    fn save(&mut self) -> R<()> {
+        let (saved, r) = (&mut *self.saved, &self.r);
+        self.h.lib(&mut |l| l.mirror_save(saved, r))?;
+        Ok(())
+    }
+
+    fn lib<T>(&mut self, mut f: impl FnMut(&mut Library) -> crate::Result<T>) -> R<T> {
+        Ok(self.h.lib(&mut f)?)
+    }
+
+    fn call(&self, method: &str, path: &str, body: Option<&Value>, if_match: Option<&str>) -> R<(u16, Value)> {
+        let mut req = SyncRequest::new(method, path).auth(&self.m.auth);
+        if let Some(b) = body {
+            req = req.body(b);
+        }
+        if let Some(i) = if_match {
+            req = req.if_match(i);
+        }
+        self.client.call(&req).map_err(|e| match e {
+            SyncError::Refused(r) => Stop::Api(r),
+            SyncError::Unreached(u) => Stop::Offline(u.0),
+        })
+    }
+
+    fn space(&self) -> R<Value> {
+        let (_, info) = self.call("GET", &format!("/spaces/{}", self.sid()), None, None)?;
+        if info["epoch"].as_i64().is_none() {
+            return Err(Stop::Bad("bad space".into()));
+        }
+        Ok(info)
+    }
+
+    fn data_key(&self, epoch: i64) -> Option<Vec<u8>> {
+        self.m.keys.get(&epoch).map(|k| data_key(k, self.sid()))
+    }
+
+    /// The data key of an envelope's epoch; a newer epoch than this computer holds means a rotation it hasn't caught up with.
+    fn key_or_settle(&self, epoch: i64) -> R<Option<Vec<u8>>> {
+        let k = self.data_key(epoch);
+        if k.is_none() && epoch > self.m.epoch {
+            return Err(Stop::Settle);
+        }
+        Ok(k)
+    }
+
+    fn joined_now(&self, k: Kind) -> bool {
+        let kc = self.cfg.of(k);
+        kc.dir != Dir::Off && self.r.joined.get(&k) == Some(&kc.since)
+    }
+
+    fn from_phone(&self, device: &str) -> bool {
+        self.m.roster.get(device).map(String::as_str) == Some("phone")
+    }
+
+    fn mapped_to(&self, id: i64) -> Option<String> {
+        self.r.map.iter().find(|(_, p)| **p == id).map(|(m, _)| m.clone())
+    }
+
+    fn liked(&mut self) -> R<Vec<MSong>> {
+        Ok(self.lib(|l| l.mirror_liked())?.into_iter().map(|(_, s)| s).collect())
+    }
+
+    fn set_likes(&mut self, on: &[MSong], off: &[MSong]) -> R<()> {
+        if on.is_empty() && off.is_empty() {
+            return Ok(());
+        }
+        let at = self.wall();
+        if self.lib(|l| l.mirror_set_likes(on, off, at))? > 0 {
+            self.h.wrote();
+        }
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------------------------- the listener's asks
+
+    fn ask(&mut self, ask: Ask) -> R<()> {
+        match ask {
+            Ask::Answer(a) => self.r.answer = Some(a),
+            Ask::Release(true) => {
+                self.r.allow_removals = true;
+                self.r.held_removals = 0;
+            }
+            Ask::Release(false) => {
+                // Kept: liked here again, so nothing goes.
+                let liked: SongIndex<()> = index(&self.liked()?);
+                let keep: Vec<MSong> = self.r.base_likes.iter().filter(|b| b.on && !liked.has(&b.s)).map(|b| b.s.clone()).collect();
+                self.set_likes(&keep, &[])?;
+                self.r.held_removals = 0;
+            }
+        }
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------------------------- settings
+
+    fn read_config(&mut self) -> R<()> {
+        let (status, body) = self.call("GET", &format!("/spaces/{}/slots/config", self.sid()), None, None)?;
+        if status == 204 || body.is_null() {
+            self.r.config_server_at = 0;
+            return Ok(());
+        }
+        let server_at = body["serverAt"].as_i64().unwrap_or(0);
+        self.r.config_server_at = server_at;
+        let Ok(env) = serde_json::from_value::<Envelope>(body["env"].clone()) else { return Ok(()) };
+        let Some(key) = self.key_or_settle(env.e)? else { return Ok(()) };
+        let Ok(doc) = open(&key, self.sid(), place::CONFIG, &env) else { return Ok(()) };
+        let cfg = match read_config(&doc) {
+            Ok(c) => c,
+            Err(WireError::Newer(_)) => return Err(Stop::Newer),
+            Err(WireError::Bad(_)) => return Ok(()), // unreadable: keep what this computer had
+        };
+        if from_the_future(&cfg.at, server_at) {
+            return Ok(());
+        }
+        self.r.last = Some(hlc_recv(self.r.last.as_ref(), &cfg.at, self.wall(), self.me()));
+        let cur = self.r.config.clone();
+        if cur.as_ref().is_some_and(|c| c.at > cfg.at) {
+            return Ok(()); // never back to an older one
+        }
+        if cfg.new_ones && !cur.as_ref().is_some_and(|c| c.new_ones) {
+            self.r.new_ones_from = Some(self.r.new_ones_from.unwrap_or(self.h.now()));
+        }
+        if !cfg.new_ones {
+            self.r.new_ones_from = None;
+        }
+        // A playlist no longer mirrored: its base goes; every copy stays where it is.
+        self.r.base_playlists.retain(|id, _| cfg.ids.contains(id));
+        self.r.past_playlists.retain(|id, _| cfg.ids.contains(id));
+        self.r.config = Some(cfg.clone());
+        self.cfg = cfg;
+        Ok(())
+    }
+
+    /// Writes the settings with `change` (`If-Match` the slot as read; `412 changed` reads it again and makes the change on
+    /// top). `never`: the space never had settings, so a kind turned on starts at 0. What it does here (a mirror id, a rename)
+    /// is done only once the settings are in.
+    fn write_config(&mut self, change: &Change, never: bool) -> R<()> {
+        for attempt in 0..3 {
+            let cur = self.cfg.clone();
+            let mut next = cur.clone();
+            for (k, dir) in &change.dirs {
+                let kc = next.of_mut(*k);
+                if cur.of(*k).dir == Dir::Off && *dir != Dir::Off {
+                    // Turned on: what the space held of it from before is stale (since = the log's head this run pulled to).
+                    *kc = KindConfig { dir: *dir, since: if never && self.r.config.is_none() { 0 } else { self.r.seen }, by: Some(self.me().to_string()) };
+                } else {
+                    kc.dir = *dir;
+                }
+            }
+            if let Some(n) = change.new_ones {
+                next.new_ones = n;
+            }
+            let view = since_filter(&self.r.view, &next);
+            let playlists = self.lib(|l| l.mirror_playlists())?;
+            let mut after_map: Vec<(String, i64)> = Vec::new();
+            let mut after_names: Vec<(i64, String)> = Vec::new();
+            for pid in &change.add {
+                let Some(p) = playlists.iter().find(|p| p.id == *pid) else { continue };
+                let mid = self.mapped_to(p.id).unwrap_or_else(|| (self.mint)());
+                if !next.ids.contains(&mid) {
+                    // Two playlists with one name stay two: this computer's copy is renamed "Night drive (computer)".
+                    let mut taken: Vec<String> =
+                        next.ids.iter().filter_map(|id| view.playlists.get(id)).filter(|v| v.items.is_some()).map(|v| v.name.clone()).collect();
+                    for x in &playlists {
+                        if x.id != p.id && self.mapped_to(x.id).is_some_and(|m| next.ids.contains(&m)) {
+                            taken.push(x.name.clone());
+                        }
+                    }
+                    let name = combined_name(&p.name, &taken, WORD);
+                    if name != p.name {
+                        after_names.push((p.id, name));
+                    }
+                    next.ids.push(mid.clone());
+                }
+                after_map.push((mid, p.id));
+            }
+            if !change.remove.is_empty() {
+                next.ids.retain(|id| !change.remove.contains(id));
+            }
+            let mut seen = HashSet::new();
+            next.ids.retain(|id| seen.insert(id.clone()));
+            let since_of = |r: &Option<Hlc>| match r {
+                Some(l) if *l > cur.at => l.clone(),
+                _ => cur.at.clone(),
+            };
+            let stamp = hlc_tick(Some(&since_of(&self.r.last)), self.wall(), self.me());
+            next.at = stamp.clone();
+            self.r.last = Some(stamp);
+            let key = self.data_key(self.m.epoch).ok_or(Stop::Settle)?;
+            let env = seal(&key, self.sid(), self.m.epoch, place::CONFIG, &config_doc(&next)).map_err(|e| Stop::Bad(e.to_string()))?;
+            let body = json!({ "env": env });
+            let at = self.r.config_server_at.to_string();
+            match self.call("PUT", &format!("/spaces/{}/slots/config", self.sid()), Some(&body), Some(&at)) {
+                Ok((_, answer)) => {
+                    self.r.config_server_at = answer["serverAt"].as_i64().unwrap_or(self.r.config_server_at);
+                    if next.new_ones && !cur.new_ones {
+                        self.r.new_ones_from = Some(self.h.now());
+                    }
+                    self.r.config = Some(next.clone());
+                    self.cfg = next;
+                    for (mid, pid) in after_map {
+                        self.r.map.retain(|m, p| *p != pid || *m == mid);
+                        self.r.map.insert(mid.clone(), pid);
+                        self.r.mine.insert(mid);
+                    }
+                    let now = self.h.now();
+                    for (pid, name) in after_names {
+                        self.lib(|l| l.rename_playlist(pid, &name, now))?;
+                        self.h.wrote();
+                    }
+                    for id in &change.remove {
+                        self.r.base_playlists.remove(id);
+                        self.r.past_playlists.remove(id);
+                    }
+                    return Ok(());
+                }
+                Err(Stop::Api(r)) if r.code == "changed" && attempt < 2 => self.read_config()?,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// An account's space (§11.6): every kind `both`, "new playlists too" on, and every one of this computer's playlists among
+    /// the chosen ones. Settings this computer can't open are left alone: a device that can read them decides.
+    fn account_defaults(&mut self) -> R<()> {
+        let never = self.r.config.is_none() && self.r.config_server_at == 0;
+        if self.r.config.is_none() && !never {
+            return Ok(());
+        }
+        let mut change = Change::default();
+        for k in Kind::ALL {
+            if self.cfg.of(k).dir != Dir::Both {
+                change.dirs.push((k, Dir::Both));
+            }
+        }
+        if !self.cfg.new_ones {
+            change.new_ones = Some(true);
+        }
+        let playlists = self.lib(|l| l.mirror_playlists())?;
+        change.add = playlists
+            .iter()
+            .filter(|p| !self.mapped_to(p.id).is_some_and(|m| self.cfg.ids.contains(&m)))
+            .map(|p| p.id)
+            .collect();
+        if change.dirs.is_empty() && change.new_ones.is_none() && change.add.is_empty() {
+            return Ok(());
+        }
+        self.write_config(&change, never)
+    }
+
+    /// "Mirror new playlists too": playlists made here since it was turned on join the chosen ones.
+    fn mirror_new_ones(&mut self) -> R<()> {
+        if !self.cfg.new_ones || !sends(self.cfg.playlists.dir) || !self.joined_now(Kind::Playlists) {
+            return Ok(());
+        }
+        let from = self.r.new_ones_from.unwrap_or(self.h.now());
+        self.r.new_ones_from = Some(from);
+        let playlists = self.lib(|l| l.mirror_playlists())?;
+        let fresh: Vec<i64> = playlists.iter().filter(|p| self.mapped_to(p.id).is_none() && p.created_at >= from).map(|p| p.id).collect();
+        if fresh.is_empty() {
+            return Ok(());
+        }
+        self.write_config(&Change { add: fresh, ..Change::default() }, false)
+    }
+
+    /// Mirror ids let go here: no mapping, no base.
+    fn let_go(&mut self, mids: &[String]) {
+        for mid in mids {
+            self.r.let_go.insert(mid.clone());
+            self.r.map.remove(mid);
+            self.r.base_playlists.remove(mid);
+            self.r.past_playlists.remove(mid);
+            self.r.everywhere.remove(mid);
+        }
+    }
+
+    /// The shared choice written without the playlists let go here, before anything is applied, so none comes back. A mapped
+    /// playlist gone with no recorded choice is let go; a delete intent whose playlist is still here long after is stale.
+    fn settle_let_go(&mut self) -> R<()> {
+        let w = self.wall();
+        let mut stale = Vec::new();
+        for (mid, at) in self.r.everywhere.clone() {
+            if let Some(pid) = self.r.map.get(&mid).copied()
+                && w - at.wall() >= STALE_INTENT_MS
+                && self.lib(|l| l.mirror_playlist(pid))?.is_some()
+            {
+                stale.push(mid);
+            }
+        }
+        for mid in stale {
+            self.r.everywhere.remove(&mid);
+        }
+        let mut gone = Vec::new();
+        for (mid, pid) in self.r.map.clone() {
+            if self.cfg.ids.contains(&mid) && !self.r.everywhere.contains_key(&mid) && self.lib(|l| l.mirror_playlist(pid))?.is_none() {
+                gone.push(mid);
+            }
+        }
+        if !gone.is_empty() {
+            self.let_go(&gone);
+        }
+        let pending: Vec<String> = self.r.let_go.iter().filter(|m| self.cfg.ids.contains(m)).cloned().collect();
+        if pending.is_empty() {
+            self.r.let_go.clear();
+            return Ok(());
+        }
+        self.write_config(&Change { remove: pending, ..Change::default() }, false)?;
+        let ids = self.cfg.ids.clone();
+        self.r.let_go.retain(|m| ids.contains(m));
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------------------------- pull
+
+    fn pending_likes(&mut self) -> R<Option<SongIndex<()>>> {
+        if !self.joined_now(Kind::Likes) || !sends(self.cfg.likes.dir) {
+            return Ok(None);
+        }
+        let liked: Vec<Liked<MSong>> = self.liked()?.into_iter().map(|s| Liked { s, external: false }).collect();
+        let diff = diff_likes(&self.r.base_likes, &liked, &Hlc(0, 0, self.me().to_string()));
+        Ok(Some(index(&diff.into_iter().map(|d| d.s).collect::<Vec<_>>())))
+    }
+
+    fn pull(&mut self) -> R<()> {
+        let snap = self.info["snapshot"].clone();
+        if snap["parts"].as_i64().unwrap_or(0) > 0 {
+            let upto = snap["uptoSeq"].as_i64().unwrap_or(0);
+            let epoch = snap["epoch"].as_i64().unwrap_or(-1);
+            // A snapshot now covers what this computer couldn't read, written by a device that could: the view starts from it.
+            let closes = self.r.gaps.iter().max().is_some_and(|g| *g <= upto) && self.data_key(epoch).is_some();
+            if self.r.seen < upto || closes {
+                self.read_snapshot(&snap)?;
+            }
+        }
+        for _ in 0..LOG_PAGES {
+            let path = format!("/spaces/{}/log/after/{}", self.sid(), self.r.seen);
+            let page = match self.call("GET", &path, None, None) {
+                Ok((_, page)) => page,
+                Err(Stop::Api(r)) if r.code == "snapshot" => {
+                    self.info = self.space()?;
+                    let again = self.info["snapshot"].clone();
+                    if again["parts"].as_i64().unwrap_or(0) < 1 {
+                        return Err(Stop::Api(r));
+                    }
+                    self.read_snapshot(&again)?;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let entries = page["entries"].as_array().cloned().unwrap_or_default();
+            for e in &entries {
+                let (Some(seq), Some(device), Ok(env)) =
+                    (e["seq"].as_i64(), e["device"].as_str(), serde_json::from_value::<Envelope>(e["env"].clone()))
+                else {
+                    return Err(Stop::Bad("bad log entry".into()));
+                };
+                if seq <= self.r.seen {
+                    continue;
+                }
+                let entry = Entry { seq, device: device.to_string(), server_at: e["serverAt"].as_i64().unwrap_or(0), env };
+                self.apply_entry(&entry, false)?;
+            }
+            if page["more"].as_bool() != Some(true) || entries.is_empty() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// One log entry. `sent_here`: the batch this run just posted (its ops are the library's already).
+    fn apply_entry(&mut self, e: &Entry, sent_here: bool) -> R<()> {
+        let key = self.key_or_settle(e.env.e)?;
+        if key.is_none() && !self.r.gaps.contains(&e.seq) {
+            self.r.gaps.push(e.seq); // sealed under a key this computer never had: a gap
+        }
+        let mut batch = None;
+        if let Some(key) = key
+            && let Ok(doc) = open(&key, self.sid(), place::LOG, &e.env)
+        {
+            match read_ops(&doc, self.wall()) {
+                Ok(b) => batch = Some(b),
+                Err(WireError::Newer(_)) => return Err(Stop::Newer), // nothing applied, nothing lost: the log keeps it
+                Err(WireError::Bad(_)) => {}
+            }
+        }
+        self.r.log_bytes += e.env.c.len() as i64;
+        if let Some((device, ops)) = batch
+            && device == e.device
+        {
+            let ops: Vec<MirrorOp> = ops
+                .into_iter()
+                .filter(|op| match op {
+                    MirrorOp::Play { played_at, .. } => *played_at <= e.server_at + MAX_FUTURE_MS,
+                    other => other.stamp().is_none_or(|s| !from_the_future(s, e.server_at)),
+                })
+                .collect();
+            let w = self.wall();
+            for op in &ops {
+                if let Some(s) = op.stamp() {
+                    self.r.last = Some(hlc_recv(self.r.last.as_ref(), s, w, &self.m.device));
+                }
+            }
+            let from_phone = self.from_phone(&device);
+            self.r.view = super::view::apply_batch(&self.r.view, &device, e.seq, &ops, from_phone);
+            if device != self.me() {
+                self.apply_to_library(&device, &ops, from_phone, false)?;
+            } else if !sent_here {
+                // A batch of this computer's own that its record never saw: a library copy put back, or a run cut short after
+                // the batch landed. Taken as anyone's, so the library catches up with what it had sent, and nothing goes twice.
+                self.apply_to_library(&device, &ops, from_phone, true)?;
+            }
+        }
+        self.r.seen = e.seq;
+        Ok(())
+    }
+
+    /// A snapshot (this computer is behind it): the view starts from it, and what this computer receives is applied.
+    fn read_snapshot(&mut self, meta: &Value) -> R<()> {
+        let upto = meta["uptoSeq"].as_i64().unwrap_or(0);
+        let parts = meta["parts"].as_i64().unwrap_or(0).max(0) as usize;
+        let epoch = meta["epoch"].as_i64().unwrap_or(-1);
+        let mut envs = Vec::with_capacity(parts);
+        for i in 0..parts {
+            let (_, part) = self.call("GET", &format!("/spaces/{}/snapshot/{i}", self.sid()), None, None)?;
+            if part["uptoSeq"].as_i64() != Some(upto) {
+                return Err(Stop::Offline(UNFINISHED.into())); // replaced while reading: the next run reads the new one
+            }
+            envs.push(serde_json::from_value::<Envelope>(part["env"].clone()).map_err(|_| Stop::Bad("bad snapshot part".into()))?);
+        }
+        let Some(key) = self.key_or_settle(epoch)? else {
+            // Under a key from before this computer had it: it goes on from after it, with a gap there.
+            if !self.r.gaps.contains(&upto) {
+                self.r.gaps.push(upto);
+            }
+            self.r.seen = self.r.seen.max(upto);
+            self.r.snap_upto = upto;
+            return Ok(());
+        };
+        let doc = open_parts(&key, self.sid(), |i, n| place::snapshot(upto, i, n), &envs).map_err(|e| Stop::Bad(e.to_string()))?;
+        let st = match read_state(&doc, self.wall()) {
+            Ok(st) => st,
+            Err(WireError::Newer(_)) => return Err(Stop::Newer),
+            Err(WireError::Bad(why)) => return Err(Stop::Bad(why)),
+        };
+        if st.upto_seq != upto {
+            return Err(Stop::Offline(UNFINISHED.into()));
+        }
+        self.r.view = view_from_state(&st);
+        let me = self.me().to_string();
+        if self.joined_now(Kind::Likes) && applies(self.cfg.likes.dir) && st.upto_seq > self.cfg.likes.since {
+            let ops: Vec<(MSong, bool, Hlc)> = st.likes.iter().map(|l| (l.s.clone(), l.on, l.at.clone())).collect();
+            self.apply_like_ops(&ops)?;
+        }
+        if self.joined_now(Kind::Plays) && applies(self.cfg.plays.dir) && st.upto_seq > self.cfg.plays.since {
+            if st.plays_cleared_before > self.r.clear_mark {
+                // A clear for every device this computer didn't see happen: other devices' plays before it go; its own stay.
+                self.r.clear_mark = st.plays_cleared_before;
+                self.r.base_plays.cleared_before = self.r.base_plays.cleared_before.max(st.plays_cleared_before);
+                let before = st.plays_cleared_before;
+                self.lib(|l| l.mirror_drop_others_before(before))?;
+            }
+            let mark = self.r.clear_mark;
+            let adds: Vec<PlayRec<MSong>> = st
+                .plays
+                .iter()
+                .filter(|p| p.device != me && p.played_at >= mark)
+                .map(|p| PlayRec { s: p.s.clone(), played_at: p.played_at, origin: Some(p.device.clone()) })
+                .collect();
+            self.add_plays(&adds)?;
+            // This computer's own plays the snapshot holds are in the space: never sent again.
+            let floor = self.r.base_plays.floor;
+            for p in st.plays.iter().filter(|p| p.device == me && p.played_at >= floor) {
+                self.r.base_plays.ids.insert(play_id(&p.s, p.played_at));
+            }
+        }
+        if self.joined_now(Kind::Playlists) && st.upto_seq > self.cfg.playlists.since && applies(self.cfg.playlists.dir) {
+            for p in &st.playlists {
+                if !self.cfg.ids.contains(&p.id) || p.ro {
+                    continue;
+                }
+                let op = PlOp {
+                    id: p.id.clone(),
+                    at: p.at.clone(),
+                    parent: Some(p.hash.clone()),
+                    name: p.name.clone(),
+                    items: p.items.clone(),
+                    follow: p.follow.clone(),
+                    ro: p.ro,
+                };
+                self.apply_pl(&op, &p.hash, false)?;
+            }
+        }
+        self.r.seen = st.upto_seq;
+        self.r.snap_upto = st.upto_seq;
+        self.r.log_bytes = 0;
+        self.r.gaps.retain(|g| *g > st.upto_seq);
+        Ok(())
+    }
+
+    fn add_plays(&mut self, plays: &[PlayRec<MSong>]) -> R<()> {
+        if plays.is_empty() {
+            return Ok(());
+        }
+        if self.lib(|l| l.mirror_add_plays(plays))? > 0 {
+            self.h.wrote();
+        }
+        Ok(())
+    }
+
+    /// What another device wrote, applied here on this computer's directions. `own`: a batch of this computer's own read back
+    /// (its plays are in the space already: they join the base, and go nowhere here).
+    fn apply_to_library(&mut self, device: &str, ops: &[MirrorOp], from_phone: bool, own: bool) -> R<()> {
+        if self.joined_now(Kind::Likes) && applies(self.cfg.likes.dir) {
+            let likes: Vec<(MSong, bool, Hlc)> = ops
+                .iter()
+                .filter_map(|o| match o {
+                    MirrorOp::Like { s, on, at } => Some((s.clone(), *on, at.clone())),
+                    _ => None,
+                })
+                .collect();
+            if !likes.is_empty() {
+                self.apply_like_ops(&likes)?;
+            }
+        }
+        if self.joined_now(Kind::Plays) && applies(self.cfg.plays.dir) {
+            if own {
+                let floor = self.r.base_plays.floor;
+                for o in ops {
+                    if let MirrorOp::Play { s, played_at } = o
+                        && *played_at >= floor
+                    {
+                        self.r.base_plays.ids.insert(play_id(s, *played_at));
+                    }
+                }
+            } else {
+                let mut adds: Vec<PlayRec<MSong>> = Vec::new();
+                for o in ops {
+                    match o {
+                        MirrorOp::Play { s, played_at } => {
+                            if *played_at >= self.r.clear_mark {
+                                adds.push(PlayRec { s: s.clone(), played_at: *played_at, origin: Some(device.to_string()) });
+                            }
+                        }
+                        MirrorOp::ClearPlays { before, all, .. } => {
+                            self.add_plays(&std::mem::take(&mut adds))?;
+                            let before = *before;
+                            if *all {
+                                // "Also on this computer": the listener chose to clear its History too, up to that moment.
+                                if before > self.r.clear_mark {
+                                    let floor = self.r.base_plays.covered_from;
+                                    self.lib(|l| l.mirror_drop_plays_before(before, floor))?;
+                                    self.h.wrote();
+                                    self.r.clear_mark = before;
+                                }
+                                self.r.base_plays.cleared_before = self.r.base_plays.cleared_before.max(before.min(self.r.clear_mark));
+                            } else {
+                                let origin = device.to_string();
+                                self.lib(|l| l.mirror_drop_plays_from(&origin, before))?;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                self.add_plays(&adds)?;
+            }
+        }
+        if self.cfg.playlists.dir != Dir::Off && self.joined_now(Kind::Playlists) && applies(self.cfg.playlists.dir) {
+            for o in ops {
+                let MirrorOp::Pl(p) = o else { continue };
+                // Read-only (a service's, synced on the phone) waits for phase A5 on this computer.
+                if !self.cfg.ids.contains(&p.id) || p.ro {
+                    continue;
+                }
+                let hash = playlist_hash(&p.name, p.items.as_deref(), p.follow.as_ref());
+                self.apply_pl(p, &hash, from_phone)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Remote like ops: the base takes the newer stamp; the library follows (each record's own song), except songs changed here
+    /// and not sent yet.
+    fn apply_like_ops(&mut self, ops: &[(MSong, bool, Hlc)]) -> R<()> {
+        let mut recs = self.r.base_likes.clone();
+        let mut idx: SongIndex<usize> = SongIndex::new();
+        for (i, x) in recs.iter().enumerate() {
+            idx.add(&x.s, i);
+        }
+        let mut touched: Vec<usize> = Vec::new();
+        let mut seen = HashSet::new();
+        for (s, on, at) in ops {
+            let i = match idx.find(s).copied() {
+                None => {
+                    let i = recs.len();
+                    idx.add(s, i);
+                    recs.push(super::merge::LikeRec { s: s.clone(), on: *on, at: at.clone() });
+                    i
+                }
+                Some(i) if *at > recs[i].at => {
+                    recs[i] = super::merge::LikeRec { s: recs[i].s.clone(), on: *on, at: at.clone() };
+                    i
+                }
+                Some(_) => continue,
+            };
+            if !self.pending.as_ref().is_some_and(|p| p.has(s)) && seen.insert(i) {
+                touched.push(i);
+            }
+        }
+        let on: Vec<MSong> = touched.iter().filter(|i| recs[**i].on).map(|i| recs[*i].s.clone()).collect();
+        let off: Vec<MSong> = touched.iter().filter(|i| !recs[**i].on).map(|i| recs[*i].s.clone()).collect();
+        self.r.base_likes = recs;
+        self.set_likes(&on, &off)
+    }
+
+    /// This computer's version of mirrored playlist `mid` and its hash, or None when it has none.
+    fn local_version(&mut self, mid: &str) -> R<Option<(PlVersion<MSong>, String)>> {
+        let Some(pid) = self.r.map.get(mid).copied() else { return Ok(None) };
+        let Some(v) = self.lib(|l| l.mirror_playlist(pid))? else { return Ok(None) };
+        Ok(Some(self.version_of(mid, &v)))
+    }
+
+    fn version_of(&self, mid: &str, v: &LocalVersion) -> (PlVersion<MSong>, String) {
+        let me = self.me().to_string();
+        let mut pv = PlVersion { name: v.name.clone(), items: Some(v.items.clone()), follow: v.follow.clone(), ro: false, at: Hlc(0, 0, me.clone()) };
+        let base = self.r.base_playlists.get(mid);
+        pv.at = match base {
+            Some(b) if same_version(&pv, &b.version()) => b.at.clone(),
+            _ => {
+                let edited = (v.updated_at > 0).then(|| Hlc(v.updated_at + self.client.offset(), 0, me.clone()));
+                local_version_at(base.map(|b| &b.at), edited.as_ref(), self.r.last.as_ref(), self.wall(), &me)
+            }
+        };
+        let hash = version_hash(&pv);
+        (pv, hash)
+    }
+
+    fn apply_pl(&mut self, op: &PlOp, hash: &str, from_phone: bool) -> R<()> {
+        if self.r.let_go.contains(&op.id) {
+            return Ok(()); // let go here: the shared choice drops it this run; nothing brings it back
+        }
+        if let Some(chosen) = self.r.everywhere.get(&op.id) {
+            // Deleted here for every device, not sent yet: an older remote edit loses (the delete goes); a newer one wins.
+            if op.at <= *chosen {
+                return Ok(());
+            }
+            self.r.everywhere.remove(&op.id);
+        }
+        let local = self.local_version(&op.id)?;
+        let base_rec = self.r.base_playlists.get(&op.id).cloned();
+        let base = base_rec.as_ref().map(BasePl::version);
+        // An op that didn't start from this base ran concurrently with it: merged against the version it did start from.
+        let ancestor = op
+            .parent
+            .as_ref()
+            .filter(|p| base_rec.as_ref().is_some_and(|b| b.hash != **p))
+            .and_then(|p| self.r.past_playlists.get(&op.id).and_then(|past| past.iter().rev().find(|b| b.hash == *p)).map(BasePl::version));
+        let remote = PlVersion { name: op.name.clone(), items: op.items.clone(), follow: op.follow.clone(), ro: op.ro, at: op.at.clone() };
+        let res = merge_playlist(&PlMergeInput {
+            phone: false,
+            base: base.as_ref(),
+            base_hash: base_rec.as_ref().map(|b| b.hash.as_str()),
+            ancestor: ancestor.as_ref(),
+            local: local.as_ref().map(|(v, h)| (v, h.as_str())),
+            remote: PlRemote { v: &remote, parent: op.parent.as_deref(), from_phone },
+        });
+        if matches!(res.action, PlAction::Take | PlAction::Merge) {
+            let mapped = self.r.map.get(&op.id).copied();
+            match res.local.as_ref().and_then(|v| v.items.as_ref().map(|items| (v, items))) {
+                None => {
+                    if let Some(pid) = mapped {
+                        // Deleted everywhere by another device: unmapped and saved before the library forgets it, so a crash
+                        // between the two can't read as "gone here".
+                        self.r.map.remove(&op.id);
+                        self.save()?;
+                        self.lib(|l| l.delete_playlist(pid))?;
+                        self.h.wrote();
+                    }
+                }
+                Some((v, items)) => {
+                    let version = LocalVersion { name: v.name.clone(), items: items.clone(), follow: v.follow.clone(), updated_at: 0 };
+                    let id = op.id.clone();
+                    let pid = self.lib(|l| l.mirror_put_playlist(mapped, &id, &version))?;
+                    self.r.map.retain(|m, p| *p != pid || *m == op.id);
+                    self.r.map.insert(op.id.clone(), pid);
+                    self.h.wrote();
+                }
+            }
+        }
+        if res.base == base {
+            return Ok(()); // an ignored op keeps the old base
+        }
+        match res.base {
+            None => {
+                self.r.base_playlists.remove(&op.id);
+                self.r.past_playlists.remove(&op.id);
+            }
+            Some(nb) => {
+                let next = BasePl { name: nb.name, items: nb.items, follow: nb.follow, ro: nb.ro, at: nb.at, hash: hash.to_string() };
+                self.move_base(&op.id, next);
+            }
+        }
+        // Both sides switched on a playlist of one name at once: this computer's copy becomes "Night drive (computer)".
+        if res.action == PlAction::Take && op.parent.is_none() && op.items.is_some() {
+            self.rename_clash(&op.id, &op.name)?;
+        }
+        Ok(())
+    }
+
+    fn rename_clash(&mut self, theirs: &str, name: &str) -> R<()> {
+        let ids = self.cfg.ids.clone();
+        let playlists: Vec<LocalPlaylist> = self.lib(|l| l.mirror_playlists())?;
+        let mid_of = |p: &LocalPlaylist| self.r.map.iter().find(|(_, id)| **id == p.id).map(|(m, _)| m.clone());
+        let Some(mine) = playlists.iter().find(|p| {
+            mid_of(p).is_some_and(|m| m != theirs && self.r.mine.contains(&m) && ids.contains(&m)) && fold(&p.name) == fold(name)
+        }) else {
+            return Ok(());
+        };
+        let taken: Vec<String> =
+            playlists.iter().filter(|x| x.id != mine.id && mid_of(x).is_some_and(|m| ids.contains(&m))).map(|x| x.name.clone()).collect();
+        let renamed = combined_name(&mine.name, &taken, WORD);
+        let (id, now) = (mine.id, self.h.now());
+        self.lib(|l| l.rename_playlist(id, &renamed, now))?;
+        self.h.wrote();
+        Ok(())
+    }
+
+    /// `mid`'s base becomes `next`; the one it replaces joins the last [`PAST_BASES`] kept.
+    fn move_base(&mut self, mid: &str, next: BasePl) {
+        if let Some(old) = self.r.base_playlists.get(mid).cloned()
+            && old.hash != next.hash
+        {
+            let past = self.r.past_playlists.entry(mid.to_string()).or_default();
+            past.retain(|b| b.hash != old.hash);
+            past.push(old);
+            let cut = past.len().saturating_sub(PAST_BASES);
+            past.drain(..cut);
+        }
+        self.r.base_playlists.insert(mid.to_string(), next);
+    }
+
+    // -------------------------------------------------------------------------------------------- first merge
+
+    fn join(&mut self) -> R<()> {
+        for k in Kind::ALL {
+            let kc = self.cfg.of(k).clone();
+            if kc.dir == Dir::Off {
+                self.r.joined.remove(&k);
+                if k == Kind::Likes {
+                    self.r.question = None;
+                    self.r.answer = None;
+                    self.r.waiting = false;
+                }
+                continue;
+            }
+            if self.r.joined.get(&k) == Some(&kc.since) {
+                continue;
+            }
+            match k {
+                Kind::Likes => self.join_likes(&kc)?,
+                Kind::Plays => self.join_plays(&kc)?,
+                Kind::Playlists => self.join_playlists(&kc)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn join_likes(&mut self, kc: &KindConfig) -> R<()> {
+        if !applies(kc.dir) {
+            // Sent only: everything here goes; the others decide how to combine it.
+            self.r.base_likes.clear();
+            self.joined_kind(Kind::Likes);
+            return Ok(());
+        }
+        let view = since_filter(&self.r.view, &self.cfg);
+        // An account's space (§11.6): wait for the mark of whoever turned likes on, unless that is this computer, or is unknown
+        // or no longer one of the devices.
+        let mut members: Vec<String> = self.info["devices"].as_array().map(|d| d.iter().filter_map(|x| x["id"].as_str().map(str::to_string)).collect()).unwrap_or_default();
+        members.extend(self.m.roster.keys().cloned());
+        members.extend(self.m.members.clone().unwrap_or_default());
+        let wait = account_likes_wait(self.me(), kc.by.as_deref(), &members);
+        self.r.waiting = wait.is_some_and(|w| !view.joined.contains(&join_mark(Kind::Likes, kc.since, &w)));
+        if self.r.waiting {
+            self.r.question = None;
+            return Ok(());
+        }
+        let there: Vec<MSong> = view.likes.iter().filter(|l| l.on).map(|l| l.s.clone()).collect();
+        let here = self.liked()?;
+        let n = first_merge_counts(&here, &there);
+        // An answer applies only while the counts the listener saw still hold; else ask again with the new ones.
+        let answer = self.r.answer.clone().filter(|a| a.since == kc.since && a.here == n.a && a.there == n.b && a.both == n.both);
+        let reasked = self.r.answer.as_ref().is_some_and(|a| a.since == kc.since) && answer.is_none();
+        if answer.is_none() {
+            self.r.answer = None;
+        }
+        let choice = if there.is_empty() || (n.only_a == 0 && n.only_b == 0) {
+            Some(Choice::Combine)
+        } else if here.is_empty() {
+            Some(Choice::Theirs)
+        } else {
+            answer.map(|a| a.choice)
+        };
+        let choice = match choice {
+            Some(Choice::Mine) if !sends(kc.dir) => None,
+            c => c,
+        };
+        let Some(choice) = choice else {
+            let changed = reasked || self.r.question.as_ref().is_some_and(|q| q.since == kc.since && q.changed_since_answer);
+            self.r.question = Some(LikesQuestion {
+                one_way: !sends(kc.dir),
+                here: n.a,
+                there: n.b,
+                both: n.both,
+                combined: n.combined,
+                since: kc.since,
+                changed_since_answer: changed,
+            });
+            return Ok(());
+        };
+        let here_idx = index(&here);
+        let there_idx = index(&there);
+        let taken: Vec<MSong> = there.iter().filter(|s| !here_idx.has(*s)).cloned().collect();
+        match choice {
+            Choice::Combine => self.set_likes(&taken, &[])?,
+            Choice::Theirs => {
+                let gone: Vec<MSong> = here.iter().filter(|s| !there_idx.has(*s)).cloned().collect();
+                self.set_likes(&taken, &gone)?
+            }
+            // The library stays; the diff sends this computer's likes and an unlike for each extra there. Confirmed by the
+            // listener, so the mass-removal hold doesn't catch it.
+            Choice::Mine => self.r.allow_removals = true,
+        }
+        self.r.base_likes = view.likes.iter().map(|l| super::merge::LikeRec { s: l.s.clone(), on: l.on, at: l.at.clone() }).collect();
+        self.joined_kind(Kind::Likes);
+        self.r.question = None;
+        self.r.answer = None;
+        self.pending = None;
+        Ok(())
+    }
+
+    fn join_plays(&mut self, kc: &KindConfig) -> R<()> {
+        let view = since_filter(&self.r.view, &self.cfg);
+        let me = self.me().to_string();
+        // Plays are a grow-only set: the first merge always combines.
+        if applies(kc.dir) {
+            if view.cleared_before > self.r.clear_mark {
+                // Older plays from other devices don't come in, and the ones already here go; this computer's own stay.
+                self.r.clear_mark = view.cleared_before;
+                let before = view.cleared_before;
+                self.lib(|l| l.mirror_drop_others_before(before))?;
+            }
+            let mark = self.r.clear_mark;
+            let adds: Vec<PlayRec<MSong>> = view
+                .plays
+                .iter()
+                .filter(|p| p.device != me && p.played_at >= mark)
+                .map(|p| PlayRec { s: p.s.clone(), played_at: p.played_at, origin: Some(p.device.clone()) })
+                .collect();
+            self.add_plays(&adds)?;
+        }
+        // Only the newest 5,000 of this computer's own plays go on a first merge; older ones count as in the base.
+        let floor = self.lib(|l| l.mirror_own_play_at(FIRST_PLAYS))?;
+        let own: HashSet<String> = self.lib(|l| l.mirror_own_plays(floor, OWN_PLAYS_MAX))?.iter().map(|p| play_id(&p.s, p.played_at)).collect();
+        let ids = view
+            .plays
+            .iter()
+            .filter(|p| p.device == me && p.played_at >= floor)
+            .map(|p| play_id(&p.s, p.played_at))
+            .filter(|id| own.contains(id))
+            .collect();
+        self.r.base_plays = BasePlays { floor, ids, cleared_before: self.r.clear_mark, covered_from: floor };
+        self.joined_kind(Kind::Plays);
+        Ok(())
+    }
+
+    fn join_playlists(&mut self, kc: &KindConfig) -> R<()> {
+        let view = since_filter(&self.r.view, &self.cfg);
+        // Joined again (turned off and on): the old base describes another time, so it goes.
+        self.r.base_playlists.clear();
+        self.r.past_playlists.clear();
+        let ids = self.cfg.ids.clone();
+        for (id, vp) in view.playlists.iter() {
+            // Read-only ones (a service's) wait for phase A5 here.
+            if !ids.iter().any(|x| x == id) || self.r.let_go.contains(id) || vp.ro {
+                continue;
+            }
+            let op = PlOp {
+                id: id.to_string(),
+                at: vp.at.clone(),
+                parent: Some(vp.hash.clone()),
+                name: vp.name.clone(),
+                items: vp.items.clone(),
+                follow: vp.follow.clone(),
+                ro: false,
+            };
+            if applies(kc.dir) {
+                self.apply_pl(&op, &vp.hash, false)?;
+            }
+        }
+        self.joined_kind(Kind::Playlists);
+        Ok(())
+    }
+
+    /// This computer joined `k`: the next batch says so, so a side waiting for it can compare.
+    fn joined_kind(&mut self, k: Kind) {
+        let since = self.cfg.of(k).since;
+        self.r.joined.insert(k, since);
+        self.r.marks.retain(|(m, _)| *m != k);
+        self.r.marks.push((k, since));
+    }
+
+    // -------------------------------------------------------------------------------------------- push
+
+    fn push(&mut self) -> R<()> {
+        let at = hlc_tick(self.r.last.as_ref(), self.wall(), self.me());
+        let mut ops: Vec<MirrorOp> = Vec::new();
+        let mut pl_bases: BTreeMap<String, BasePl> = BTreeMap::new();
+        if self.joined_now(Kind::Likes) && sends(self.cfg.likes.dir) {
+            let liked: Vec<Liked<MSong>> = self.liked()?.into_iter().map(|s| Liked { s, external: false }).collect();
+            let mut like_ops = diff_likes(&self.r.base_likes, &liked, &at);
+            // One run that would remove a big part of the likes is held for the listener to confirm.
+            let offs = like_ops.iter().filter(|o| !o.on).count();
+            let on_count = self.r.base_likes.iter().filter(|b| b.on).count();
+            if !self.r.allow_removals && (offs >= MASS_REMOVALS || (offs >= MASS_REMOVALS_MIN && offs * 4 > on_count)) {
+                like_ops.retain(|o| o.on);
+                self.r.held_removals = offs;
+            } else {
+                self.r.held_removals = 0;
+            }
+            ops.extend(like_ops.into_iter().map(|o| MirrorOp::Like { s: o.s, on: o.on, at: o.at }));
+        }
+        let mut own_here: Option<HashSet<String>> = None;
+        if self.joined_now(Kind::Plays) && sends(self.cfg.plays.dir) {
+            let floor = self.r.base_plays.floor;
+            let own = self.lib(|l| l.mirror_own_plays(floor, OWN_PLAYS_MAX))?;
+            let local = PlaysState { plays: own, cleared_before: self.r.clear_mark };
+            let base = PlaysBase { ids: self.r.base_plays.ids.iter().cloned().collect(), cleared_before: self.r.base_plays.cleared_before };
+            for o in diff_plays(&base, &local, &at, false) {
+                ops.push(match o {
+                    PlayOp::Play { s, played_at } => MirrorOp::Play { s, played_at },
+                    PlayOp::Clear { before, at, all } => MirrorOp::ClearPlays { before, at, all },
+                });
+            }
+            own_here = Some(local.plays.iter().map(|p| play_id(&p.s, p.played_at)).collect());
+        }
+        let mut gone = Vec::new();
+        if self.joined_now(Kind::Playlists) && self.cfg.playlists.dir != Dir::Off {
+            for (mid, pid) in self.r.map.clone() {
+                if !self.cfg.ids.contains(&mid) || self.r.let_go.contains(&mid) {
+                    continue;
+                }
+                let base = self.r.base_playlists.get(&mid).cloned();
+                let Some(v) = self.lib(|l| l.mirror_playlist(pid))? else {
+                    if !self.r.everywhere.contains_key(&mid) {
+                        gone.push(mid); // gone here with no choice made: let go (it stays on the other devices)
+                    }
+                    continue;
+                };
+                if !sends(self.cfg.playlists.dir) {
+                    continue;
+                }
+                let (pv, hash) = self.version_of(&mid, &v);
+                if base.as_ref().is_some_and(|b| b.items.is_some() && same_version(&pv, &b.version()) && !b.ro) {
+                    continue;
+                }
+                ops.push(MirrorOp::Pl(PlOp {
+                    id: mid.clone(),
+                    at: at.clone(),
+                    parent: base.as_ref().map(|b| b.hash.clone()),
+                    name: pv.name.clone(),
+                    items: pv.items.clone(),
+                    follow: pv.follow.clone(),
+                    ro: false,
+                }));
+                pl_bases.insert(mid, BasePl { name: pv.name, items: pv.items, follow: pv.follow, ro: false, at: at.clone(), hash });
+            }
+            // Deleted everywhere: only what the listener chose so, never inferred from a playlist being gone.
+            if sends(self.cfg.playlists.dir) {
+                for (mid, chosen) in self.r.everywhere.clone() {
+                    let live = match self.r.map.get(&mid).copied() {
+                        Some(pid) => self.lib(|l| l.mirror_playlist(pid))?.is_some(),
+                        None => false,
+                    };
+                    let base = self.r.base_playlists.get(&mid).cloned();
+                    if live || !self.cfg.ids.contains(&mid) || base.as_ref().is_some_and(|b| b.items.is_none() || b.ro) {
+                        continue;
+                    }
+                    let name = base.as_ref().map(|b| b.name.clone()).unwrap_or_default();
+                    ops.push(MirrorOp::Pl(PlOp {
+                        id: mid.clone(),
+                        at: chosen.clone(),
+                        parent: base.as_ref().map(|b| b.hash.clone()),
+                        name: name.clone(),
+                        items: None,
+                        follow: None,
+                        ro: false,
+                    }));
+                    let hash = playlist_hash::<MSong>(&name, None, None);
+                    pl_bases.insert(mid, BasePl { name, items: None, follow: None, ro: false, at: chosen, hash });
+                }
+            }
+        }
+        let marks: Vec<(Kind, i64)> =
+            self.r.marks.iter().filter(|(k, s)| self.cfg.of(*k).dir != Dir::Off && self.cfg.of(*k).since == *s).cloned().collect();
+        ops.extend(marks.iter().map(|(kind, since)| MirrorOp::Joined { kind: *kind, since: *since }));
+        if !gone.is_empty() {
+            self.let_go(&gone);
+        }
+        if ops.is_empty() {
+            self.r.marks.clear();
+        } else {
+            for o in &ops {
+                if let Some(s) = o.stamp()
+                    && self.r.last.as_ref().is_none_or(|l| s > l)
+                {
+                    self.r.last = Some(s.clone());
+                }
+            }
+            self.send(&ops, &pl_bases)?;
+            self.r.last_push_at = self.h.now();
+        }
+        // A confirmed "Use this computer's" covers this push only.
+        self.r.allow_removals = false;
+        // The plays base keeps only own plays still here, then its floor moves up (the oldest fall off it).
+        if let Some(here) = own_here {
+            self.r.base_plays.ids.retain(|id| here.contains(id));
+            let floor = self.r.base_plays.floor.max(self.wall() - FLOOR_LAG_MS);
+            self.r.base_plays.floor = floor;
+            // Keyed `textKey|playedAt`: an id's time is after its last `|`.
+            self.r.base_plays.ids.retain(|id| id.rsplit('|').next().and_then(|t| t.parse::<i64>().ok()).is_none_or(|t| t >= floor));
+        }
+        // Intents for ids no longer chosen, or already deleted, are done.
+        let ids = self.cfg.ids.clone();
+        let bases = self.r.base_playlists.clone();
+        self.r.everywhere.retain(|mid, _| ids.contains(mid) && bases.get(mid).is_none_or(|b| b.items.is_some()));
+        if !gone.is_empty() {
+            self.settle_let_go()?;
+        }
+        Ok(())
+    }
+
+    /// Seals and posts `ops`, in as many batches as one part each needs; after each lands, the base moves by that batch and the
+    /// state is saved.
+    fn send(&mut self, ops: &[MirrorOp], pl_bases: &BTreeMap<String, BasePl>) -> R<()> {
+        let key = self.data_key(self.m.epoch).ok_or(Stop::Settle)?;
+        let mut batches: Vec<(Vec<MirrorOp>, Envelope)> = Vec::new();
+        self.cut(&key, ops, &mut batches)?;
+        for (batch, env) in batches {
+            let body = json!({ "env": env });
+            let path = format!("/spaces/{}/log", self.sid());
+            let posted = match self.call("POST", &path, Some(&body), None) {
+                Err(Stop::Api(r)) if r.code == "compact" => {
+                    self.compact(true)?;
+                    self.call("POST", &path, Some(&body), None)?.1
+                }
+                other => other?.1,
+            };
+            // The batch is next in the log: the view takes it now (else the next pull reads it back).
+            if let Some(seq) = posted["seq"].as_i64()
+                && seq == self.r.seen + 1
+            {
+                let server_at = posted["serverAt"].as_i64().filter(|t| *t > 0).unwrap_or_else(|| self.wall());
+                let entry = Entry { seq, device: self.me().to_string(), server_at, env };
+                self.apply_entry(&entry, true)?;
+            }
+            self.landed(&batch, pl_bases);
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    fn cut(&self, key: &[u8], part: &[MirrorOp], out: &mut Vec<(Vec<MirrorOp>, Envelope)>) -> R<()> {
+        let env = seal(key, self.sid(), self.m.epoch, place::LOG, &ops_doc(self.me(), part)).map_err(|e| Stop::Bad(e.to_string()))?;
+        if env.c.len() * 3 / 4 <= self.part_bytes + 16 || part.len() < 2 {
+            out.push((part.to_vec(), env));
+            return Ok(());
+        }
+        let half = part.len() / 2;
+        self.cut(key, &part[..half], out)?;
+        self.cut(key, &part[half..], out)
+    }
+
+    /// The base moves by a batch that is in.
+    fn landed(&mut self, batch: &[MirrorOp], pl_bases: &BTreeMap<String, BasePl>) {
+        let likes: Vec<super::merge::LikeRec<MSong>> = batch
+            .iter()
+            .filter_map(|o| match o {
+                MirrorOp::Like { s, on, at } => Some(super::merge::LikeRec { s: s.clone(), on: *on, at: at.clone() }),
+                _ => None,
+            })
+            .collect();
+        if !likes.is_empty() {
+            self.r.base_likes = apply_likes(&self.r.base_likes, &likes);
+        }
+        for o in batch {
+            match o {
+                MirrorOp::Play { s, played_at } => {
+                    self.r.base_plays.ids.insert(play_id(s, *played_at));
+                }
+                MirrorOp::ClearPlays { .. } => {
+                    self.r.base_plays.cleared_before = self.r.base_plays.cleared_before.max(self.r.clear_mark);
+                }
+                MirrorOp::Pl(p) => {
+                    if let Some(b) = pl_bases.get(&p.id) {
+                        self.move_base(&p.id, b.clone());
+                    }
+                    if p.items.is_none() {
+                        // Deleted everywhere and sent: nothing here maps to it any more, and its id stays chosen, so every
+                        // device that reads the delete applies it.
+                        self.r.everywhere.remove(&p.id);
+                        self.r.map.remove(&p.id);
+                    }
+                }
+                MirrorOp::Joined { kind, since } => self.r.marks.retain(|(k, s)| !(k == kind && s == since)),
+                MirrorOp::Like { .. } => {}
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------------------------- compaction
+
+    fn compact_if_due(&mut self) -> R<()> {
+        if !self.r.gaps.is_empty() {
+            return Ok(()); // it can't read all of the log: another device compacts
+        }
+        let snap_upto = self.r.snap_upto.max(self.info["snapshot"]["uptoSeq"].as_i64().unwrap_or(0));
+        let due = self.info["compactDue"].as_bool() == Some(true);
+        if due || self.r.seen - snap_upto >= COMPACT_BATCHES || self.r.log_bytes >= COMPACT_BYTES {
+            self.compact(due)?;
+        }
+        Ok(())
+    }
+
+    /// Writes the view as the snapshot after everything this computer has read (`uptoSeq` = the head after a key change), in
+    /// parts. Never over log entries it couldn't read: that would erase them for everyone.
+    fn compact(&mut self, whole_log: bool) -> R<()> {
+        for attempt in 0..2 {
+            if whole_log || attempt > 0 {
+                self.info = self.space()?;
+                let epoch = self.info["epoch"].as_i64().unwrap_or(self.m.epoch);
+                if self.info["rotationDue"].as_bool() == Some(true) || epoch > self.m.epoch {
+                    return Err(Stop::Settle);
+                }
+                self.pull()?;
+                self.save()?; // what the pull applied stays applied, whatever the snapshot does
+            }
+            let upto = self.r.seen;
+            if upto == 0 {
+                return Ok(());
+            }
+            if !self.r.gaps.is_empty() {
+                return Err(Stop::CantCompact);
+            }
+            let key = self.data_key(self.m.epoch).ok_or(Stop::Settle)?;
+            let st = state_of(&since_filter(&self.r.view, &self.cfg), upto);
+            let envs = seal_parts(&key, self.sid(), self.m.epoch, |i, n| place::snapshot(upto, i, n), &state_doc(&st), PART_BYTES)
+                .map_err(|_| Stop::Api(Refused { status: 413, code: "space_full".into(), message: String::new(), body: Value::Null, retry_after: None }))?;
+            let count = envs.len();
+            let mut stale = false;
+            for (i, env) in envs.into_iter().enumerate() {
+                let path = format!("/spaces/{}/snapshot/{upto}/{i}/{count}", self.sid());
+                match self.call("PUT", &path, Some(&json!({ "env": env })), None) {
+                    Ok(_) => {}
+                    Err(Stop::Api(r)) if r.code == "stale" && attempt == 0 => {
+                        stale = true;
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            if stale {
+                continue;
+            }
+            self.r.snap_upto = upto;
+            self.r.log_bytes = 0;
+            self.info["compactDue"] = json!(false);
+            self.info["snapshot"] = json!({ "uptoSeq": upto, "parts": count, "epoch": self.m.epoch });
+            return Ok(());
+        }
+        Ok(())
+    }
+}
+
+fn index(songs: &[MSong]) -> SongIndex<()> {
+    let mut idx = SongIndex::new();
+    for s in songs {
+        idx.add(s, ());
+    }
+    idx
+}

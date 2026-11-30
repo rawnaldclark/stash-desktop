@@ -9,9 +9,11 @@
 //! - [`merge`]: likes, plays and playlists merges, and the hashes (`merge.ts`, `hash.ts`).
 //! - [`first`]: the first merge's counts, names and wait (`first-merge.ts`).
 //! - [`library`]: the library as the mirror reads and writes it.
+//! - [`engine`]: the run: pull, apply, join, push, compact.
 //! - [`record`]: what the mirror keeps, in the library file.
 
 pub mod clock;
+pub mod engine;
 pub mod first;
 pub mod library;
 pub mod merge;

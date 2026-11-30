@@ -122,8 +122,11 @@ pub struct Record {
     /// The space is an account's (sync-v1 §11.6), as last read.
     pub account: bool,
     pub new_ones_from: Option<i64>,
-    /// Mirror id → this computer's playlist (`playlists.mirror_id`).
+    /// Mirror id → this computer's playlist. Also written on the playlist (`playlists.mirror_id`), which goes with it: an entry
+    /// whose playlist is gone stays here, so the run sees it gone.
     pub map: BTreeMap<String, i64>,
+    /// The mirror ids this computer minted (its own playlists): a clash of names on a first merge renames these.
+    pub mine: BTreeSet<String>,
     /// This computer's own history clear mark (raised only by a "Clear on all your devices" from another device).
     pub clear_mark: i64,
     /// Log positions (or a snapshot's `uptoSeq`) sealed under a key this computer never held: no snapshot while any is open.
@@ -310,6 +313,8 @@ fn rows_of(r: &Record) -> (BTreeMap<String, String>, HashMap<&'static str, Vec<S
     small.insert("lastPushAt".into(), json!(r.last_push_at));
     small.insert("everywhere".into(), Value::Object(r.everywhere.iter().map(|(m, at)| (m.clone(), hlc_json(at))).collect()));
     small.insert("letGo".into(), json!(r.let_go));
+    small.insert("map".into(), Value::Object(r.map.iter().map(|(m, id)| (m.clone(), json!(id))).collect()));
+    small.insert("mine".into(), json!(r.mine));
     small.insert("heldRemovals".into(), json!(r.held_removals));
     small.insert("allowRemovals".into(), json!(r.allow_removals));
     let small = small.into_iter().map(|(k, v)| (k, v.to_string())).collect();
@@ -473,7 +478,17 @@ fn record_of(small: &BTreeMap<String, String>, parts: &HashMap<String, Vec<Strin
         waiting: get("waiting").as_bool() == Some(true),
         account: get("account").as_bool() == Some(true),
         new_ones_from: get("newOnesFrom").as_i64(),
-        map,
+        map: {
+            let mut kept: BTreeMap<String, i64> = get("map")
+                .as_object()
+                .map(|o| o.iter().filter_map(|(m, id)| Some((m.clone(), id.as_i64()?))).collect())
+                .unwrap_or_default();
+            for (m, id) in map {
+                kept.entry(m).or_insert(id);
+            }
+            kept
+        },
+        mine: get("mine").as_array().map(|xs| xs.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
         clear_mark: i("clearMark"),
         gaps: get("gaps").as_array().map(|xs| xs.iter().filter_map(Value::as_i64).collect()).unwrap_or_default(),
         last_run_at: i("lastRunAt"),

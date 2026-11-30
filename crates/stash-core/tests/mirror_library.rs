@@ -290,6 +290,7 @@ fn only_plain_playlists_and_shared_mixes_are_offered_and_a_mirrored_one_is_writt
         name: "From the phone".into(),
         items: vec![wire("Two", "A", None), wire("Not Here", "Z", None), wire("Two", "A", None)],
         follow: None,
+        updated_at: 0,
     };
     let id = library.mirror_put_playlist(None, mid, &incoming).unwrap();
     let back = library.mirror_playlist(id).unwrap().unwrap();
@@ -305,6 +306,7 @@ fn only_plain_playlists_and_shared_mixes_are_offered_and_a_mirrored_one_is_writt
         name: "Renamed".into(),
         items: vec![wire("Not Here", "Z", None), wire("One", "A", None)],
         follow: Some(Follow { id: "s_mix".into(), version: 3 }),
+        updated_at: 0,
     };
     assert_eq!(library.mirror_put_playlist(Some(id), mid, &edited).unwrap(), id);
     let back = library.mirror_playlist(id).unwrap().unwrap();
