@@ -545,9 +545,42 @@ impl Library {
             }
         }
         let map = self.mirror_ids()?;
-        let record = if small.is_empty() { None } else { record_of(&small, &parts, map.clone()) };
+        let mut record = if small.is_empty() { None } else { record_of(&small, &parts, map.clone()) };
+        if let Some(r) = record.as_mut() {
+            self.drop_reused(r)?;
+        }
         *saved = Saved { small, parts, map };
         Ok(record)
+    }
+
+    /// A mapped playlist whose row now carries another mirror id, or none, is not that playlist: its id was taken again by
+    /// one made later (a playlist's id is the next free one). It is gone, as a missing row is: let go, or deleted on every
+    /// device when that was chosen. Never read as the mirrored playlist (its songs would go out as that playlist's).
+    fn drop_reused(&self, r: &mut Record) -> Result<()> {
+        if r.map.is_empty() {
+            return Ok(());
+        }
+        let rows: HashMap<i64, Option<String>> = {
+            let mut stmt = self.conn.prepare("SELECT id, mirror_id FROM playlists")?;
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        let reused: Vec<String> = r
+            .map
+            .iter()
+            .filter(|(mid, pid)| rows.get(*pid).is_some_and(|row| row.as_deref() != Some(mid.as_str())))
+            .map(|(mid, _)| mid.clone())
+            .collect();
+        for mid in reused {
+            r.map.remove(&mid);
+            // A delete chosen for every device still goes (its base names it); else let go, as the engine lets go a playlist
+            // gone here with no choice made.
+            if !r.everywhere.contains_key(&mid) {
+                r.base_playlists.remove(&mid);
+                r.past_playlists.remove(&mid);
+                r.let_go.insert(mid);
+            }
+        }
+        Ok(())
     }
 
     /// Mirror id → playlist, as the playlists say.

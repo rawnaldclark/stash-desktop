@@ -449,3 +449,32 @@ fn a_record_this_build_does_not_read_starts_over() {
     rusqlite::Connection::open(&db).unwrap().execute("UPDATE mirror_state SET value = '2' WHERE key = 'v'", []).unwrap();
     assert!(library.mirror_load(&mut saved).unwrap().is_none());
 }
+
+#[test]
+fn a_mapped_playlist_whose_row_id_a_later_playlist_took_is_gone_never_that_playlist() {
+    let dir = scratch("reused");
+    let db = dir.join("library.db");
+    let mut library = Library::open(&db).unwrap();
+    let road = library.create_playlist("Road", NOW).unwrap();
+    let gone = library.create_playlist("Gone", NOW).unwrap();
+    let mut saved = Saved::default();
+    let mut r = full_record(BTreeMap::from([("m_AAAAAAAAAAAAAAAA".to_string(), road), ("m_BBBBBBBBBBBBBBBB".to_string(), gone)]));
+    r.everywhere.insert("m_BBBBBBBBBBBBBBBB".into(), Hlc(99, 0, "d_computercompute".into()));
+    r.base_playlists.insert("m_BBBBBBBBBBBBBBBB".into(), r.base_playlists["m_AAAAAAAAAAAAAAAA"].clone());
+    library.mirror_save(&mut saved, &r).unwrap();
+    // Both rows go behind the mirror's back (as a build before this fix left them: the record still names them), and two
+    // playlists made later take their ids.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("DELETE FROM playlists;").unwrap();
+    }
+    assert_eq!(library.create_playlist("New", NOW).unwrap(), road);
+    assert_eq!(library.create_playlist("Newer", NOW).unwrap(), gone);
+    let back = library.mirror_load(&mut Saved::default()).unwrap().unwrap();
+    // Neither is read as the mirrored playlist: the one with no choice made is let go (no base), the one deleted on every
+    // device keeps its base so the delete still goes.
+    assert!(back.map.is_empty(), "{:?}", back.map);
+    assert!(back.let_go.contains("m_AAAAAAAAAAAAAAAA") && !back.base_playlists.contains_key("m_AAAAAAAAAAAAAAAA"));
+    assert!(!back.let_go.contains("m_BBBBBBBBBBBBBBBB") && back.base_playlists.contains_key("m_BBBBBBBBBBBBBBBB"));
+    assert!(back.everywhere.contains_key("m_BBBBBBBBBBBBBBBB"));
+}

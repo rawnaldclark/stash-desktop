@@ -844,3 +844,39 @@ fn a_batch_of_its_own_that_landed_behind_another_device_s_is_never_applied_back_
     let sent = posted_playlists(&standin, &sid, &k, &me, 0);
     assert_eq!(sent.last(), Some(&("Road trip".to_string(), songs(&["Alpha"]))), "{sent:?}");
 }
+
+#[test]
+fn a_playlist_made_after_a_delete_everywhere_that_takes_its_row_id_is_a_new_one_and_the_delete_goes() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("reused-a", &standin, "mirror_reused", |d| seeded(d, &[], &[("Old", &["Alpha"])], &[]));
+    synced(&a);
+    let (b_dir, b) = signed_in("reused-b", &standin, "mirror_reused", |_| {});
+    synced(&b);
+    assert_eq!(playlist_named(&b_dir, "Old"), songs(&["Alpha"]));
+    let (k, _) = space_key(&standin, "mirror_reused");
+    let me = standin.space(&sid).devices.iter().find(|d| d.kind == "desktop").unwrap().id.clone();
+    let sent_before = log_posts(&standin, &sid);
+
+    // Deleted on every device; before the mirror runs, a new playlist is made: it takes the same row id.
+    let old = playlist_id(&a, "Old");
+    let (status, _) = post(&a, &format!("/api/playlists/{old}/delete"), json!({}));
+    assert_eq!(status, 200);
+    let (_, made) = post(&a, "/api/playlists", json!({ "name": "New" }));
+    let new = made["id"].as_i64().unwrap();
+    assert_eq!(new, old, "the row id is taken again");
+    let beta = lib(&a_dir)
+        .adopt(&Song { title: "Beta".into(), artist: "The Band".into(), duration_ms: Some(200_000), ..Song::default() })
+        .unwrap();
+    post(&a, &format!("/api/playlists/{new}/add"), json!({ "ids": [beta] }));
+    synced(&a);
+    synced(&b);
+
+    // The delete went, and the new playlist went as a new one: never as the old one's songs.
+    let sent = posted_playlists(&standin, &sid, &k, &me, sent_before);
+    assert!(sent.contains(&("Old".to_string(), None)), "no delete went: {sent:?}");
+    assert!(sent.contains(&("New".to_string(), songs(&["Beta"]))), "{sent:?}");
+    assert!(playlist_named(&b_dir, "Old").is_none());
+    assert_eq!(playlist_named(&b_dir, "New"), songs(&["Beta"]));
+    let mirror_ids: Vec<String> = lib(&a_dir).mirror_ids().unwrap().into_keys().collect();
+    assert_eq!(mirror_ids.len(), 1, "{mirror_ids:?}");
+}

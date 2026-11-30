@@ -278,6 +278,9 @@ impl Engine {
         let Some(mid) = r.map.iter().find(|(_, p)| **p == id).map(|(m, _)| m.clone()) else { return Ok(false) };
         let stamp = hlc_tick(r.last.as_ref(), wall, &m.device);
         r.last = Some(stamp.clone());
+        // Unmapped with it: a playlist made later may get the same row id, and must not take its place (the delete would
+        // go as that playlist's songs under this id, to every device).
+        r.map.remove(&mid);
         r.everywhere.insert(mid, stamp);
         let saved = &mut self.saved;
         h.lib(&mut |l| l.mirror_save_deleting(saved, &r, Some(id)))?;
