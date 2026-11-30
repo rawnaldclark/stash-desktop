@@ -186,6 +186,10 @@ fn run_once(state: &State, ask: Option<Ask>) -> Outcome {
                 _ => break,
             }
         }
+        if outcome == Outcome::Done {
+            // The run read the space as its member, in this step of the lock: an own ending whose answer was lost never landed.
+            state.link.still_member();
+        }
         outcome
     };
     if matches!(outcome, Outcome::Revoked) || state.link.linked().is_none() {

@@ -162,8 +162,23 @@ export type LinkStep =
 	| { step: 'done'; phoneName: string }
 	| { step: 'error'; message: string };
 export type LinkDevice = { id: string; type: 'phone' | 'web' | 'desktop'; name: string; me: boolean; status: 'ok' | 'unverified' | 'keyChanged'; lastSeenAt: number; addedAt: number };
-/** `inAccount`: the space is a Stash account's (as last read). `notice`: "You were signed out of your Stash on this computer.", once. */
-export type LinkView = { linked: boolean; name: string; hasPhone: boolean; devices: LinkDevice[]; pair: LinkStep; problem: string | null; busy: boolean; inAccount?: boolean; notice?: string | null };
+/**
+ * `inAccount`: the space is a Stash account's (as last read). `notice`, once: "You were signed out of your Stash on this computer."
+ * (`signedOut`), or this computer's own sign-out (`signOut`) or deletion of the account (`deleted`) that finished after its answer
+ * was lost.
+ */
+export type LinkView = {
+	linked: boolean;
+	name: string;
+	hasPhone: boolean;
+	devices: LinkDevice[];
+	pair: LinkStep;
+	problem: string | null;
+	busy: boolean;
+	inAccount?: boolean;
+	notice?: string | null;
+	noticeKind?: 'signedOut' | 'signOut' | 'deleted' | null;
+};
 export const linkNow = () => get<LinkView>('/api/link');
 export const linkPair = () => post<LinkView>('/api/link/pair', {});
 export const linkStop = () => post<LinkView>('/api/link/pair/stop', {});

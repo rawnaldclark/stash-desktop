@@ -58,6 +58,18 @@ pub(crate) const FINISH_HERE: &str = "Sign in to your Stash on this computer to 
 pub(crate) const OTHER_FINISHES: &str = "Another device finishes signing it out.";
 /// What this computer says once when its account's link ended and it didn't end it itself.
 pub(crate) const SIGNED_OUT: &str = "You were signed out of your Stash on this computer.";
+/// What it says once when its own sign-out finished after its answer was lost.
+pub(crate) const OWN_SIGN_OUT: &str = "Signed out of this computer.";
+/// What it says once when its own deletion of the account finished after its answer was lost.
+pub(crate) const OWN_DELETE: &str = "Your Stash account is deleted.";
+
+/// This computer ending its own link: its sign-out, or the account's deletion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum OwnEnding {
+    SignOut,
+    Delete,
+}
 
 // ------------------------------------------------------------------------------------------------ what is kept
 
@@ -202,6 +214,14 @@ pub(crate) struct Kept {
     /// [`SIGNED_OUT`] is to be said, once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) signed_out: bool,
+    /// This computer asked to end its own link and heard no answer yet: when the link ends before one comes, that ending is
+    /// its own, said as such (never "signed out" by another device). Gone once the link ends, or a read of the space shows
+    /// it is still a member (the request never landed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ending: Option<OwnEnding>,
+    /// Its own ending, finished after its answer was lost: said once instead of [`SIGNED_OUT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended: Option<OwnEnding>,
 }
 
 // ------------------------------------------------------------------------------------------------ what the window sees
@@ -536,10 +556,15 @@ impl Link {
         {
             let mut inner = self.inner();
             let signed_in = inner.kept.account.is_some();
+            let own = inner.kept.ending.take();
             inner.kept.space = None;
             inner.kept.account = None;
             if notice && signed_in && !self.ending_own.load(Ordering::SeqCst) {
-                inner.kept.signed_out = true;
+                // This computer's own ending, whose answer was lost, is said as its own.
+                match own {
+                    Some(own) => inner.kept.ended = Some(own),
+                    None => inner.kept.signed_out = true,
+                }
             }
             inner.devices.clear();
             self.save(&inner.kept);
@@ -547,14 +572,44 @@ impl Link {
         self.changed.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// "You were signed out of your Stash on this computer." was shown.
+    /// The notice was shown.
     pub(crate) fn notice_seen(&self) {
-        self.with_kept(|kept| kept.signed_out = false);
+        self.with_kept(|kept| {
+            kept.signed_out = false;
+            kept.ended = None;
+        });
+    }
+
+    /// This computer is about to end its own link (`Some`), or heard that its request was refused and nothing ended (`None`).
+    /// The caller holds the sync lock through the request it marks.
+    pub(crate) fn own_ending(&self, ending: Option<OwnEnding>) {
+        self.with_kept(|kept| kept.ending = ending);
+    }
+
+    /// A read of the space as its member succeeded: an own ending still waiting for its answer never landed. The caller holds
+    /// the sync lock through the read (so the read came after the request the mark is for).
+    pub(crate) fn still_member(&self) {
+        if self.inner().kept.ending.is_some() {
+            self.with_kept(|kept| kept.ending = None);
+        }
+    }
+
+    /// The one-time notice, and its kind (`signedOut`, `signOut`, `deleted`): with accounts on only.
+    fn notice(&self, kept: &Kept) -> Option<(&'static str, &'static str)> {
+        if !self.accounts_on() {
+            return None;
+        }
+        match kept.ended {
+            Some(OwnEnding::SignOut) => Some((OWN_SIGN_OUT, "signOut")),
+            Some(OwnEnding::Delete) => Some((OWN_DELETE, "deleted")),
+            None => kept.signed_out.then_some((SIGNED_OUT, "signedOut")),
+        }
     }
 
     fn view(&self) -> Value {
         let inner = self.inner();
         let has_phone = inner.kept.space.as_ref().is_some_and(|s| s.roster.values().any(|r| r.kind == "phone"));
+        let notice = self.notice(&inner.kept);
         json!({
             "linked": inner.kept.space.is_some(),
             "name": inner.kept.device.as_ref().map(|d| d.name.clone()).unwrap_or_else(computer_name),
@@ -564,7 +619,8 @@ impl Link {
             "problem": inner.problem,
             "busy": inner.busy,
             "inAccount": self.accounts_on() && inner.kept.space.as_ref().is_some_and(|s| s.account.is_some()),
-            "notice": (self.accounts_on() && inner.kept.signed_out).then_some(SIGNED_OUT),
+            "notice": notice.map(|n| n.0),
+            "noticeKind": notice.map(|n| n.1),
         })
     }
 
@@ -1166,6 +1222,8 @@ impl Link {
             let id = space.id.clone();
             kept.space = Some(space);
             account::seen(kept, &id, account_info.as_ref());
+            // Read as a member: an own ending whose answer was lost never landed.
+            kept.ending = None;
         });
         self.inner().devices = devices;
         Ok(())
@@ -1398,6 +1456,23 @@ impl Link {
 
     pub(crate) fn unlink(&self) -> Result<()> {
         self.guarded(|| self.unlink_locked())
+    }
+
+    /// Leaves the space as this computer's own `ending` (its sign-out): marked in the same step of the sync lock as the request
+    /// goes, so if its answer is lost and the link ends later, that is this ending, said as such; and only a read made after
+    /// it (in a later step) can show it never landed. A refusal changed nothing: the mark goes back to what it was.
+    pub(crate) fn unlink_own(&self, ending: OwnEnding) -> Result<()> {
+        self.guarded(|| {
+            let before = self.inner().kept.ending;
+            self.own_ending(Some(ending));
+            let left = self.unlink_locked();
+            if let Err(e) = &left
+                && is_answer(e)
+            {
+                self.own_ending(before);
+            }
+            left
+        })
     }
 }
 

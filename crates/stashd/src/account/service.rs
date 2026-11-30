@@ -26,7 +26,7 @@ use tiny_http::{Method, Request};
 use zeroize::Zeroizing;
 
 use super::{AccountRecord, PendingKey, RecordChoice, promoted, reconciled};
-use crate::link::{Device, Link, NOT_KEPT, NotKept, Refused, Space, code_of, is_answer};
+use crate::link::{Device, Link, NOT_KEPT, NotKept, OwnEnding, Refused, Space, code_of, is_answer};
 use crate::serve::{Reply, State, reply_json};
 
 /// Which wording of the listening choice the window shows ("Share my listening" / "Keep it private"), stored with the answer:
@@ -997,12 +997,21 @@ impl Accounts {
             let _own = EndingOwn::new(link);
             let _op = link.op();
             let (a, d, _) = mine(link)?;
+            // Marked before it goes: if its answer is lost and the link ends later, that is this deletion, said as such. A
+            // refusal changed nothing: the mark goes back to what it was (an earlier try's answer may still be lost).
+            let before = link.kept().ending;
+            link.own_ending(Some(OwnEnding::Delete));
             match call(link, "DELETE", "/account", Some(&d.auth()), Some(&a.space_id), Some(&json!({ "authKey": b64u(&keys.auth_key) }))) {
                 Ok(_) => {}
-                Err(e) if code_of(&e) == Some("denied") => {
-                    return Err(AccountError::new("denied", "That password doesn't match.").into());
+                Err(e) => {
+                    if is_answer(&e) {
+                        link.own_ending(before);
+                    }
+                    if code_of(&e) == Some("denied") {
+                        return Err(AccountError::new("denied", "That password doesn't match.").into());
+                    }
+                    return Err(e);
                 }
-                Err(e) => return Err(e),
             }
             link.forget(false);
             Ok(())
@@ -1015,7 +1024,7 @@ impl Accounts {
         let link = &state.link;
         self.run(state, Secret::Password, || {
             let _own = EndingOwn::new(link);
-            let left = link.unlink();
+            let left = link.unlink_own(OwnEnding::SignOut);
             if left.is_err() || link.linked().is_some() {
                 return Err(AccountError::new("failed", "Couldn't sign out. Try again.").into());
             }

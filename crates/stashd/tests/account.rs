@@ -774,3 +774,52 @@ fn a_sign_out_everywhere_whose_new_key_can_t_be_kept_is_never_sent() {
     assert_eq!(status, 200, "{view}");
     assert_eq!(standin.calls("POST", "/account/reset").len(), 1);
 }
+
+#[test]
+fn a_sign_out_whose_answer_was_lost_is_said_as_this_computer_s_own_when_it_ends() {
+    let standin = Standin::new();
+    let (first, sid) = made("lost-signout", &standin, "listener_one");
+    standin.lose("DELETE", &format!("/spaces/{sid}/devices/me"));
+    let (status, err) = post(&first, "/api/account/signout", json!({}));
+    assert_eq!((status, err["message"].as_str()), (400, Some("Couldn't sign out. Try again.")), "{err}");
+    // It landed: the next read finds this computer out. Its own sign-out, said as such, never "signed out" by another device.
+    let (_, view) = post(&first, "/api/link/refresh", json!({}));
+    assert_eq!(view["linked"], false, "{view}");
+    assert_eq!((view["notice"].clone(), view["noticeKind"].clone()), (json!("Signed out of this computer."), json!("signOut")));
+    let (_, view) = post(&first, "/api/link/notice/seen", json!({}));
+    assert_eq!((view["notice"].clone(), view["noticeKind"].clone()), (Value::Null, Value::Null));
+    assert_eq!(get(&first, "/api/account").1["signedIn"], false);
+}
+
+#[test]
+fn a_deletion_whose_answer_was_lost_is_said_as_such_when_the_link_ends() {
+    let standin = Standin::new();
+    let (first, _) = made("lost-delete", &standin, "listener_one");
+    standin.lose("DELETE", "/account");
+    let (status, err) = post(&first, "/api/account/delete", json!({ "password": PASSWORD }));
+    assert_eq!(status, 400, "{err}");
+    assert!(!standin.world().accounts.by_name.contains_key("listener_one"), "the deletion landed");
+    let (_, view) = post(&first, "/api/link/refresh", json!({}));
+    assert_eq!(view["linked"], false, "{view}");
+    assert_eq!((view["notice"].clone(), view["noticeKind"].clone()), (json!("Your Stash account is deleted."), json!("deleted")));
+}
+
+#[test]
+fn a_sign_out_that_never_landed_leaves_no_mark_and_a_later_removal_is_said_as_one() {
+    let standin = Standin::new();
+    let (first, sid) = made("unlanded-a", &standin, "listener_one");
+    let second = core(&scratch("account", "unlanded-b"), &standin);
+    sign_in(&second, "listener_one", PASSWORD);
+    let second_id = standin.space(&sid).devices.iter().filter(|d| d.kind == "desktop").nth(1).unwrap().id.clone();
+    // The sign-out gets a 503: maybe done, maybe not. It wasn't: the next read finds the computer still in the space.
+    standin.queue("DELETE", &format!("/spaces/{sid}/devices/me"), 503, "unavailable", json!({}));
+    let (status, _) = post(&second, "/api/account/signout", json!({}));
+    assert_eq!(status, 400);
+    let (_, view) = post(&second, "/api/link/refresh", json!({}));
+    assert_eq!((view["linked"].clone(), view["notice"].clone()), (json!(true), Value::Null), "{view}");
+    // Then the first computer signs it out: that is another device's doing, said so.
+    let (_, view) = post(&first, "/api/link/remove", json!({ "id": second_id }));
+    assert_eq!(view["problem"], Value::Null, "{view}");
+    let (_, view) = post(&second, "/api/link/refresh", json!({}));
+    assert_eq!((view["notice"].clone(), view["noticeKind"].clone()), (json!(SIGNED_OUT), json!("signedOut")), "{view}");
+}

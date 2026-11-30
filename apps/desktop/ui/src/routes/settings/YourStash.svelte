@@ -465,7 +465,7 @@
 		<p class="st-fine">{fineLine(av.expiresAt)}</p>
 	{:else}
 		{#if lv.notice}
-			<div class="set-card st-first"><div class="set-na" role="status"><b>{lv.notice}</b><span>Your library is still here. Sign in again to sync it. <button type="button" class="lnk" onclick={dismissNotice}>OK</button></span></div></div>
+			<div class="set-card st-first"><div class="set-na" role="status"><b>{lv.notice}</b><span>Your library is still here.{lv.noticeKind === 'deleted' ? '' : ' Sign in again to sync it.'} <button type="button" class="lnk" onclick={dismissNotice}>OK</button></span></div></div>
 		{/if}
 		{#if av.offline}
 			<div class="set-card st-first"><div class="set-na st-ask" role="status"><b>{OFFLINE}</b><span class="chips"><button type="button" class="btn" onclick={() => void goOffline(false)}>Go back online</button></span></div></div>
