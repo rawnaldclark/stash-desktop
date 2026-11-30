@@ -338,6 +338,9 @@ struct Run<'a, H: Host> {
     cfg: MirrorConfig,
     /// Songs whose like changed here since the base and wasn't sent: a remote op read in the same run doesn't undo them.
     pending: Option<SongIndex<()>>,
+    /// The listener allowed this run's push to send many unlikes at once ("Send them", or "Use this computer's"). Never
+    /// saved: a run that stops (or a core stopped mid-run) leaves nothing a later run would send them with unasked.
+    allow_removals: bool,
 }
 
 impl<'a, H: Host> Run<'a, H> {
@@ -367,6 +370,7 @@ impl<'a, H: Host> Run<'a, H> {
             info: Value::Null,
             cfg: MirrorConfig::off(Hlc(0, 0, NO_DEVICE.into())),
             pending: None,
+            allow_removals: false,
         };
         run.info = run.space()?;
         let server_time = run.info["serverTime"].as_i64().unwrap_or(0);
@@ -442,16 +446,13 @@ impl<'a, H: Host> Run<'a, H> {
         Ok(())
     }
 
-    /// A run that stopped: the record as its last save point wrote it, with when and how the run ended. An allowance to send
-    /// many unlikes at once (the listener's "Send them", or "Use this computer's") covers the push it was given for: it never
-    /// outlives a run that stopped, so a later run that would remove many asks again (the likes may have gone since).
+    /// A run that stopped: the record as its last save point wrote it, with when and how the run ended.
     fn save_how_it_ended(&mut self, at: i64, why: String) {
         let saved = &mut *self.saved;
         let _ = self.h.lib(&mut |l| {
             let Some(mut kept) = l.mirror_load(saved)? else { return Ok(()) };
             kept.last_run_at = at;
             kept.last_result = Some(why.clone());
-            kept.allow_removals = false;
             l.mirror_save(saved, &kept)
         });
     }
@@ -529,7 +530,7 @@ impl<'a, H: Host> Run<'a, H> {
         match ask {
             Ask::Answer(a) => self.r.answer = Some(a),
             Ask::Release(true) => {
-                self.r.allow_removals = true;
+                self.allow_removals = true;
                 self.r.held_removals = 0;
             }
             Ask::Release(false) => {
@@ -1449,7 +1450,7 @@ impl<'a, H: Host> Run<'a, H> {
             }
             // The library stays; the diff sends this computer's likes and an unlike for each extra there. Confirmed by the
             // listener, so the mass-removal hold doesn't catch it.
-            Choice::Mine => self.r.allow_removals = true,
+            Choice::Mine => self.allow_removals = true,
         }
         self.r.base_likes = view.likes.iter().map(|l| super::merge::LikeRec { s: l.s.clone(), on: l.on, at: l.at.clone() }).collect();
         self.joined_kind(Kind::Likes);
@@ -1551,7 +1552,7 @@ impl<'a, H: Host> Run<'a, H> {
             // One run that would remove a big part of the likes is held for the listener to confirm.
             let offs = like_ops.iter().filter(|o| !o.on).count();
             let on_count = self.r.base_likes.iter().filter(|b| b.on).count();
-            if !self.r.allow_removals && (offs >= MASS_REMOVALS || (offs >= MASS_REMOVALS_MIN && offs * 4 > on_count)) {
+            if !self.allow_removals && (offs >= MASS_REMOVALS || (offs >= MASS_REMOVALS_MIN && offs * 4 > on_count)) {
                 like_ops.retain(|o| o.on);
                 self.r.held_removals = offs;
             } else {
@@ -1654,8 +1655,8 @@ impl<'a, H: Host> Run<'a, H> {
             self.send(&ops, &pl_bases)?;
             self.r.last_push_at = self.h.now();
         }
-        // A confirmed "Use this computer's" covers this push only.
-        self.r.allow_removals = false;
+        // An allowance covers this push only.
+        self.allow_removals = false;
         // The plays base keeps only own plays still here, then its floor moves up (the oldest fall off it).
         if let Some(here) = own_here {
             self.r.base_plays.ids.retain(|id| here.contains(id));

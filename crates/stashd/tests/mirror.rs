@@ -1182,3 +1182,36 @@ fn a_run_that_stops_after_a_page_of_the_log_never_undoes_a_like_made_here_afterw
     synced(&a);
     assert_eq!(liked(&a_dir), titles(&["Alpha", "Beta", "Gamma"]));
 }
+
+#[test]
+fn an_allowance_to_send_many_unlikes_is_never_kept_where_a_restart_would_find_it() {
+    let standin = Standin::new();
+    let many: Vec<String> = (0..60).map(|i| format!("Song {i:02}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let (a_dir, a, sid) = made("held-kept-a", &standin, "mirror_held_kept", |d| seeded(d, &many, &[], &[]));
+    synced(&a);
+    {
+        let mut library = lib(&a_dir);
+        for (id, _) in library.mirror_liked().unwrap() {
+            library.set_liked(id, false, 2_000).unwrap();
+        }
+    }
+    assert_eq!(synced(&a)["heldRemovals"], 60);
+    // "Send them", and the push takes a while: were the core stopped now (closed, the computer off), the next start must not
+    // find an allowance it would send 60 unlikes with, unasked.
+    let log = format!("/spaces/{sid}/log");
+    standin.world().slow.push(("POST".into(), log.clone(), 1_500));
+    let running = {
+        let a = a.clone();
+        std::thread::spawn(move || post(&a, "/api/mirror/release", json!({ "send": true })))
+    };
+    std::thread::sleep(Duration::from_millis(700));
+    let kept: Option<String> = rusqlite::Connection::open(a_dir.join("library.db"))
+        .unwrap()
+        .query_row("SELECT value FROM mirror_state WHERE key = 'allowRemovals'", [], |r| r.get(0))
+        .ok();
+    assert!(kept.as_deref().is_none_or(|v| v != "true"), "kept: {kept:?}");
+    let (_, v) = running.join().unwrap();
+    assert_eq!(v["outcome"], "done", "{v}");
+    standin.world().slow.retain(|(_, p, _)| *p != log);
+}

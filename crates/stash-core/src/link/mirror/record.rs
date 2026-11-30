@@ -147,7 +147,6 @@ pub struct Record {
     pub own_seqs: BTreeSet<i64>,
     /// Unlikes held back because one run would remove too many: the listener sends or keeps them.
     pub held_removals: usize,
-    pub allow_removals: bool,
 }
 
 impl Record {
@@ -325,7 +324,6 @@ fn rows_of(r: &Record) -> (BTreeMap<String, String>, HashMap<&'static str, Vec<S
     small.insert("mine".into(), json!(r.mine));
     small.insert("ownSeqs".into(), json!(r.own_seqs));
     small.insert("heldRemovals".into(), json!(r.held_removals));
-    small.insert("allowRemovals".into(), json!(r.allow_removals));
     let small = small.into_iter().map(|(k, v)| (k, v.to_string())).collect();
 
     let mut parts: HashMap<&'static str, Vec<String>> = HashMap::new();
@@ -511,7 +509,6 @@ fn record_of(small: &BTreeMap<String, String>, parts: &HashMap<String, Vec<Strin
         let_go: get("letGo").as_array().map(|xs| xs.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
         own_seqs: get("ownSeqs").as_array().map(|xs| xs.iter().filter_map(Value::as_i64).collect()).unwrap_or_default(),
         held_removals: get("heldRemovals").as_u64().unwrap_or(0) as usize,
-        allow_removals: get("allowRemovals").as_bool() == Some(true),
     })
 }
 

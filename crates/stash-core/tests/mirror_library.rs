@@ -433,7 +433,6 @@ fn full_record(map: BTreeMap<String, i64>) -> Record {
     r.everywhere.insert("m_BBBBBBBBBBBBBBBB".into(), at(11));
     r.let_go.insert("m_CCCCCCCCCCCCCCCC".into());
     r.held_removals = 250;
-    r.allow_removals = true;
     r
 }
 
