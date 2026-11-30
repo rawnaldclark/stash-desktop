@@ -673,6 +673,8 @@
 	.af .af-sheet, .af-wall, .af-wall-fade, .af-glow, .af-glow-fade { display: none; } /* the narrow layout only */
 
 	.af-hero { font: 700 38px/1.05 var(--font-display); letter-spacing: -1px; }
+	/* Balanced, so a heading never leaves one short word alone on its last line ("This computer has likes too"). */
+	.af-h1, .af-hero { text-wrap: balance; }
 	.af-h1 { font: 700 32px/1.1 var(--font-display); letter-spacing: -.6px; }
 	.af-h1.gap { margin-top: 10px; }
 	.af-h1.gap2 { margin-top: 18px; }
