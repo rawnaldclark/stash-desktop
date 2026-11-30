@@ -95,15 +95,16 @@ pub fn unseal(sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretsError> {
     }
 }
 
-/// Seals `plain` into `path` in one step: written beside it first (`.part`), then renamed over it, so a crash leaves the old
-/// file or the new one, never half of one. Elsewhere than Windows the file is its owner's only.
+/// Seals `plain` into `path` in one step: written beside it first (`.part`, on the disk), then renamed over it with the rename
+/// on the disk before this returns, so a crash or a power cut leaves the old file or the new one, never half of one, and a
+/// write said done stays done. Elsewhere than Windows the file is its owner's only.
 pub fn write(path: &Path, plain: &[u8]) -> Result<(), SecretsError> {
     let sealed = seal(plain)?;
     let mut part = path.as_os_str().to_owned();
     part.push(".part");
     let part = std::path::PathBuf::from(part);
     write_private(&part, &sealed)?;
-    if let Err(e) = std::fs::rename(&part, path) {
+    if let Err(e) = crate::durable::rename(&part, path) {
         let _ = std::fs::remove_file(&part);
         return Err(e.into());
     }

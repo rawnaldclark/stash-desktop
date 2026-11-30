@@ -36,5 +36,5 @@ flate2 = "1.1.11"
 zip = { version = "9.6.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
-# DPAPI seals what this computer keeps of the sync service (secrets.rs).
-windows = { version = "0.62.2", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Devices_PortableDevices", "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography"] }
+# DPAPI seals what this computer keeps of the sync service (secrets.rs); a rename written through (durable.rs).
+windows = { version = "0.62.2", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Devices_PortableDevices", "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem"] }

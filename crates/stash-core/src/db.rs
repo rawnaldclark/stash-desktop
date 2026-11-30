@@ -617,12 +617,13 @@ pub fn open(path: &std::path::Path) -> Result<Connection> {
     if (1..COPY_BEFORE_FROM).contains(&found) && SCHEMA_VERSION >= COPY_BEFORE_FROM {
         let copy = safety_copy_of(path, SCHEMA_VERSION);
         if !whole_copy(&copy) {
-            // A consistent copy of the whole file, what the write-ahead log holds included. Written under another name and
-            // only then named the copy: a copy cut short (a full disk, the computer off) never passes for one.
+            // A consistent copy of the whole file, what the write-ahead log holds included. Written under another name, on
+            // the disk, and only then named the copy (the name on the disk too): a copy cut short (a full disk, the computer
+            // off) never passes for one.
             let part = copy.with_extension("db.part");
             let _ = std::fs::remove_file(&part);
             conn.execute("VACUUM INTO ?1", [part.to_string_lossy()])?;
-            std::fs::rename(&part, &copy).map_err(|e| {
+            crate::durable::sync_file(&part).and_then(|()| crate::durable::rename(&part, &copy)).map_err(|e| {
                 // Said as the file failing (`Error::of_the_file`), as a copy SQLite couldn't write is.
                 rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR), Some(format!("naming the safety copy: {e}")))
             })?;
