@@ -190,6 +190,10 @@ impl Early {
     /// The answer to `key` has come (or could not be had).
     fn arrived(&self, key: &Key, slot: &Arc<Slot>, piece: Option<Piece>) {
         let piece = piece.map(Arc::new);
+        if piece.is_some() {
+            self.fetched
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         {
             let mut state = slot.state.lock().unwrap();
             *state = State::Done(piece.clone());
@@ -199,8 +203,6 @@ impl Early {
         if piece.is_none() {
             slots.remove(key);
         } else {
-            self.fetched
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.tidy(&mut slots);
         }
     }
