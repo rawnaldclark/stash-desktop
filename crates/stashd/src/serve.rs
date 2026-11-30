@@ -1629,6 +1629,12 @@ impl Core {
         self
     }
 
+    /// A delete of a playlist this computer holds alone waits `ms` before it is done (a test's: a mirror run comes between).
+    pub fn with_mirror_delete_pause(self, ms: u64) -> Self {
+        self.state.mirror.set_delete_pause(std::time::Duration::from_millis(ms));
+        self
+    }
+
     /// "Save as a file" of a recovery code writes to `file` without showing the save dialog: a test's, or a local run's.
     pub fn with_recovery_file_at(self, file: std::path::PathBuf) -> Self {
         self.state.account.set_save_to(file);
@@ -3285,6 +3291,10 @@ fn lists_route(state: &State, request: &mut Request, path: &str) -> Result<Optio
                 )?,
                 "delete" => match deleted_everywhere {
                     Some(done) => done,
+                    // Asked again in this hold of the library: a run may have mirrored it since.
+                    None if !crate::mirror::still_only_here(state, &library, id)? => {
+                        return Ok(Some(refuse(409, crate::mirror::CATCHING_UP)));
+                    }
                     None => library.delete_playlist(id)?,
                 },
                 // Into a folder, or (`folder` null) out of any.

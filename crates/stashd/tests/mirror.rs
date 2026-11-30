@@ -18,7 +18,7 @@ use stash_core::link::crypto::{Envelope, data_key, open, place, seal};
 use stash_core::link::mirror::song::song_in;
 use stash_core::link::mirror::wire::{MirrorOp, ops_doc, read_ops};
 
-use standin::harness::{account_key, core, core_cut, get, post, scratch};
+use standin::harness::{account_key, core, core_cut, core_pausing_deletes, get, post, scratch};
 use standin::{LogRow, Peer, Standin};
 
 const PASSWORD: &str = "tulip-lantern-42";
@@ -1214,4 +1214,40 @@ fn an_allowance_to_send_many_unlikes_is_never_kept_where_a_restart_would_find_it
     let (_, v) = running.join().unwrap();
     assert_eq!(v["outcome"], "done", "{v}");
     standin.world().slow.retain(|(_, p, _)| *p != log);
+}
+
+#[test]
+fn a_playlist_a_run_mirrors_while_it_is_being_deleted_here_is_never_deleted_here_alone() {
+    let standin = Standin::new();
+    let (a_dir, a, _) = made("race-a", &standin, "mirror_race", |d| seeded(d, &[], &[("Road trip", &["Alpha"])], &[]));
+    synced(&a);
+    let b_dir = scratch("mirror", "race-b");
+    let b = core_pausing_deletes(&b_dir, &standin, 2_000);
+    let (status, view) = post(&b, "/api/account/signin", json!({ "name": "mirror_race", "password": PASSWORD }));
+    assert_eq!(status, 200, "{view}");
+    synced(&b);
+    // A playlist made here, not mirrored yet: this computer's own, deleted from here alone.
+    let fresh = lib(&b_dir).create_playlist("Fresh", 2_000).unwrap();
+    let (_, removal) = get(&b, &format!("/api/mirror/removal/{fresh}"));
+    assert_eq!(removal, json!({ "how": "allDevices", "send": false }));
+    // Deleted; between the question and the delete, a run mirrors it to every device.
+    let deleting = {
+        let b = b.clone();
+        std::thread::spawn(move || post(&b, &format!("/api/playlists/{fresh}/delete"), json!({})))
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    synced(&b);
+    synced(&a);
+    assert!(playlist_named(&a_dir, "Fresh").is_some(), "mirrored to the other computer");
+    // Not deleted here alone (the other computer would keep its copy for good): still catching up, nothing removed.
+    let (status, _) = deleting.join().unwrap();
+    assert_eq!(status, 409);
+    assert!(playlist_named(&b_dir, "Fresh").is_some());
+    // Tried again: it goes from every device.
+    let (status, _) = post(&b, &format!("/api/playlists/{fresh}/delete"), json!({}));
+    assert_eq!(status, 200);
+    synced(&b);
+    synced(&a);
+    assert!(playlist_named(&b_dir, "Fresh").is_none());
+    assert!(playlist_named(&a_dir, "Fresh").is_none(), "the other computer kept its copy");
 }

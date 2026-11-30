@@ -66,11 +66,17 @@ pub(crate) struct Mirror {
     account_space: Mutex<Option<String>>,
     /// What [`view`] last read of the mirror's state.
     last_detail: Mutex<Value>,
+    /// A test seam: how long a delete waits between "here alone" and the delete itself (a run may come in between).
+    delete_pause: Mutex<Duration>,
 }
 
 impl Mirror {
     pub(crate) fn set_part_bytes(&self, bytes: usize) {
         self.engine.lock().unwrap().part_bytes = bytes;
+    }
+
+    pub(crate) fn set_delete_pause(&self, pause: Duration) {
+        *self.delete_pause.lock().unwrap() = pause;
     }
 
     /// The likes or the playlists changed here: a run in a few seconds (one for several changes).
@@ -310,14 +316,21 @@ fn removal_now(state: &State, space_id: &str, id: i64) -> Result<Removal, stash_
 /// Every path that removes a playlist (the window's delete, which is also a shared mix's Unfollow, and a Subsonic client's
 /// delete) asks this first. The caller holds no lock on the library. Only a delete for every device needs the mirror (its
 /// intent goes into the run's record): it waits a moment for a run in progress, then says "still catching up" rather than
-/// hold the window for the whole run.
+/// hold the window for the whole run. [`Deleted::Here`]: the caller deletes it with the library held, once
+/// [`still_only_here`] says so in that same hold.
 pub(crate) fn delete_playlist(state: &State, id: i64) -> Result<Deleted, stash_core::Error> {
     if !state.link.accounts_on() {
         return Ok(Deleted::Here);
     }
     let Some(m) = member(&state.link) else { return Ok(Deleted::Here) };
     match removal_now(state, &m.space_id, id)? {
-        Removal::Here | Removal::AllDevices { send: false } => return Ok(Deleted::Here),
+        Removal::Here | Removal::AllDevices { send: false } => {
+            let pause = *state.mirror.delete_pause.lock().unwrap();
+            if !pause.is_zero() {
+                std::thread::sleep(pause);
+            }
+            return Ok(Deleted::Here);
+        }
         Removal::NotYet => return Ok(Deleted::NotYet),
         Removal::AllDevices { send: true } => {}
     }
@@ -342,6 +355,18 @@ pub(crate) fn delete_playlist(state: &State, id: i64) -> Result<Deleted, stash_c
             Ok(if done { Deleted::Everywhere(true) } else { Deleted::Here })
         }
     }
+}
+
+/// [`delete_playlist`] said "here" with the library let go after: asked again with the library held for the delete itself
+/// (`library`, the caller's hold), as a run may have mirrored the playlist in between, and a delete here alone would then
+/// leave it on every other device. False: it isn't this computer's alone any more; nothing is deleted, and the caller says
+/// "still catching up" (the listener's next try deletes it from every device).
+pub(crate) fn still_only_here(state: &State, library: &Library, id: i64) -> Result<bool, stash_core::Error> {
+    if !state.link.accounts_on() {
+        return Ok(true);
+    }
+    let Some(m) = member(&state.link) else { return Ok(true) };
+    Ok(matches!(Engine::removal_in(library, &m.space_id, id)?, Removal::Here | Removal::AllDevices { send: false }))
 }
 
 // ------------------------------------------------------------------------------------------------ the window's routes
