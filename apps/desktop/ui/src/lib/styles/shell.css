@@ -55,10 +55,9 @@
 .nav-i.on .ni { color: var(--acc-text); }
 @media (prefers-reduced-motion: reduce) { .nav-i::before, .nav-i .ni, .nav-i span { transition: none !important; } }
 .caps { font: 600 11px/1.4 var(--font-body); letter-spacing: .08em; text-transform: uppercase; color: var(--wp-text-2); }
-/* The library's own pages as Namida's drawer tiles (NavTile.svelte): 6px apart, as Namida stacks them. */
-.sb-tiles { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 14px; flex: none; }
-.wp-g.rail .sb-tiles { justify-items: center; align-self: stretch; }
-@container wp (max-width: 1099.98px) { .sb-tiles { justify-items: center; align-self: stretch; } }
+/* the library's own pages are rows of the same kind, right under the four tabs */
+.sb-more { margin-top: 2px; }
+.nav-n { margin-left: auto; font: 600 12px/1 var(--font-body); font-style: normal; font-variant-numeric: tabular-nums; color: var(--wp-text-2); }
 .sb-sec { display: flex; align-items: center; justify-content: space-between; margin-top: 20px; padding: 0 4px 8px; flex: none; }
 .sb-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; align-content: start; }
 .sb-rec { display: flex; align-items: center; gap: 10px; height: 52px; padding: 6px; border-radius: 8px; transition: background-color 150ms var(--ease-standard); }
@@ -81,9 +80,19 @@
 .sb-rec .fold-tile .ic { width: 22px; height: 22px; }
 .sb-chev { width: 18px; height: 18px; flex: none; color: var(--wp-text-2); transition: transform 150ms var(--ease-standard); }
 .sb-fold[aria-expanded="false"] .sb-chev { transform: rotate(-90deg); }
-.sb-new { display: grid; place-items: center; width: 28px; height: 28px; margin: -4px 0; border-radius: 50%; color: var(--wp-text-2); }
-.sb-new .ic { width: 20px; height: 20px; }
-@media (hover: hover) and (pointer: fine) { .sb-new:hover { background: var(--wp-hover); color: var(--wp-text); } }
+/* "Create": Namida's dense button in its accent palette (radius 20, 36 high, a hairline border, a wash of the accent) */
+.sb-new { display: flex; align-items: center; gap: 6px; min-height: 36px; margin: -6px 0 -2px; padding: 8px 12px 8px 8px; border-radius: 20px; border: .5px solid color-mix(in srgb, var(--acc) 30%, transparent); background: color-mix(in srgb, var(--acc) 10%, transparent); color: color-mix(in srgb, color-mix(in srgb, var(--acc-text) 40%, #fff) 85%, transparent); font: 500 14px/20px var(--font-body); }
+.sb-new .ni { width: 20px; height: 20px; flex: none; }
+/* a group under Your library: led by its covers, its name and count, a chevron; shut until opened */
+.ag { display: flex; align-items: center; gap: 12px; width: 100%; height: 60px; padding: 6px 8px 6px 6px; border-radius: 12px; flex: none; text-align: left; color: inherit; transition: background-color 150ms var(--ease-standard); }
+.ag .sb-t b { font-size: 15px; }
+.ag.open { background: var(--wp-hover); }
+.ag.holds .sb-t b { color: var(--acc-text); }
+.ag[aria-expanded="false"] .sb-chev { transform: rotate(-90deg); }
+@media (hover: hover) and (pointer: fine) { .ag:hover { background: var(--acc-wash); } }
+.ag:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.ag-b { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 4px 0 10px 8px; }
+@media (hover: hover) and (pointer: fine) { .sb-new:hover { background: color-mix(in srgb, var(--acc) 18%, transparent); } }
 /* a playlist carried onto a folder: the place under it lights up, a chip with its name follows the pointer */
 .drop-on { background: var(--acc-wash); box-shadow: inset 0 0 0 2px var(--acc); }
 .carry-chip { position: fixed; left: 0; top: 0; z-index: 90; pointer-events: none; max-width: 240px; padding: 8px 14px; border-radius: 999px; background: var(--wp-field); border: 1px solid var(--wp-line-2); box-shadow: var(--shadow-card); font: 600 13px/1.2 var(--font-body); color: var(--wp-text); white-space: nowrap; overflow: clip; text-overflow: ellipsis; }
@@ -110,7 +119,11 @@ body.carrying, body.carrying * { cursor: grabbing !important; user-select: none;
 	.sb-rec { width: 48px; height: 48px; padding: 4px; justify-content: center; }
 	.sb-rec.on { background: none; }
 	.sb-rec.on .tile { outline: 2px solid var(--acc); outline-offset: 2px; }
-	.sb-new, .sb-chev { display: none; }
+	.sb-new, .sb-chev, .nav-n, .ag .ag-t { display: none; }
+	.ag { width: 56px; height: 58px; padding: 6px 0; justify-content: center; }
+	.ag.open { background: var(--wp-hover); }
+	.ag-b { padding: 4px 0 6px; justify-items: center; }
+	.sb-more { margin-top: 2px; }
 	.sb-folder, .sb-loose { justify-items: center; }
 	.sb-folder > a.sb-rec { padding-left: 4px; }
 	.sb-folder > a.sb-rec .tile { width: 32px; height: 32px; }
@@ -138,7 +151,9 @@ body.carrying, body.carrying * { cursor: grabbing !important; user-select: none;
 .wp-g.rail .sb-rec { width: 48px; height: 48px; padding: 4px; justify-content: center; }
 .wp-g.rail .sb-rec.on { background: none; }
 .wp-g.rail .sb-rec.on .tile { outline: 2px solid var(--acc); outline-offset: 2px; }
-.wp-g.rail .sb-new, .wp-g.rail .sb-chev { display: none; }
+.wp-g.rail .sb-new, .wp-g.rail .sb-chev, .wp-g.rail .nav-n, .wp-g.rail .ag .ag-t { display: none; }
+.wp-g.rail .ag { width: 56px; height: 58px; padding: 6px 0; justify-content: center; }
+.wp-g.rail .ag-b { padding: 4px 0 6px; justify-items: center; }
 .wp-g.rail .sb-folder, .wp-g.rail .sb-loose { justify-items: center; }
 .wp-g.rail .sb-folder > a.sb-rec { padding-left: 4px; }
 .wp-g.rail .sb-folder > a.sb-rec .tile { width: 32px; height: 32px; }

@@ -2,7 +2,7 @@
      Path data from iconsax-react 0.0.8 (MIT, github.com/rendinjast/iconsax-react), the React build of the free Iconsax
      set by vuesax: a 24-unit grid, a 1.5 stroke, round caps and joins. One glyph for both states; the link tints it. -->
 <script lang="ts" module>
-	export type NavIconName = 'home' | 'library' | 'search' | 'settings';
+	export type NavIconName = 'home' | 'library' | 'search' | 'settings' | 'history' | 'downloads' | 'stats' | 'add';
 	const PATHS: Record<NavIconName, string[]> = {
 		// home-2
 		home: ['M22 10.498c0-1.21-.81-2.76-1.8-3.45l-6.18-4.33c-1.4-.98-3.65-.93-5 .12l-5.39 4.2c-.9.7-1.63 2.19-1.63 3.32v7.41c0 2.32 1.89 4.22 4.21 4.22h11.58c2.32 0 4.21-1.9 4.21-4.21v-3.1M12 17.988v-3'],
@@ -16,6 +16,14 @@
 		],
 		// search-normal-1
 		search: ['M11.5 2c5.25 0 9.5 4.25 9.5 9.5S16.75 21 11.5 21 2 16.75 2 11.5c0-3.7 2.11-6.9 5.2-8.47M22 22l-2-2'],
+		// refresh
+		history: ['M18.01 19.99A9.964 9.964 0 0112 22c-5.52 0-8.89-5.56-8.89-5.56m0 0h4.52m-4.52 0v5M22 12c0 1.82-.49 3.53-1.34 5M6.03 3.97A9.921 9.921 0 0112 2c6.67 0 10 5.56 10 5.56m0 0v-5m0 5h-4.44M2 12c0-1.82.48-3.53 1.33-5'],
+		// import
+		downloads: ['M9.44 11.68L12 14.24l2.56-2.56M12 9v5.17M12 4v1.96M17.52 18.01C16.16 19.25 14.29 20 12 20c-5 0-8-3.58-8-8M20 12c0 1.05-.17 2.05-.49 2.97'],
+		// chart-21
+		stats: ['M2 13.01V15c0 5 2 7 7 7h6c5 0 7-2 7-7V9c0-5-2-7-7-7H9C4 2 2 4 2 9', 'M17.5 11.57v4.93a2 2 0 1 1-4 0v-9c0-1.1.9-2 2-2s2 .9 2 2M8.5 18.5c1.1 0 2-.9 2-2V13c0-1.1-.9-2-2-2s-2 .9-2 2v3.5a2 2 0 0 0 2 2Z'],
+		// add
+		add: ['M12 18V6M16 12h2M6 12h5.66M12 18V6'],
 		// setting-2
 		settings: [
 			'M15 12c0-1.66-1.34-3-3-3s-3 1.34-3 3a2.996 2.996 0 0 0 4.17 2.76',
