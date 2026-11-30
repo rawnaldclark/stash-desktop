@@ -451,7 +451,7 @@ impl<'a, H: Host> Run<'a, H> {
         kc.dir != Dir::Off && self.r.joined.get(&k) == Some(&kc.since)
     }
 
-    fn from_phone(&self, device: &str) -> bool {
+    fn is_phone(&self, device: &str) -> bool {
         self.m.roster.get(device).map(String::as_str) == Some("phone")
     }
 
@@ -804,7 +804,7 @@ impl<'a, H: Host> Run<'a, H> {
                     self.r.last = Some(hlc_recv(self.r.last.as_ref(), s, w, &self.m.device));
                 }
             }
-            let from_phone = self.from_phone(&device);
+            let from_phone = self.is_phone(&device);
             self.r.view = super::view::apply_batch(&self.r.view, &device, e.seq, &ops, from_phone);
             if device != self.me() {
                 self.apply_to_library(&device, &ops, from_phone, false)?;

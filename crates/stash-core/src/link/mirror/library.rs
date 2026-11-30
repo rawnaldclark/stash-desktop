@@ -373,7 +373,9 @@ impl Library {
 
     /// Playlist `id`'s content now, or None when it is gone or not one the mirror carries.
     pub fn mirror_playlist(&self, id: i64) -> Result<Option<LocalVersion>> {
-        let head: Option<(String, Option<String>, Option<i64>, Option<i64>)> = self
+        // name, follow id and version, updated at
+        type Head = (String, Option<String>, Option<i64>, Option<i64>);
+        let head: Option<Head> = self
             .conn
             .query_row(
                 "SELECT name, follow_id, follow_version, updated_at_ms FROM playlists

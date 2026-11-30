@@ -64,6 +64,8 @@ pub(crate) struct Mirror {
     seen: Mutex<Seen>,
     /// The space the last run found to have an account.
     account_space: Mutex<Option<String>>,
+    /// What [`view`] last read of the mirror's state.
+    last_detail: Mutex<Value>,
 }
 
 impl Mirror {
@@ -189,6 +191,10 @@ fn run_once(state: &State, ask: Option<Ask>) -> Outcome {
     if matches!(outcome, Outcome::Revoked) || state.link.linked().is_none() {
         let _ = engine.forget(&mut Core { state });
     }
+    // What the window is told while the next run holds the mirror.
+    let here = state.link.linked().map(|(_, s)| s.id);
+    let record = engine.load(&mut Core { state }).ok().flatten().filter(|r| Some(&r.space_id) == here.as_ref());
+    *state.mirror.last_detail.lock().unwrap() = record.as_ref().map(detail_of).unwrap_or(Value::Null);
     *state.mirror.account_space.lock().unwrap() = match &outcome {
         Outcome::NoAccount | Outcome::Revoked => None,
         _ => state.link.linked().map(|(_, s)| s.id),
@@ -314,16 +320,23 @@ fn dir_word(d: Dir) -> &'static str {
 }
 
 /// What `GET /api/mirror` says: whether the mirror runs here, how it is doing, and the first-merge question when one waits.
+/// While a run holds the mirror, what it last said of its state is said again: the window never waits on a run to ask.
 fn view(state: &State) -> Value {
     let on = in_account(state);
-    let record: Option<Record> = if on {
-        let mut engine = state.mirror.engine.lock().unwrap();
-        engine.load(&mut Core { state }).ok().flatten()
-    } else {
-        None
-    };
     let here = state.link.linked().map(|(_, s)| s.id);
-    let record = record.filter(|r| Some(&r.space_id) == here.as_ref());
+    let detail = if !on {
+        Value::Null
+    } else {
+        match state.mirror.engine.try_lock() {
+            Ok(mut engine) => {
+                let record = engine.load(&mut Core { state }).ok().flatten().filter(|r| Some(&r.space_id) == here.as_ref());
+                let detail = record.as_ref().map(detail_of).unwrap_or(Value::Null);
+                *state.mirror.last_detail.lock().unwrap() = detail.clone();
+                detail
+            }
+            Err(_) => state.mirror.last_detail.lock().unwrap().clone(),
+        }
+    };
     let seen = state.mirror.seen.lock().unwrap().clone();
     let mut out = json!({
         "on": on,
@@ -335,26 +348,34 @@ fn view(state: &State) -> Value {
         "joined": [],
         "heldRemovals": 0,
     });
-    if let Some(r) = record {
-        if let Some(cfg) = &r.config {
-            out["dirs"] = json!({
-                "likes": dir_word(cfg.likes.dir),
-                "plays": dir_word(cfg.plays.dir),
-                "playlists": dir_word(cfg.playlists.dir),
-            });
-            let joined: Vec<&str> =
-                Kind::ALL.iter().filter(|k| cfg.of(**k).dir != Dir::Off && r.joined.get(k) == Some(&cfg.of(**k).since)).map(|k| k.wire()).collect();
-            out["joined"] = json!(joined);
-        }
-        if let Some(q) = &r.question {
-            out["question"] = json!({
-                "kind": "likes", "oneWay": q.one_way, "here": q.here, "there": q.there, "both": q.both, "combined": q.combined,
-                "since": q.since, "changedSinceAnswer": q.changed_since_answer,
-            });
-        }
-        out["waiting"] = json!(r.waiting);
-        out["heldRemovals"] = json!(r.held_removals);
-        out["mirrored"] = json!(r.map.len());
+    if let (Value::Object(out), Value::Object(detail)) = (&mut out, detail) {
+        out.extend(detail);
+    }
+    out
+}
+
+/// What the window is told of the mirror's state: the settings, the kinds joined, the question, the wait, the held unlikes.
+fn detail_of(r: &Record) -> Value {
+    let mut out = json!({
+        "waiting": r.waiting,
+        "heldRemovals": r.held_removals,
+        "mirrored": r.map.len(),
+    });
+    if let Some(cfg) = &r.config {
+        out["dirs"] = json!({
+            "likes": dir_word(cfg.likes.dir),
+            "plays": dir_word(cfg.plays.dir),
+            "playlists": dir_word(cfg.playlists.dir),
+        });
+        let joined: Vec<&str> =
+            Kind::ALL.iter().filter(|k| cfg.of(**k).dir != Dir::Off && r.joined.get(k) == Some(&cfg.of(**k).since)).map(|k| k.wire()).collect();
+        out["joined"] = json!(joined);
+    }
+    if let Some(q) = &r.question {
+        out["question"] = json!({
+            "kind": "likes", "oneWay": q.one_way, "here": q.here, "there": q.there, "both": q.both, "combined": q.combined,
+            "since": q.since, "changedSinceAnswer": q.changed_since_answer,
+        });
     }
     out
 }
