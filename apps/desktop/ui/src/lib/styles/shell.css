@@ -58,6 +58,7 @@
 /* the library's own pages are rows of the same kind, right under the four tabs */
 .sb-more { margin-top: 2px; }
 .nav-n { margin-left: auto; font: 600 12px/1 var(--font-body); font-style: normal; font-variant-numeric: tabular-nums; color: var(--wp-text-2); }
+.sb-sec .caps { white-space: nowrap; }
 .sb-sec { display: flex; align-items: center; justify-content: space-between; margin-top: 20px; padding: 0 4px 8px; flex: none; }
 .sb-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; align-content: start; }
 .sb-rec { display: flex; align-items: center; gap: 10px; height: 52px; padding: 6px; border-radius: 8px; transition: background-color 150ms var(--ease-standard); }
@@ -81,7 +82,7 @@
 .sb-chev { width: 18px; height: 18px; flex: none; color: var(--wp-text-2); transition: transform 150ms var(--ease-standard); }
 .sb-fold[aria-expanded="false"] .sb-chev { transform: rotate(-90deg); }
 /* "Create": Namida's dense button in its accent palette (radius 20, 36 high, a hairline border, a wash of the accent) */
-.sb-new { display: flex; align-items: center; gap: 6px; min-height: 36px; margin: -6px 0 -2px; padding: 8px 12px 8px 8px; border-radius: 20px; border: .5px solid color-mix(in srgb, var(--acc) 30%, transparent); background: color-mix(in srgb, var(--acc) 10%, transparent); color: color-mix(in srgb, color-mix(in srgb, var(--acc-text) 40%, #fff) 85%, transparent); font: 500 14px/20px var(--font-body); }
+.sb-new { display: flex; align-items: center; gap: 4px; min-height: 34px; margin: -5px 0 -2px 8px; padding: 6px 12px 6px 6px; border-radius: 20px; border: .5px solid color-mix(in srgb, var(--acc) 40%, transparent); background: color-mix(in srgb, var(--acc) 12%, transparent); color: var(--acc-text); white-space: nowrap; font: 500 14px/20px var(--font-body); }
 .sb-new .ni { width: 20px; height: 20px; flex: none; }
 /* a group under Your library: led by its covers, its name and count, a chevron; shut until opened */
 .ag { display: flex; align-items: center; gap: 12px; width: 100%; height: 60px; padding: 6px 8px 6px 6px; border-radius: 12px; flex: none; text-align: left; color: inherit; transition: background-color 150ms var(--ease-standard); }
