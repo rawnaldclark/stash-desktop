@@ -6,7 +6,7 @@
 use serde_json::{Map, Value, json};
 use stash_core::identity::SongWords;
 use stash_core::link::mirror::clock::Hlc;
-use stash_core::link::mirror::first::{Wait, combined_name, first_merge_counts, likes_join_wait};
+use stash_core::link::mirror::first::{AdoptHere, AdoptThere, Wait, adopt_playlists, combined_name, first_merge_counts, likes_join_wait};
 use stash_core::link::mirror::merge::{
     Follow, LikeRec, Liked, PlAction, PlMergeInput, PlRemote, PlVersion, PlayOp, PlayRec, PlaysBase, PlaysState, apply_likes,
     apply_plays, diff_likes, diff_plays, local_version_at, merge_playlist, play_id, playlist_hash, playlist_hash_input,
@@ -300,6 +300,52 @@ fn first_merge_counts_and_names() {
     assert_eq!(combined_name("Night drive", &["night drive".into()], "computer"), "Night drive (computer)");
     let taken = ["Night drive".to_string(), "Night drive (computer)".to_string()];
     assert_eq!(combined_name("Night drive", &taken, "computer"), "Night drive (computer 2)");
+}
+
+/// A playlist case's side as the vectors write it: name, songs, follow's mix id, mirror id (here) or id (there), read-only.
+type Side = (String, Option<Vec<SongWords>>, Option<String>, Option<String>, bool);
+
+#[test]
+fn first_merge_same_songs_are_one() {
+    let v = merge_vectors();
+    let s = Songs::new(&v);
+    let cases = arr(&v["firstMerge"]["adopt"]);
+    assert_eq!(cases.len(), 22);
+    let side = |x: &Value, id: &str| -> Side {
+        (
+            x["name"].as_str().unwrap().to_string(),
+            s.list(&x["items"]),
+            x["follow"]["id"].as_str().map(str::to_string),
+            x[id].as_str().map(str::to_string),
+            x["ro"] == json!(true),
+        )
+    };
+    for c in cases {
+        let local: Vec<Side> = arr(&c["local"]).iter().map(|x| side(x, "mirrorId")).collect();
+        let account: Vec<Side> = arr(&c["account"]).iter().map(|x| side(x, "id")).collect();
+        let here: Vec<AdoptHere<SongWords>> = local
+            .iter()
+            .map(|(name, items, follow, mid, ro)| AdoptHere {
+                name,
+                items: items.as_deref().expect("a playlist here has songs"),
+                follow: follow.as_deref(),
+                mirror_id: mid.as_deref(),
+                ro: *ro,
+            })
+            .collect();
+        let there: Vec<AdoptThere<SongWords>> = account
+            .iter()
+            .map(|(name, items, follow, id, ro)| AdoptThere {
+                id: id.as_deref().unwrap(),
+                name,
+                items: items.as_deref(),
+                follow: follow.as_deref(),
+                ro: *ro,
+            })
+            .collect();
+        let got: Vec<Value> = adopt_playlists(&here, &there).into_iter().map(|x| x.map_or(Value::Null, |id| json!(id))).collect();
+        assert_eq!(Value::Array(got), c["expect"], "{}", name(c));
+    }
 }
 
 #[test]

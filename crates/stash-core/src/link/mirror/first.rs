@@ -1,6 +1,7 @@
 //! The first merge of a kind (stash-player `docs/sync-v1.md` §7.4, §11.6), pure, as the web player's `first-merge.ts`: the
-//! counts the likes question shows, the name this computer's copy takes when "Combine" keeps two playlists with one name, and
-//! whose `joined` mark a device waits for before its first merge of likes.
+//! counts the likes question shows, which of this computer's playlists become the space's ("same songs = one"), the name
+//! this computer's copy takes when two playlists with one name stay two, and whose `joined` mark a device waits for before
+//! its first merge of likes.
 
 use super::wire::Dir;
 use crate::identity::{SongLike, fold, match_occurrences};
@@ -57,6 +58,65 @@ pub fn combined_name(name: &str, taken: &[String], word: &str) -> String {
         }
         n += 1;
     }
+}
+
+/// One of this computer's playlists, for [`adopt_playlists`]. `mirror_id`: it mirrors already (no candidate); `ro`: read-only.
+#[derive(Debug, Clone, Copy)]
+pub struct AdoptHere<'a, S> {
+    pub name: &'a str,
+    pub items: &'a [S],
+    /// The followed mix's id, when it follows one.
+    pub follow: Option<&'a str>,
+    pub mirror_id: Option<&'a str>,
+    pub ro: bool,
+}
+
+/// One of the space's (the account's) chosen playlists as this computer's view holds it. `items: None`: deleted.
+#[derive(Debug, Clone, Copy)]
+pub struct AdoptThere<'a, S> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub items: Option<&'a [S]>,
+    pub follow: Option<&'a str>,
+    pub ro: bool,
+}
+
+/// "Same songs = one" (sync-v1 §7.4, the web's `adoptPlaylists`): at a first merge, which of this computer's playlists
+/// *become* one of the space's instead of staying a second playlist beside it. Per playlist here (in the order given), the
+/// mirror id it becomes, or None (both stay, and the naming rule applies as before).
+///
+/// - Candidates here: no mirror id, not read-only. There (in `playlists.ids` order): live, not read-only, and not some
+///   playlist's here mirror id already.
+/// - A match: the same folded name, the same follow (both none, or the same mix id), and every song here paired with a
+///   distinct song there by [`match_occurrences`] (the first-merge counts' pairing): a sub-multiset, in any order. An empty
+///   playlist matches.
+/// - First fit wins: each playlist here in turn takes the first match there that no earlier one took.
+pub fn adopt_playlists<A: SongLike, B: SongLike>(here: &[AdoptHere<'_, A>], there: &[AdoptThere<'_, B>]) -> Vec<Option<String>> {
+    let mapped: std::collections::HashSet<&str> = here.iter().filter_map(|l| l.mirror_id).collect();
+    let mut taken: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    here.iter()
+        .map(|l| {
+            if l.mirror_id.is_some() || l.ro {
+                return None;
+            }
+            let name = fold(l.name);
+            for t in there {
+                let Some(items) = t.items else { continue };
+                if t.ro || mapped.contains(t.id) || taken.contains(t.id) {
+                    continue;
+                }
+                if fold(t.name) != name || t.follow != l.follow || l.items.len() > items.len() {
+                    continue;
+                }
+                if match_occurrences(items, l.items).iter().any(Option::is_none) {
+                    continue;
+                }
+                taken.insert(t.id);
+                return Some(t.id.to_string());
+            }
+            None
+        })
+        .collect()
 }
 
 /// Whose `joined` mark to wait for before the first merge of likes.
