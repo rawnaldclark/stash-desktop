@@ -1996,7 +1996,8 @@ mod tests {
         let keep = player.start("k", "keep", keeping()).unwrap();
         thread::sleep(Duration::from_millis(50));
         let second = player.start("k", "second", opts()).unwrap();
-        thread::sleep(Duration::from_millis(50));
+        // The second play is waiting at the gate before the slot is freed (not a guess by time: a busy machine is slow).
+        wait_for("the second play waits", || lock(&player.gate.slots).plays_waiting == 1);
         // Free the slot: the play that came later goes ahead of the keep that came earlier.
         {
             let (flag, cv) = &*open;
