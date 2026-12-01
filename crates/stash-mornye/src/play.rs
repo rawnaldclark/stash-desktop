@@ -725,8 +725,12 @@ impl Player {
         }
     }
 
-    /// Cancels a song that takes too long to become playable.
+    /// Cancels a song that takes too long to become playable. A song kept for the caller is not watched: the caller
+    /// judges it (its own time limit and stall rule), and a big file may honestly take longer than a song to play.
     fn watch(&self, job: &Arc<Job>) {
+        if !job.for_playback {
+            return;
+        }
         let job = Arc::clone(job);
         let limit = self.config.prepare_most;
         let spawned = std::thread::Builder::new()
@@ -1529,6 +1533,22 @@ mod tests {
         let started = player.start("k", "1", opts()).unwrap();
         let ended = wait_finished(&player, &started.token);
         assert!(ended.failure.unwrap().message().contains("too long"));
+    }
+
+    #[test]
+    fn a_song_kept_for_the_caller_is_not_cut_by_the_prepare_limit() {
+        let scratch = Scratch::new("keptslow");
+        let packages = packages(&scratch);
+        let mut cfg = config(&scratch);
+        cfg.prepare_most = Duration::from_millis(100);
+        let player = Player::with_downloader(Arc::clone(&packages), stuck(Arc::clone(&packages)), cfg);
+        let started = player
+            .start("k", "1", StartOptions { quality: None, for_playback: false })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let now = player.status(&started.token).unwrap();
+        assert!(!now.finished && now.failure.is_none(), "{now:?}");
+        player.release(&started.token);
     }
 
     #[test]
