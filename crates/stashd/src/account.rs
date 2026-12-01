@@ -1,7 +1,7 @@
 //! "Your Stash": a Stash account on this computer (stash-player `docs/sync-v1.md` §11; MP3APK design 2026-11-28 §4; the
 //! desktop plan 2026-11-29 §3). An account is a name and a password that open a sync space, so most of it is the link's
 //! ([`crate::link`]): this module keeps the account's record beside the link's device and space (one sealed file, one write),
-//! and tells the link what the account allows. Behind the build switch `STASH_ACCOUNTS=1` until the joint release.
+//! and tells the link what the account allows. On in a build made with `STASH_ACCOUNTS=1` (the release build script sets it); off in any other build unless the environment it runs in says so.
 //!
 //! What stays on this computer: the account's key pair, so it can seal a new vault and prove a rotation without the password.
 //! What never does: the password and the keys derived from it, and a recovery code once it was shown.

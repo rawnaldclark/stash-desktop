@@ -227,7 +227,7 @@ pub fn check(link: &str, query: &str) -> Vec<Line> {
         say(Verdict::Skipped, "stream", "not offered".into());
     } else if let Some(id) = &id {
         let asked = Instant::now();
-        match addon.stream(id, &StreamRequest::default()) {
+        match addon.stream_fresh(id, &StreamRequest::default()) {
             Ok(info) => {
                 let time = asked.elapsed();
                 let (verdict, words) = first_bytes(&addon, &info);

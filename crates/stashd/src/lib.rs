@@ -9,6 +9,7 @@ pub mod check_addon;
 mod cloud;
 pub mod demo_addon;
 mod discover;
+mod early;
 mod equalizer;
 mod fill;
 mod flat;

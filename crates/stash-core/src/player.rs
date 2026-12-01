@@ -353,6 +353,8 @@ struct Shared {
     /// The queue place that could not be opened with the equalizer on, played again without it: if it plays, the
     /// equalizer was at fault.
     eq_suspect: Option<usize>,
+    /// When the song now starting was asked for (a click, or the queue's turn), for the timing notes.
+    play_began: Option<std::time::Instant>,
     /// What the engine said when it could not build the equalizer (it may say it only after the track has ended).
     eq_said: Option<String>,
     /// The track opened has started to play (the engine said so).
@@ -800,6 +802,7 @@ impl Ctx {
                     Some(item) => {
                         shared.starting = Some(place);
                         shared.last = Some(item.qid);
+                        shared.play_began = Some(std::time::Instant::now());
                         (item, place)
                     }
                     None => {
@@ -808,7 +811,9 @@ impl Ctx {
                     }
                 }
             };
+            let asked = std::time::Instant::now();
             let located = self.locate(&item);
+            crate::timing::note("locate (add-on answer and hand-over)", asked.elapsed());
             let mut shared = self.shared.lock().unwrap();
             if shared.generation != generation {
                 return;
@@ -1121,6 +1126,9 @@ impl Player {
                                 let blamed = {
                                     let mut shared = ctx.shared.lock().unwrap();
                                     shared.started = true;
+                                    if let Some(began) = shared.play_began.take() {
+                                        crate::timing::note("play to first audio", began.elapsed());
+                                    }
                                     let place = shared.index().or(shared.starting);
                                     let suspect = shared.eq_suspect.take();
                                     let said = shared.eq_said.take();

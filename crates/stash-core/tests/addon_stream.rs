@@ -34,13 +34,24 @@ fn json(status: u16, body: String) -> Answer {
 /// Serves `routes(base)` (path without the query, to its answer) on a free port of this computer and returns the
 /// base URL. The thread lives as long as the test program.
 fn serve(routes: impl FnOnce(&str) -> HashMap<String, Answer>) -> String {
+    serve_counted(routes).0
+}
+
+/// How many requests each path (without its query) was asked.
+type Asked = Arc<std::sync::Mutex<HashMap<String, usize>>>;
+
+/// As [`serve`], and counts the requests each path is asked.
+fn serve_counted(routes: impl FnOnce(&str) -> HashMap<String, Answer>) -> (String, Asked) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let routes = Arc::new(routes(&base));
+    let asked: Asked = Arc::default();
+    let counting = Arc::clone(&asked);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             let routes = Arc::clone(&routes);
+            let counting = Arc::clone(&counting);
             std::thread::spawn(move || {
                 let mut head = Vec::new();
                 let mut byte = [0u8; 1];
@@ -53,6 +64,7 @@ fn serve(routes: impl FnOnce(&str) -> HashMap<String, Answer>) -> String {
                 let head = String::from_utf8_lossy(&head);
                 let target = head.split_whitespace().nth(1).unwrap_or("/");
                 let path = target.split('?').next().unwrap_or("/");
+                *counting.lock().unwrap().entry(path.to_string()).or_insert(0) += 1;
                 let missing = json(
                     404,
                     r#"{"error":{"code":"not_found","message":"no such route"}}"#.into(),
@@ -73,7 +85,7 @@ fn serve(routes: impl FnOnce(&str) -> HashMap<String, Answer>) -> String {
             });
         }
     });
-    base
+    (base, asked)
 }
 
 const MANIFEST: &str = r#"{"stash":1,"id":"tone-test","name":"Tone Test","version":"1.0.0","kind":"server",
@@ -311,4 +323,51 @@ fn a_link_that_is_not_an_https_manifest_is_refused_before_any_request() {
     ] {
         assert!(Addon::from_link(link).is_err(), "{link}");
     }
+}
+
+#[test]
+fn a_stream_answer_is_kept_until_it_expires_and_a_failed_link_lets_it_go() {
+    let (base, asked) = serve_counted(|base| {
+        let mut routes = HashMap::new();
+        routes.insert("/manifest.json".into(), json(200, MANIFEST.into()));
+        routes.insert(
+            "/stream/a".into(),
+            json(200, stream_info(&format!("{base}/media/a.wav"), "lossless", "pcm")),
+        );
+        // An answer that expired already is never kept.
+        let stale = stream_info(&format!("{base}/media/s.wav"), "lossless", "pcm")
+            .replace("\"cors\":false", "\"cors\":false,\"expiresAt\":1000");
+        routes.insert("/stream/stale".into(), json(200, stale));
+        routes
+    });
+    let addon = Addon::from_link(&format!("{base}/manifest.json")).unwrap();
+    let want = StreamRequest {
+        tier: Tier::Hires,
+        min_tier: Tier::Lossless,
+        deliveries: vec![Delivery::None],
+    };
+    let times = |path: &str| asked.lock().unwrap().get(path).copied().unwrap_or(0);
+
+    // Asked again for the same song and tiers, the add-on is not asked.
+    let first = addon.stream("a", &want).unwrap();
+    assert_eq!(addon.stream("a", &want).unwrap(), first);
+    assert_eq!(addon.stream("a", &want).unwrap(), first);
+    assert_eq!(times("/stream/a"), 1);
+    // Other tiers are another question.
+    let lower = StreamRequest { tier: Tier::Lossless, ..want.clone() };
+    addon.stream("a", &lower).unwrap();
+    assert_eq!(times("/stream/a"), 2);
+    // A check of the add-on, or a file to keep, always asks.
+    addon.stream_fresh("a", &want).unwrap();
+    assert_eq!(times("/stream/a"), 3);
+    // A link that failed to play lets its answer go: the add-on is asked afresh.
+    addon.answers().forget_url(&first.url);
+    addon.stream("a", &want).unwrap();
+    assert_eq!(times("/stream/a"), 4);
+    addon.stream("a", &want).unwrap();
+    assert_eq!(times("/stream/a"), 4);
+    // An expired answer is not kept.
+    addon.stream("stale", &want).unwrap();
+    addon.stream("stale", &want).unwrap();
+    assert_eq!(times("/stream/stale"), 2);
 }

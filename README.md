@@ -79,6 +79,8 @@ To try add-ons without having one: `target/release/stashd demo-addon --dir <a mu
 
 The audio tests need libmpv. On Windows, `powershell -ExecutionPolicy Bypass -File scripts/fetch-mpv.ps1` puts the pinned build in `third_party/mpv/` (it needs 7-Zip). Elsewhere, point `STASH_MPV_LIBRARY` at your system's libmpv. Without it those tests say they were skipped and the rest still run.
 
+Stash accounts are compiled in by `STASH_ACCOUNTS=1` in the environment of the build (`option_env!` in `crates/stashd/src/account.rs`), so an installer made with it has them on without anything set on the listener's computer. A build without it has them off, and a dev run can still turn them on by setting `STASH_ACCOUNTS=1` when it starts. Sessions stay hidden in a release build: do not set `VITE_STASH_SESSIONS` for it.
+
 To build the Windows installer: run `scripts/fetch-mpv.ps1` (the installer carries `third_party/mpv/libmpv-2.dll`), build the UI as above, then in `apps/desktop/src-tauri` run `npx @tauri-apps/cli@2 build`. The installer is written to `target/release/bundle/nsis/`.
 
 ## License
