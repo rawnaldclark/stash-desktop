@@ -1,5 +1,6 @@
+import { pathRows } from './signal';
 import { describe, expect, it } from 'vitest';
-import { barMark, readSpeed, readTuning, speedLabel, speedMark, tuningHeading, tuningMark } from './speed';
+import { barMark, shownTuning, readSpeed, readTuning, speedLabel, speedMark, tuningHeading, tuningMark } from './speed';
 
 describe('playback speed and tuning in words', () => {
 	it('names speeds as Android does', () => {
@@ -39,5 +40,12 @@ describe('the bar hides Tuning while the core does not offer it', () => {
 		expect(barMark(1.25, 432, true)).toBe('1.25x · A432');
 		expect(barMark(1, 432, true)).toBe('A432');
 		expect(barMark(1, 440, true)).toBe('');
+	});
+});
+
+describe('the signal-path panel hides Tuning while the core does not offer it', () => {
+	it('shows no tuning row input without Tuning, and the tuning with it', () => {
+		expect(pathRows({ signal: null, speed: 1, tuning: shownTuning(432, false) }).some((r) => r.label === 'Tuning')).toBe(false);
+		expect(pathRows({ signal: null, speed: 1, tuning: shownTuning(432, true) }).find((r) => r.label === 'Tuning')?.value).toBe('A = 432 Hz');
 	});
 });
