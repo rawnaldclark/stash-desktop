@@ -257,6 +257,206 @@ fn escape(text: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// The first `most` pieces a DASH playlist names, as whole addresses made against `at`: the song's first piece (its
+/// `init`) and then its first audio pieces, in the order the engine asks for them. Read as the engine reads a
+/// playlist's first representation (a template with or without a timeline, or a list of pieces); a playlist that
+/// names its pieces otherwise (one file with byte ranges, say) gives none, and so is not fetched ahead. What is given
+/// is only a guess of what the engine will ask for: one that is not asked for is a wasted fetch, never a wrong answer.
+pub(crate) fn first_pieces(text: &str, at: &Url, most: usize) -> Vec<Url> {
+    let mut base = None;
+    let mut id = String::new();
+    let mut bandwidth = String::new();
+    let mut template: Option<Vec<(String, String)>> = None;
+    let mut timeline: Vec<(Option<u64>, u64, i64)> = Vec::new();
+    let mut in_timeline = false;
+    let mut list_init: Option<String> = None;
+    let mut list_media: Vec<String> = Vec::new();
+    let mut seen_representation = false;
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open..];
+        if rest.starts_with("<!--") {
+            rest = &rest[rest.find("-->").map(|e| e + 3).unwrap_or(rest.len())..];
+            continue;
+        }
+        let Some(close) = rest.find('>') else {
+            break;
+        };
+        let tag = &rest[..=close];
+        rest = &rest[close + 1..];
+        let closing = tag.starts_with("</");
+        match (tag_name(tag), closing) {
+            ("BaseURL", false) if base.is_none() && template.is_none() => {
+                let end = rest.find('<').unwrap_or(rest.len());
+                base = Some(unescape(rest[..end].trim()));
+            }
+            ("Representation", false) if !seen_representation => {
+                seen_representation = true;
+                id = attribute(tag, "id").unwrap_or_default();
+                bandwidth = attribute(tag, "bandwidth").unwrap_or_default();
+            }
+            ("SegmentTemplate", false) if template.is_none() => {
+                template = Some(attributes(tag));
+            }
+            ("SegmentTimeline", false) if template.is_some() && timeline.is_empty() => {
+                in_timeline = true;
+            }
+            ("SegmentTimeline", true) => in_timeline = false,
+            ("S", false) if in_timeline => {
+                let number = |name: &str| attribute(tag, name).and_then(|v| v.trim().parse::<i64>().ok());
+                if let Some(d) = number("d").and_then(|d| u64::try_from(d).ok()) {
+                    timeline.push((number("t").and_then(|t| u64::try_from(t).ok()), d, number("r").unwrap_or(0)));
+                }
+            }
+            ("Initialization", false) if list_init.is_none() => {
+                list_init = attribute(tag, "sourceURL");
+            }
+            ("SegmentURL", false) => {
+                if let Some(media) = attribute(tag, "media") {
+                    list_media.push(media);
+                }
+            }
+            _ => {}
+        }
+    }
+    // The playlist's own base, or where it is.
+    let from = match base {
+        Some(base) => at.join(&base).unwrap_or_else(|_| at.clone()),
+        None => at.clone(),
+    };
+    let mut written: Vec<String> = Vec::new();
+    if let Some(template) = template {
+        let get = |name: &str| template.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
+        if let Some(init) = get("initialization") {
+            written.push(fill(&init, &id, &bandwidth, 0, 0));
+        }
+        if let Some(media) = get("media") {
+            let start = get("startNumber").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(1);
+            // The time of each piece: from the timeline, or one duration after another.
+            let mut times: Vec<(u64, u64)> = Vec::new();
+            if timeline.is_empty() {
+                let duration = get("duration").and_then(|v| v.trim().parse::<u64>().ok());
+                if let Some(d) = duration.filter(|d| *d > 0) {
+                    times.extend((0..most as u64).map(|i| (start.saturating_add(i), i.saturating_mul(d))));
+                }
+            } else {
+                let mut time = 0u64;
+                let mut number = start;
+                'timeline: for (t, d, r) in &timeline {
+                    time = t.unwrap_or(time);
+                    for _ in 0..=(*r).max(0) {
+                        times.push((number, time));
+                        number = number.saturating_add(1);
+                        time = time.saturating_add(*d);
+                        if times.len() >= most {
+                            break 'timeline;
+                        }
+                    }
+                }
+            }
+            for (number, time) in times {
+                written.push(fill(&media, &id, &bandwidth, number, time));
+            }
+        }
+    } else {
+        if let Some(init) = list_init {
+            written.push(init);
+        }
+        written.extend(list_media);
+    }
+    let mut out = Vec::new();
+    for address in written {
+        let address = unescape(&address);
+        let Ok(mut whole) = from.join(address.trim()) else {
+            continue;
+        };
+        if !matches!(whole.scheme(), "http" | "https") {
+            continue;
+        }
+        whole.set_fragment(None);
+        if !out.contains(&whole) {
+            out.push(whole);
+        }
+        if out.len() >= most {
+            break;
+        }
+    }
+    out
+}
+
+/// The value of attribute `name` in `tag` (a namespace's prefix aside), unescaped.
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    attributes(tag).into_iter().find(|(n, _)| n == name).map(|(_, v)| v)
+}
+
+/// The attributes of `tag`, names without a namespace's prefix and values unescaped.
+fn attributes(tag: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = tag;
+    while let Some(eq) = rest.find('=') {
+        let before = &rest[..eq];
+        let start = before.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(before.len());
+        let name = before[start..].trim();
+        let name = name.rsplit(':').next().unwrap_or(name).to_string();
+        let after = &rest[eq + 1..];
+        let Some(q @ ('"' | '\'')) = after.chars().next() else {
+            rest = after;
+            continue;
+        };
+        let Some(len) = after[1..].find(q) else {
+            break;
+        };
+        if start < before.len() {
+            out.push((name, unescape(&after[1..1 + len])));
+        }
+        rest = &after[1 + len + 1..];
+    }
+    out
+}
+
+/// The widest a number in a template is padded to.
+const MOST_WIDTH: usize = 20;
+
+/// A template with what it names filled in: `$RepresentationID$`, `$Bandwidth$`, `$Number$` and `$Time$` (each with
+/// an optional `%0Nd` width), and `$$` for a dollar sign.
+fn fill(template: &str, id: &str, bandwidth: &str, number: u64, time: u64) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('$') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('$') else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        let word = &after[..close];
+        let (name, width) = match word.split_once('%') {
+            Some((name, format)) => (
+                name,
+                format
+                    .strip_prefix('0')
+                    .and_then(|f| f.strip_suffix('d'))
+                    .and_then(|w| w.parse::<usize>().ok())
+                    // A hostile playlist must not make a number a terabyte wide.
+                    .map(|w| w.min(MOST_WIDTH))
+                    .unwrap_or(0),
+            ),
+            None => (word, 0),
+        };
+        match name {
+            "" => out.push('$'),
+            "RepresentationID" => out.push_str(id),
+            "Bandwidth" => out.push_str(bandwidth),
+            "Number" => out.push_str(&format!("{number:0width$}")),
+            "Time" => out.push_str(&format!("{time:0width$}")),
+            _ => out.push_str(&rest[open..open + close + 2]),
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,5 +545,66 @@ mod tests {
         assert_eq!(kind_of("\u{feff}#EXTM3U\n"), Some(Kind::Hls));
         assert_eq!(kind_of("<?xml version=\"1.0\"?>\n<MPD>"), Some(Kind::Dash));
         assert_eq!(kind_of("fLaC"), None);
+    }
+
+    #[test]
+    fn the_first_pieces_of_a_timeline_template_are_named_in_the_order_they_are_asked() {
+        let at = Url::parse("https://addon.example/m/song.mpd?x=1").unwrap();
+        let text = r#"<?xml version="1.0"?>
+<MPD><Period><AdaptationSet><Representation id="FLAC" bandwidth="900000" codecs="flac">
+<SegmentTemplate timescale="44100" initialization="https://cdn.example/a/0.mp4?t=k&amp;u=2" media="https://cdn.example/a/$Number$.mp4?t=k&amp;u=2" startNumber="1">
+<SegmentTimeline><S d="176400" r="1"/><S d="100000"/></SegmentTimeline></SegmentTemplate>
+</Representation></AdaptationSet></Period></MPD>"#;
+        let got: Vec<String> = first_pieces(text, &at, 3).iter().map(Url::to_string).collect();
+        assert_eq!(
+            got,
+            [
+                "https://cdn.example/a/0.mp4?t=k&u=2",
+                "https://cdn.example/a/1.mp4?t=k&u=2",
+                "https://cdn.example/a/2.mp4?t=k&u=2",
+            ]
+        );
+    }
+
+    #[test]
+    fn relative_pieces_are_named_from_the_playlist_or_its_base_and_times_and_widths_are_filled() {
+        let at = Url::parse("https://addon.example/m/song.mpd").unwrap();
+        let text = r#"<MPD><BaseURL>seg/</BaseURL><Period><AdaptationSet>
+<SegmentTemplate initialization="init-$RepresentationID$.mp4" media="$RepresentationID$/$Time$-$Number%05d$.m4s" duration="4" startNumber="7"/>
+<Representation id="a1" bandwidth="1"/></AdaptationSet></Period></MPD>"#;
+        let got: Vec<String> = first_pieces(text, &at, 3).iter().map(Url::to_string).collect();
+        assert_eq!(
+            got,
+            [
+                "https://addon.example/m/seg/init-a1.mp4",
+                "https://addon.example/m/seg/a1/0-00007.m4s",
+                "https://addon.example/m/seg/a1/4-00008.m4s",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_of_pieces_and_what_cannot_be_guessed() {
+        let at = Url::parse("https://addon.example/m/song.mpd").unwrap();
+        let list = r#"<MPD><SegmentList><Initialization sourceURL="i.mp4"/><SegmentURL media="1.m4s"/><SegmentURL media="file:///etc/passwd"/><SegmentURL media="2.m4s"/></SegmentList></MPD>"#;
+        let got: Vec<String> = first_pieces(list, &at, 3).iter().map(Url::to_string).collect();
+        assert_eq!(
+            got,
+            ["https://addon.example/m/i.mp4", "https://addon.example/m/1.m4s", "https://addon.example/m/2.m4s"]
+        );
+        // One file with byte ranges, and nonsense: nothing is guessed.
+        assert!(first_pieces("<MPD><BaseURL>a.flac</BaseURL><SegmentBase indexRange=\"0-9\"/></MPD>", &at, 3).is_empty());
+        assert!(first_pieces("not a playlist", &at, 3).is_empty());
+    }
+
+    #[test]
+    fn a_hostile_width_does_not_make_a_number_enormous() {
+        let at = Url::parse("https://addon.example/m/song.mpd").unwrap();
+        let text = r#"<MPD><SegmentTemplate initialization="i-$Number%0999999999999d$.mp4" media="m-$Number%0999999999999d$.m4s" duration="4"/></MPD>"#;
+        let got = first_pieces(text, &at, 3);
+        assert_eq!(got.len(), 3);
+        assert!(got.iter().all(|u| u.as_str().len() < 120), "{got:?}");
+        assert_eq!(fill("$Number%0999999999999d$", "", "", 7, 0).len(), MOST_WIDTH);
+        assert_eq!(fill("$Time%05d$", "", "", 0, 42), "00042");
     }
 }

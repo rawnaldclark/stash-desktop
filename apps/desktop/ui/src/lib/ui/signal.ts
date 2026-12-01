@@ -94,6 +94,49 @@ export function origin(addonName: string | null, tier: Tier | null, signal: Sign
 	return { text: `${addonName} · ${said}`, disagrees: false };
 }
 
+/** One line of the signal-path panel; `color` is set when the line should stand out (the verdict's, or a source that disagrees). */
+export type PathRow = { label: string; value: string; color?: string };
+
+/** What the panel needs besides the engine's `signal`. */
+export type PathInput = {
+	signal: Signal | null | undefined;
+	sourceBitDepth?: number | null;
+	/** The add-on's name and what it said the stream is, for an add-on's stream. */
+	addonName?: string | null;
+	tier?: Tier | null;
+	/** The equalizer's description, when it changes the sound. */
+	eq?: string | null;
+	speed?: number;
+	tuning?: number;
+};
+
+/**
+ * The signal path as short labelled rows (Format, Source, Sound, Output, Equalizer, Speed, Tuning): only those the app has
+ * something to say for. "Sound" is the verdict, with the output rate when the engine resamples.
+ */
+export function pathRows(i: PathInput): PathRow[] {
+	const sig = i.signal;
+	const rows: PathRow[] = [];
+	const fmt = formatLabel(sig, i.sourceBitDepth);
+	if (fmt) rows.push({ label: 'Format', value: fmt.replace(' · ', ', ').replace('/', ', ') });
+	const from = origin(i.addonName ?? null, i.tier ?? null, sig, i.sourceBitDepth);
+	if (from) rows.push({ label: 'Source', value: from.text, color: from.disagrees ? VERDICTS.resampled.color : undefined });
+	const says = verdict(sig);
+	if (says) {
+		const to = says === VERDICTS.resampled && sig?.output.sample_rate ? ` to ${kHz(sig.output.sample_rate)}` : '';
+		rows.push({ label: 'Sound', value: `${says.word}${to}`, color: says.color });
+	}
+	const how = sig?.mode === 'exclusive' ? 'exclusive' : sig?.mode === 'shared' ? 'shared' : '';
+	// a short driver id (wasapi, alsa) is an acronym
+	const driver = sig?.driver && /^[a-z0-9]{1,6}$/i.test(sig.driver) ? sig.driver.toUpperCase() : sig?.driver;
+	const out = [driver, how].filter(Boolean).join(' · ');
+	if (out) rows.push({ label: 'Output', value: out });
+	if (sig?.equalized && i.eq) rows.push({ label: 'Equalizer', value: i.eq });
+	if (i.speed && i.speed !== 1) rows.push({ label: 'Speed', value: `${Number.isInteger(i.speed) ? i.speed : Number(i.speed.toFixed(2))}x` });
+	if (i.tuning && i.tuning !== 440) rows.push({ label: 'Tuning', value: `A = ${i.tuning} Hz` });
+	return rows;
+}
+
 /** What the sound card gets right now, in a few words (Settings › Sound › Advanced): the rate in and out, and whether
  * it is changed on the way. Null when nothing is open. */
 export function outputSentence(signal: Signal | null | undefined): string | null {

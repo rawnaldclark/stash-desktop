@@ -315,20 +315,29 @@ fn load_addons(
     Ok(loaded)
 }
 
+/// Where one add-on's track plays from, whether it is a plain stream (one file, not a playlist of pieces), and what
+/// lets go of the add-on's answer should its link fail, and whether it is a DASH playlist (the one kind whose
+/// first pieces are fetched ahead).
+type Streamed = (bool, Located, crate::relay::Forget, bool);
+
 /// Where one add-on's track plays from, and whether it is a plain stream (one file, not a playlist of pieces).
 fn stream_from(
     addon: &Addon,
     id: &str,
     track: &str,
-) -> std::result::Result<(bool, Located), AddonError> {
+) -> std::result::Result<Streamed, AddonError> {
     addon.stream(track, &StreamRequest::default()).map(|info| {
         let plain = matches!(info.manifest, Delivery::None) && info.encrypted != Some(true);
+        let dash = matches!(info.manifest, Delivery::Dash) && info.encrypted != Some(true);
+        let answers = addon.answers();
+        let answered = info.url.clone();
+        let forget: crate::relay::Forget = Arc::new(move || answers.forget_url(&answered));
         let located = Located {
             locator: info.url,
             tier: Some(info.tier.as_str().to_string()),
             addon: Some(id.to_string()),
         };
-        (plain, located)
+        (plain, located, forget, dash)
     })
 }
 
@@ -341,7 +350,7 @@ fn hand_over(
     relays: &crate::relay::Relays,
     port: u16,
     song: Option<i64>,
-    (plain, located): (bool, Located),
+    (plain, located, forget, dash): Streamed,
     reach: stash_core::reach::Reach,
 ) -> std::result::Result<Located, String> {
     let url = Url::parse(&located.locator).map_err(|e| format!("its address is not one: {e}"))?;
@@ -350,10 +359,14 @@ fn hand_over(
             locator: url.as_str().to_string(),
             ..located
         };
-        return Ok(relays.link(port, song, located, reach));
+        return Ok(relays.link(port, song, located, reach, Some(forget)));
+    }
+    // A playlist of pieces: its first pieces are asked for now, all at once, so they are there when the engine asks.
+    if dash {
+        relays.warm(&url, reach);
     }
     Ok(Located {
-        locator: relays.origin_address(port, &url, reach),
+        locator: relays.origin_address_for(port, &url, reach, Some(forget)),
         ..located
     })
 }
