@@ -1805,9 +1805,23 @@ impl Player {
 
     /// On to the next track; at the end of the queue, playback ends.
     pub fn next(&self) -> Result<()> {
+        // Where the engine is now, by its own word (as in `state`): it moves on to the track it has ready before its
+        // event says so, and a skip just then, judged by the place kept, would ask it for a next track it does not have.
+        let engine_pos = self
+            .ctx
+            .engine
+            .mpv()
+            .get("playlist-pos")
+            .and_then(|v| v.parse::<i64>().ok())
+            .and_then(|i| usize::try_from(i).ok());
         let target = {
             let shared = self.ctx.shared.lock().unwrap();
-            match (shared.pos, shared.slot().is_some(), shared.starting) {
+            let pos = match engine_pos {
+                Some(p) if shared.pos.is_some() && p < shared.slots.len() => Some(p),
+                _ => shared.pos,
+            };
+            let on_a_slot = pos.is_some_and(|p| p < shared.slots.len());
+            match (pos, on_a_slot, shared.starting) {
                 // The engine has the next track already.
                 (Some(pos), true, _) if pos + 1 < shared.slots.len() => None,
                 (_, true, _) => Some(shared.ahead),
