@@ -29,6 +29,7 @@ pub mod live;
 pub mod manifest;
 pub mod net;
 pub mod packages;
+pub mod play;
 pub mod probe;
 pub mod registry;
 pub mod session;

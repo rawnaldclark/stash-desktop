@@ -66,6 +66,8 @@ pub struct HostSetup {
     /// FFmpeg, when the computer has it (`ffmpeg.convert`); without it, `ffmpeg.convert` answers
     /// `{success: false, error: "FFmpeg is not available"}`.
     pub ffmpeg: Option<PathBuf>,
+    /// Variables FFmpeg is started with, besides the host's own (Android: the library path of its unpacked libraries).
+    pub ffmpeg_env: Vec<(String, String)>,
     /// Stash's version, for `utils.appUserAgent`.
     pub app_version: String,
 }
@@ -956,6 +958,7 @@ impl Host {
         let codec = opt_text(options, "codec", "copy").to_lowercase();
         convert_audio(
             self.setup.ffmpeg.as_deref(),
+            &self.setup.ffmpeg_env,
             &input,
             &output,
             &codec,
@@ -1424,6 +1427,7 @@ fn cipher_of(options: &Map<String, Value>) -> Result<crypto::BlockCipher, String
 /// failed copy into `.flac` is tried once more with the FLAC encoder. Three minutes at most.
 fn convert_audio(
     ffmpeg: Option<&Path>,
+    env: &[(String, String)],
     input: &Path,
     output: &Path,
     codec: &str,
@@ -1443,6 +1447,7 @@ fn convert_audio(
         fs::remove_file(output).map_err(io_text)?;
     }
     let mut command = Command::new(ffmpeg);
+    command.envs(env.iter().map(|(name, value)| (name, value)));
     command
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(input)
@@ -1507,7 +1512,7 @@ fn convert_audio(
         let _ = fs::remove_file(output);
         // Some muxers refuse a FLAC stream copied out of MP4; FLAC to FLAC is still lossless.
         if codec == "copy" && output.to_string_lossy().to_lowercase().ends_with(".flac") {
-            return convert_audio(Some(ffmpeg), input, output, "flac", aborted);
+            return convert_audio(Some(ffmpeg), env, input, output, "flac", aborted);
         }
         let said = said.trim();
         let detail = if said.is_empty() {
@@ -2096,6 +2101,7 @@ mod tests {
             session: None,
             hooks,
             ffmpeg: None,
+            ffmpeg_env: Vec::new(),
             app_version: "0.0.1".into(),
         })
     }
@@ -2646,6 +2652,50 @@ mod tests {
             host.call("callback", vec![]).unwrap_err(),
             "Unsupported host API: callback"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A stand-in for FFmpeg that writes the value of `MORNYE_FFMPEG_ENV` into the file it is asked to make (its last
+    /// argument).
+    fn fake_ffmpeg(dir: &Path) -> PathBuf {
+        #[cfg(windows)]
+        {
+            let script = dir.join("fake-ffmpeg.bat");
+            fs::write(
+                &script,
+                "@echo off\r\nfor %%a in (%*) do set \"last=%%a\"\r\n<nul set /p=\"%MORNYE_FFMPEG_ENV%\">\"%last%\"\r\nexit /b 0\r\n",
+            )
+            .unwrap();
+            script
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let script = dir.join("fake-ffmpeg.sh");
+            fs::write(
+                &script,
+                "#!/bin/sh\nfor last; do :; done\nprintf '%s' \"$MORNYE_FFMPEG_ENV\" > \"$last\"\n",
+            )
+            .unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+            script
+        }
+    }
+
+    #[test]
+    fn ffmpeg_is_started_with_the_variables_it_is_given() {
+        let dir = scratch();
+        let ffmpeg = fake_ffmpeg(&dir);
+        let input = dir.join("in.m4a");
+        fs::write(&input, b"audio").unwrap();
+        let output = dir.join("out.m4a");
+        let env = vec![("MORNYE_FFMPEG_ENV".to_string(), "found-the-libs".to_string())];
+        convert_audio(Some(&ffmpeg), &env, &input, &output, "copy", &|| false).unwrap();
+        assert_eq!(fs::read_to_string(&output).unwrap().trim(), "found-the-libs");
+        // Without variables, the process's own are all there is.
+        let _ = fs::remove_file(&output);
+        convert_audio(Some(&ffmpeg), &[], &input, &output, "copy", &|| false).ok();
+        assert_ne!(fs::read_to_string(&output).unwrap_or_default().trim(), "found-the-libs");
         let _ = fs::remove_dir_all(&dir);
     }
 
