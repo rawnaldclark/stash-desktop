@@ -709,16 +709,27 @@ fn a_play_counts_once_half_the_track_was_really_played() {
     let Some(library) = library() else { return };
     let dir = scratch("player-plays");
     let (a, b, c) = (dir.join("a.wav"), dir.join("b.wav"), dir.join("c.wav"));
-    for path in [&a, &b, &c] {
-        write_wav(path, RATE, &signal(RATE as usize * 3 / 2)); // 1.5 s: half is 0.75 s
+    // The player looks at what is heard about four times a second, and a moment cut short by a pause or a track's end is
+    // not counted: a play counts up to half a second after its half was heard. The tracks that are to count are long
+    // enough that the count always comes well before their end, however busy the computer.
+    for path in [&a, &c] {
+        write_wav(path, RATE, &signal(RATE as usize * 3)); // 3 s: half is 1.5 s
     }
-    let counted: Arc<Mutex<Vec<(String, i64)>>> = Arc::new(Mutex::new(Vec::new()));
+    write_wav(&b, RATE, &signal(RATE as usize * 3 / 2)); // 1.5 s: half is 0.75 s
+    let now_ms = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    };
+    // Each play told of: the track, the time it started, and when it was told.
+    let counted: Arc<Mutex<Vec<(String, i64, i64)>>> = Arc::new(Mutex::new(Vec::new()));
     let told = Arc::clone(&counted);
     let settings = Settings {
         on_play: Some(Arc::new(move |item: &QueueItem, started_at_ms| {
             told.lock()
                 .unwrap()
-                .push((item.title.clone(), started_at_ms))
+                .push((item.title.clone(), started_at_ms, now_ms()))
         })),
         // The rule's floor of 30 s would leave nothing to count in a test: here half the track decides.
         counts_between_seconds: (0.2, 240.0),
@@ -730,13 +741,10 @@ fn a_play_counts_once_half_the_track_was_really_played() {
             .lock()
             .unwrap()
             .iter()
-            .map(|(title, _)| title.clone())
+            .map(|(title, _, _)| title.clone())
             .collect::<Vec<_>>()
     };
-    let before = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
+    let before = now_ms();
 
     player
         .play(vec![
@@ -748,9 +756,10 @@ fn a_play_counts_once_half_the_track_was_really_played() {
     until(&player, "the first track playing", |s| {
         s.status == "playing" && s.index == Some(0) && s.position_ms > 100
     });
-    // Paused, time passes but nothing is heard: the play does not count.
+    // Paused, time passes but nothing is heard: the play does not count. The pause is longer than the track's half, so
+    // a pause counted as heard would have counted it.
     player.set_paused(true).unwrap();
-    std::thread::sleep(Duration::from_millis(1100));
+    std::thread::sleep(Duration::from_millis(2000));
     assert_eq!(titles(), Vec::<String>::new());
     player.set_paused(false).unwrap();
     // Played past its half, it counts, once, with the time it started.
@@ -758,10 +767,14 @@ fn a_play_counts_once_half_the_track_was_really_played() {
         s.index == Some(1) && s.status == "playing"
     });
     assert_eq!(titles(), ["One"]);
-    let started = counted.lock().unwrap()[0].1;
+    // Stamped with its start, not with when it counted: it counted once half of it (1.5 s) had been heard, and the
+    // 2 s pause before that, so well after it started.
+    let (_, started, told_at) = counted.lock().unwrap()[0].clone();
     assert!(
-        (before..before + 1_500).contains(&started),
-        "the play is stamped with its start, not with when it counted"
+        started >= before && told_at - started >= 3_000,
+        "the play is stamped with its start ({} ms after play), not with when it counted ({} ms after play)",
+        started - before,
+        told_at - before
     );
     // Skipped before its half, the second does not count; the third, played through, does.
     player.next().unwrap();
