@@ -7,9 +7,11 @@
 //!
 //! What it keeps that `prepare` does not:
 //! - A file being played is never deleted under its reader. A finished file is opened once and read with
-//!   `read_at` through that handle ([`WholeFile`]), shared by every job that plays it; a cached song is evicted only
-//!   when no job holds it and nobody read it lately, and the folder is removed after the last handle is dropped
-//!   where the platform allows.
+//!   `read_at` through that handle ([`WholeFile`]), shared by every job that plays it. A cached song is evicted only
+//!   when no job holds it and nobody read it lately. A song a job still holds can also be dropped from the cache (its
+//!   extension's settings changed, [`Player::forget_ready`]): its folder is then removed at once, and the job goes on
+//!   reading through the handle it already has (the path is unlinked while the open file stays readable; on Windows
+//!   std opens files with delete sharing, so the removal does not fail).
 //! - Two downloads of one song do not delete each other's file: the second finds the first's entry and uses it.
 //! - The cache and the files kept for callers are limited in bytes as well as in songs; the cache lives in a folder of
 //!   its own (on Android, the cache directory: Android may clear it).
@@ -47,7 +49,8 @@ pub struct PlayConfig {
     pub ready_dir: PathBuf,
     /// The songs kept to play again (the oldest go first).
     pub ready_songs: usize,
-    /// The most bytes the cache and the files kept for callers may hold together.
+    /// The most bytes the cache and the files kept for callers may hold together. Downloads still coming in (at most
+    /// [`PlayConfig::max_downloads`], in the store's `work/` folder) are not counted: they are added when they finish.
     pub ready_bytes: u64,
     /// How many songs download at once; the rest wait (`queued`).
     pub max_downloads: usize,
@@ -283,6 +286,14 @@ struct WholeState {
     kept: Option<Downloaded>,
 }
 
+/// What settling a finished download came to.
+struct Settled {
+    file: Arc<WholeFile>,
+    kept: Option<Downloaded>,
+    info: Value,
+    quality: Option<String>,
+}
+
 #[derive(Default)]
 struct JobState {
     stage: Option<String>,
@@ -309,6 +320,9 @@ struct Job {
     changed: Condvar,
     /// What the download handed over and is not in a job's state yet: cleaned up if the thread panics.
     orphan: Mutex<Option<Downloaded>>,
+    /// The extension's generation when the job started: a [`Player::forget_ready`] since then means what it brings
+    /// is not to be cached.
+    generation: u64,
 }
 
 impl Job {
@@ -340,6 +354,16 @@ impl Job {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
+    }
+
+    /// A job that ended and was not used for `idle`, and holds nothing a caller asked to keep: a song played from the
+    /// cache, or a job that failed (it has no file).
+    fn evictable(&self, idle: Duration) -> bool {
+        let Some(unused) = self.idle() else {
+            return false;
+        };
+        let has_kept_file = lock(&self.state).whole.as_ref().is_some_and(|w| w.kept.is_some());
+        unused >= idle && (self.for_playback || !has_kept_file)
     }
 
     /// Releases what the job owns (the work folder of a kept file).
@@ -413,6 +437,9 @@ impl Job {
             out.sample_rate = rate;
             out.bit_depth = depth;
             out.duration_ms = self.known_ms;
+        } else if state.total > 0 {
+            // Coming in as a file that is not played as it arrives: its length, once the server said it.
+            out.total = Some(state.total);
         }
         out
     }
@@ -430,6 +457,8 @@ pub struct Player {
     gate: Gate,
     made: AtomicU64,
     closed: AtomicBool,
+    /// Per extension, how many times its songs were forgotten ([`Player::forget_ready`]).
+    generations: Mutex<HashMap<String, u64>>,
 }
 
 impl Player {
@@ -463,7 +492,12 @@ impl Player {
             ready: Mutex::default(),
             made: AtomicU64::new(0),
             closed: AtomicBool::new(false),
+            generations: Mutex::default(),
         })
+    }
+
+    fn generation(&self, key: &str) -> u64 {
+        lock(&self.generations).get(key).copied().unwrap_or(0)
     }
 
     fn token(&self) -> String {
@@ -517,6 +551,8 @@ impl Player {
     pub fn forget_ready(&self, key: &str) {
         let prefix = format!("{key}\n");
         let mut ready = lock(&self.ready);
+        // Under the cache's lock: a download of this extension that settles after this is told it is stale.
+        *lock(&self.generations).entry(key.to_string()).or_insert(0) += 1;
         let mut go = Vec::new();
         let mut at = 0;
         while at < ready.len() {
@@ -554,6 +590,7 @@ impl Player {
             state: Mutex::default(),
             changed: Condvar::new(),
             orphan: Mutex::new(None),
+            generation: self.generation(key),
         });
         let token = self.token();
 
@@ -565,9 +602,7 @@ impl Player {
             while jobs.len() >= self.config.jobs_most {
                 let victim = jobs
                     .iter()
-                    .filter(|(_, j)| {
-                        j.for_playback && j.idle().is_some_and(|idle| idle >= self.config.idle)
-                    })
+                    .filter(|(_, j)| j.evictable(self.config.idle))
                     .min_by_key(|(_, j)| j.made)
                     .map(|(t, _)| t.clone());
                 match victim.and_then(|t| jobs.remove(&t)) {
@@ -650,12 +685,14 @@ impl Player {
         let transfer: Arc<dyn Fn(&Transfer) + Send + Sync> = {
             let job = Arc::clone(job);
             Arc::new(move |t: &Transfer| {
+                let mut state = lock(&job.state);
+                state.written = t.written;
+                if t.total > 0 {
+                    state.total = t.total;
+                }
                 if t.total == 0 || !live::playable_name(&t.file) {
                     return;
                 }
-                let mut state = lock(&job.state);
-                state.written = t.written;
-                state.total = t.total;
                 if let Some((growing, _)) = &state.growing {
                     growing.wrote(t.written);
                     return;
@@ -794,16 +831,23 @@ impl Player {
             ));
             return;
         }
-        let info = downloaded.info.clone();
-        let quality = Some(downloaded.quality.clone());
+        let mut info = downloaded.info.clone();
+        let mut quality = Some(downloaded.quality.clone());
         let song = format!("{}\n{}", job.key, job.id);
 
+        // A song to play goes to the cache (unless its extension was forgotten meanwhile); a song to keep stays in its
+        // work folder, owned by the job.
         let settled = if job.for_playback {
-            self.settle_in_cache(&song, &downloaded, &info, &quality)
+            self.settle_in_cache(&song, job.generation, &downloaded, &info, &quality)
         } else {
-            WholeFile::open(downloaded.file.clone()).map(|file| (file, Some(downloaded.clone())))
+            WholeFile::open(downloaded.file.clone()).map(|file| Settled {
+                file,
+                kept: Some(downloaded.clone()),
+                info: info.clone(),
+                quality: quality.clone(),
+            })
         };
-        let (file, kept) = match settled {
+        let settled = match settled {
             Ok(settled) => settled,
             Err(e) => {
                 end(false);
@@ -813,33 +857,57 @@ impl Player {
                 return;
             }
         };
+        // A second download of the same song reports the first one's file, not its own.
+        info = settled.info;
+        quality = settled.quality;
+        let (file, kept) = (settled.file, settled.kept);
+        let kept_to_clean = kept.clone();
+        let mut let_go = false;
         job.update(|s| {
+            // Released between the check above and now: the caller wants nothing; this must clean up, since
+            // `release` found no file to take.
+            if job.released.load(Ordering::SeqCst) {
+                let_go = true;
+                return;
+            }
             s.stage = Some("ready".into());
             s.percent = Some(100.0);
             s.finished = true;
             s.finished_at = Some(Instant::now());
             s.whole = Some(WholeState {
-                file,
+                file: Arc::clone(&file),
                 info,
                 quality,
                 kept,
             });
         });
         lock(&job.orphan).take();
+        if let_go {
+            end(false);
+            drop(file);
+            if let Some(kept) = kept_to_clean {
+                kept.cleanup();
+            }
+            job.fail(Trouble::Failed("The download was cancelled".into()));
+            return;
+        }
         // Readers of the growing file now read the whole one; the ones waiting inside it are let go.
         end(true);
         self.trim();
     }
 
     /// Moves a song downloaded for playing into the cache folder, or finds the one a download of the same song put
-    /// there first and drops this one. The file is opened once; the work folder goes.
+    /// there first and drops this one (the job then reports that one's file). The file is opened once; the work folder
+    /// goes. When the extension was forgotten since the job started (`generation` differs), nothing is cached: the job
+    /// keeps the file in its folder.
     fn settle_in_cache(
         &self,
         song: &str,
+        generation: u64,
         downloaded: &Downloaded,
         info: &Value,
         quality: &Option<String>,
-    ) -> std::io::Result<(Arc<WholeFile>, Option<Downloaded>)> {
+    ) -> std::io::Result<Settled> {
         let folder = self.config.ready_dir.join(unique());
         std::fs::create_dir_all(&folder)?;
         let name = downloaded
@@ -856,21 +924,48 @@ impl Player {
                 (downloaded.file.clone(), downloaded.work.clone(), true)
             }
         };
-        let file = WholeFile::open(path)?;
+        let file = WholeFile::open(path.clone())?;
+        let key = song.split('\n').next().unwrap_or_default();
         let mut ready = lock(&self.ready);
+        if self.generation(key) != generation {
+            // Forgotten while it downloaded: not for the cache. The job owns the folder now.
+            drop(ready);
+            let kept = Downloaded {
+                file: path,
+                work: folder,
+                metadata: downloaded.metadata.clone(),
+                info: downloaded.info.clone(),
+                decryption_key: None,
+                quality: downloaded.quality.clone(),
+            };
+            if !in_place {
+                downloaded.cleanup();
+            }
+            return Ok(Settled {
+                file,
+                kept: Some(kept),
+                info: info.clone(),
+                quality: quality.clone(),
+            });
+        }
         if let Some(existing) = ready
             .iter()
             .find(|r| r.song == song && r.whole.path.is_file())
         {
-            // A second download of the same song: the first one's file stays.
-            let kept = Arc::clone(&existing.whole);
+            // A second download of the same song: the first one's file stays, and is what this job reports.
+            let settled = Settled {
+                file: Arc::clone(&existing.whole),
+                kept: None,
+                info: existing.info.clone(),
+                quality: existing.quality.clone(),
+            };
             drop(ready);
             drop(file);
             let _ = std::fs::remove_dir_all(&folder);
             if !in_place {
                 downloaded.cleanup();
             }
-            return Ok((kept, None));
+            return Ok(settled);
         }
         ready.push_back(Ready {
             song: song.to_string(),
@@ -883,7 +978,12 @@ impl Player {
         if !in_place {
             downloaded.cleanup();
         }
-        Ok((file, None))
+        Ok(Settled {
+            file,
+            kept: None,
+            info: info.clone(),
+            quality: quality.clone(),
+        })
     }
 
     /// How a job stands.
@@ -1301,7 +1401,14 @@ mod tests {
         };
         let player = Player::with_downloader(packages, downloader, config(&scratch));
         let started = player.start("k", "1", opts()).unwrap();
-        thread::sleep(Duration::from_millis(100));
+        // Release only once the extension is under way (it has made its work folder).
+        for _ in 0..500 {
+            if lock(&work_seen).is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(lock(&work_seen).is_some(), "the download never started");
         player.release(&started.token);
         for _ in 0..200 {
             if finished.load(Ordering::SeqCst) {
@@ -1400,8 +1507,13 @@ mod tests {
         let first = player.start("k", "a", opts()).unwrap();
         let second = player.start("k", "b", opts()).unwrap();
         thread::sleep(Duration::from_millis(200));
-        assert_eq!(player.status(&second.token).unwrap().stage.as_deref(), Some("queued"));
-        assert_ne!(player.status(&first.token).unwrap().stage.as_deref(), Some("queued"));
+        // One slot: exactly one of the two is waiting for it (which one got it first is up to the threads).
+        let stages: Vec<Option<String>> = [&first.token, &second.token]
+            .iter()
+            .map(|t| player.status(t).unwrap().stage)
+            .collect();
+        let queued = stages.iter().filter(|s| s.as_deref() == Some("queued")).count();
+        assert_eq!(queued, 1, "{stages:?}");
         open.store(true, Ordering::SeqCst);
         assert!(wait_finished(&player, &first.token).done);
         assert!(wait_finished(&player, &second.token).done);
@@ -1460,5 +1572,231 @@ mod tests {
         player.forget_ready("k"); // the folder is gone, the job still holds the open file
         let mut buf = [0u8; 8];
         assert_eq!(player.read_at(&started.token, 0, &mut buf, Duration::from_secs(1)).unwrap(), Some(6));
+    }
+
+    #[test]
+    fn a_song_read_lately_survives_the_cache_trim_while_nobody_holds_it() {
+        let scratch = Scratch::new("recent");
+        let packages = packages(&scratch);
+        let mut cfg = config(&scratch);
+        cfg.ready_songs = 1;
+        cfg.idle = Duration::from_secs(3600);
+        let player = Player::with_downloader(Arc::clone(&packages), quick(Arc::clone(&packages)), cfg);
+        let a = player.start("k", "a", opts()).unwrap();
+        wait_finished(&player, &a.token);
+        let mut buf = [0u8; 8];
+        assert_eq!(player.read_at(&a.token, 0, &mut buf, Duration::from_secs(1)).unwrap(), Some(6));
+        // Nobody holds it any more, but it was just read: it stays when the next song makes the cache too big.
+        player.release(&a.token);
+        let b = player.start("k", "b", opts()).unwrap();
+        wait_finished(&player, &b.token);
+        let songs: Vec<String> = lock(&player.ready).iter().map(|r| r.song.clone()).collect();
+        assert_eq!(songs, vec!["k\na".to_string(), "k\nb".to_string()]);
+    }
+
+    #[test]
+    fn a_failed_job_that_kept_nothing_makes_room_like_any_idle_one() {
+        let scratch = Scratch::new("failed-room");
+        let packages = packages(&scratch);
+        let downloader: Downloader = Arc::new(|_k, _i, _r| Err(Trouble::Failed("no".into())));
+        let mut cfg = config(&scratch);
+        cfg.jobs_most = 2;
+        let player = Player::with_downloader(packages, downloader, cfg);
+        for id in ["1", "2", "3", "4"] {
+            // Not for playback: it still has no file, so it is not held for a caller.
+            let started = player
+                .start("k", id, StartOptions { quality: None, for_playback: false })
+                .unwrap();
+            wait_finished(&player, &started.token);
+        }
+        assert!(lock(&player.jobs).len() <= 2);
+    }
+
+    #[test]
+    fn cancelling_a_queued_job_never_runs_its_download() {
+        let scratch = Scratch::new("cancel-queued");
+        let packages = packages(&scratch);
+        let pk = Arc::clone(&packages);
+        let open = Arc::new(AtomicBool::new(false));
+        let ran: Arc<Mutex<Vec<String>>> = Arc::default();
+        let downloader: Downloader = {
+            let (open, ran) = (Arc::clone(&open), Arc::clone(&ran));
+            Arc::new(move |_k, id, _request| {
+                lock(&ran).push(id.to_string());
+                while !open.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Ok(song_file(&pk, "audio.m4a", id.as_bytes()))
+            })
+        };
+        let mut cfg = config(&scratch);
+        cfg.max_downloads = 1;
+        let player = Player::with_downloader(packages, downloader, cfg);
+        let first = player.start("k", "a", opts()).unwrap();
+        // The first holds the slot before the second is asked for.
+        for _ in 0..500 {
+            if !lock(&ran).is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let second = player.start("k", "b", opts()).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(player.status(&second.token).unwrap().stage.as_deref(), Some("queued"));
+        player.cancel(&second.token);
+        let ended = wait_finished(&player, &second.token);
+        assert!(!ended.done);
+        assert!(ended.failure.unwrap().message().contains("cancelled"));
+        open.store(true, Ordering::SeqCst);
+        assert!(wait_finished(&player, &first.token).done);
+        assert_eq!(*lock(&ran), vec!["a".to_string()], "the cancelled song's download never started");
+    }
+
+    #[test]
+    fn releasing_at_any_moment_leaves_no_work_folder_behind() {
+        // A release lands before, during or after the download settles: whichever, what the job owned is gone.
+        let scratch = Scratch::new("release-race");
+        let packages = packages(&scratch);
+        let pk = Arc::clone(&packages);
+        let downloader: Downloader = Arc::new(move |_k, id, _request| {
+            thread::sleep(Duration::from_millis(3));
+            Ok(song_file(&pk, "audio.m4a", id.as_bytes()))
+        });
+        let player = Player::with_downloader(Arc::clone(&packages), downloader, config(&scratch));
+        for round in 0..40u64 {
+            let started = player
+                .start("k", &format!("kept{round}"), StartOptions { quality: None, for_playback: false })
+                .unwrap();
+            thread::sleep(Duration::from_micros(round * 150));
+            player.release(&started.token);
+        }
+        // Let every download thread end, then look at the store's work folder.
+        thread::sleep(Duration::from_millis(500));
+        let work = scratch.0.join("store").join("work");
+        let left = std::fs::read_dir(&work).map(|d| d.count()).unwrap_or(0);
+        assert_eq!(left, 0, "work folders left behind");
+    }
+
+    #[test]
+    fn a_song_forgotten_while_it_downloads_is_not_cached_but_still_plays() {
+        let scratch = Scratch::new("stale");
+        let packages = packages(&scratch);
+        let pk = Arc::clone(&packages);
+        let open = Arc::new(AtomicBool::new(false));
+        let downloader: Downloader = {
+            let open = Arc::clone(&open);
+            Arc::new(move |_k, _i, _request| {
+                while !open.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Ok(song_file(&pk, "audio.m4a", b"stale?"))
+            })
+        };
+        let player = Player::with_downloader(packages, downloader, config(&scratch));
+        let started = player.start("k", "1", opts()).unwrap();
+        // Its settings change meanwhile: what it brings was made under the old ones.
+        player.forget_ready("k");
+        open.store(true, Ordering::SeqCst);
+        let done = wait_finished(&player, &started.token);
+        assert!(done.done, "{done:?}");
+        assert!(lock(&player.ready).is_empty(), "not cached");
+        let mut buf = [0u8; 8];
+        assert_eq!(player.read_at(&started.token, 0, &mut buf, Duration::from_secs(1)).unwrap(), Some(6));
+        let file = PathBuf::from(done.file.unwrap());
+        assert!(file.is_file());
+        player.release(&started.token);
+        assert!(!file.exists(), "the job's own folder goes with it");
+    }
+
+    #[test]
+    fn a_second_download_of_a_song_reports_the_first_ones_file_and_quality() {
+        let scratch = Scratch::new("dup-report");
+        let packages = packages(&scratch);
+        let pk = Arc::clone(&packages);
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let calls = Arc::new(AtomicU64::new(0));
+        let downloader: Downloader = {
+            let (gate, calls) = (Arc::clone(&gate), Arc::clone(&calls));
+            Arc::new(move |_k, _i, _request| {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                // Both downloads are under way before either settles.
+                let (open, cv) = &*gate;
+                let mut open = lock(open);
+                while !*open {
+                    open = cv.wait(open).unwrap();
+                }
+                drop(open);
+                let mut done = song_file(&pk, "audio.m4a", b"same");
+                // Each brings its own quality; the song kept is the first one's.
+                done.quality = format!("QUALITY{n}");
+                Ok(done)
+            })
+        };
+        let player = Player::with_downloader(packages, downloader, config(&scratch));
+        let one = player.start("k", "1", opts()).unwrap();
+        let two = player.start("k", "1", opts()).unwrap();
+        {
+            let (open, cv) = &*gate;
+            *lock(open) = true;
+            cv.notify_all();
+        }
+        let first = wait_finished(&player, &one.token);
+        let second = wait_finished(&player, &two.token);
+        assert!(first.done && second.done);
+        assert_eq!(first.file, second.file, "one file for the song");
+        assert_eq!(first.quality, second.quality, "the quality of the file that is kept");
+        assert_eq!(lock(&player.ready).len(), 1);
+    }
+
+    #[test]
+    fn a_download_that_is_not_played_as_it_comes_in_still_says_its_length() {
+        let scratch = Scratch::new("length");
+        let packages = packages(&scratch);
+        let pk = Arc::clone(&packages);
+        let open = Arc::new(AtomicBool::new(false));
+        let downloader: Downloader = {
+            let open = Arc::clone(&open);
+            Arc::new(move |_k, _i, request| {
+                let work = pk.work_folder().unwrap();
+                let transfer = request.transfer.clone().unwrap();
+                transfer(&Transfer {
+                    part: work.join("audio.ogg.part"),
+                    file: work.join("audio.ogg"),
+                    total: 1000,
+                    written: 100,
+                    done: false,
+                });
+                while !open.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                let file = work.join("audio.ogg");
+                std::fs::write(&file, b"ogg").unwrap();
+                Ok(Downloaded {
+                    file,
+                    work,
+                    metadata: json!({}),
+                    info: json!({ "codec": "opus" }),
+                    decryption_key: None,
+                    quality: "HIGH".into(),
+                })
+            })
+        };
+        let player = Player::with_downloader(packages, downloader, config(&scratch));
+        let started = player.start("k", "1", opts()).unwrap();
+        let mut seen = None;
+        for _ in 0..200 {
+            let status = player.status(&started.token).unwrap();
+            if status.total.is_some() {
+                seen = Some(status);
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let seen = seen.expect("the length is said while it comes in");
+        assert_eq!(seen.total, Some(1000));
+        assert_eq!(seen.written, 100);
+        assert!(!seen.playable, "an ogg file is not played as it arrives");
+        open.store(true, Ordering::SeqCst);
+        wait_finished(&player, &started.token);
     }
 }
