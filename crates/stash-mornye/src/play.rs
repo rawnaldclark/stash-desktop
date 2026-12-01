@@ -226,10 +226,23 @@ struct Ready {
     /// The folder to remove when it goes.
     folder: PathBuf,
     info: Value,
+    /// The quality option the file was downloaded at, as the extension reported it.
     quality: Option<String>,
+    /// The quality option that was asked for (`None`: the extension's own choice).
+    requested: Option<String>,
 }
 
 impl Ready {
+    /// Whether this cached file is what a request for `asked` wants: any file when no quality is named, else a file
+    /// that was asked for at it, or came out at it. The cache is keyed by song AND quality, so a Hi-Res request is never
+    /// answered with a CD file that was cached by an earlier play of the same song.
+    fn serves(&self, asked: &Option<String>) -> bool {
+        match asked {
+            None => true,
+            Some(q) => self.requested.as_ref() == Some(q) || self.quality.as_ref() == Some(q),
+        }
+    }
+
     fn discard(self) {
         let folder = self.folder.clone();
         drop(self);
@@ -239,39 +252,84 @@ impl Ready {
 
 // ---- the slots -----------------------------------------------------------------------------------------------
 
-/// How many downloads run at once.
+/// How many downloads run at once, and who gets a slot first: a song being played goes before a song being kept, and
+/// songs being kept never hold the last slot, so a play never waits behind a queue of kept songs.
 struct Gate {
-    free: Mutex<usize>,
+    slots: Mutex<Slots>,
     freed: Condvar,
+    /// Songs being kept that may download at once: one less than the slots (at least one).
+    keeps_most: usize,
 }
 
-struct Permit<'a>(&'a Gate);
+struct Slots {
+    free: usize,
+    /// Plays waiting for a slot: while there is one, no keep takes a free slot.
+    plays_waiting: usize,
+    keeps_running: usize,
+}
+
+struct Permit<'a> {
+    gate: &'a Gate,
+    keep: bool,
+}
 
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        *lock(&self.0.free) += 1;
-        self.0.freed.notify_one();
+        let mut slots = lock(&self.gate.slots);
+        slots.free += 1;
+        if self.keep {
+            slots.keeps_running = slots.keeps_running.saturating_sub(1);
+        }
+        drop(slots);
+        self.gate.freed.notify_all();
     }
 }
 
 impl Gate {
-    /// Waits for a slot; `None` when `cancel` is set first.
-    fn acquire(&self, cancel: &AtomicBool) -> Option<Permit<'_>> {
-        let mut free = lock(&self.free);
-        loop {
+    fn new(max_downloads: usize) -> Gate {
+        let max = max_downloads.max(1);
+        Gate {
+            slots: Mutex::new(Slots { free: max, plays_waiting: 0, keeps_running: 0 }),
+            freed: Condvar::new(),
+            keeps_most: max.saturating_sub(1).max(1),
+        }
+    }
+
+    /// Waits for a slot; `None` when `cancel` is set first. A play (`for_playback`) takes any free slot; a keep waits
+    /// while a play waits and while [`Gate::keeps_most`] keeps are running.
+    fn acquire(&self, cancel: &AtomicBool, for_playback: bool) -> Option<Permit<'_>> {
+        let mut slots = lock(&self.slots);
+        if for_playback {
+            slots.plays_waiting += 1;
+        }
+        let permit = loop {
             if cancel.load(Ordering::SeqCst) {
-                return None;
+                break None;
             }
-            if *free > 0 {
-                *free -= 1;
-                return Some(Permit(self));
+            if slots.free > 0 {
+                if for_playback {
+                    slots.free -= 1;
+                    break Some(Permit { gate: self, keep: false });
+                }
+                if slots.plays_waiting == 0 && slots.keeps_running < self.keeps_most {
+                    slots.free -= 1;
+                    slots.keeps_running += 1;
+                    break Some(Permit { gate: self, keep: true });
+                }
             }
-            free = self
+            slots = self
                 .freed
-                .wait_timeout(free, Duration::from_millis(100))
+                .wait_timeout(slots, Duration::from_millis(100))
                 .map(|(guard, _)| guard)
                 .unwrap_or_else(|poisoned| poisoned.into_inner().0);
+        };
+        if for_playback {
+            slots.plays_waiting = slots.plays_waiting.saturating_sub(1);
         }
+        drop(slots);
+        // A keep that was held back by this play may go now.
+        self.freed.notify_all();
+        permit
     }
 }
 
@@ -312,6 +370,8 @@ struct Job {
     key: String,
     id: String,
     for_playback: bool,
+    /// The quality option asked for (`None`: the extension's own choice).
+    requested: Option<String>,
     known_ms: Option<u64>,
     cancel: Arc<AtomicBool>,
     released: AtomicBool,
@@ -481,10 +541,7 @@ impl Player {
         let _ = std::fs::remove_dir_all(&config.ready_dir);
         let _ = std::fs::create_dir_all(&config.ready_dir);
         Arc::new(Player {
-            gate: Gate {
-                free: Mutex::new(config.max_downloads.max(1)),
-                freed: Condvar::new(),
-            },
+            gate: Gate::new(config.max_downloads),
             packages,
             downloader,
             config,
@@ -583,6 +640,7 @@ impl Player {
             key: key.to_string(),
             id: id.to_string(),
             for_playback: options.for_playback,
+            requested: options.quality.clone(),
             known_ms: remembered.as_ref().and_then(|t| t.duration_ms),
             cancel: Arc::new(AtomicBool::new(false)),
             released: AtomicBool::new(false),
@@ -622,7 +680,7 @@ impl Player {
         if options.for_playback {
             let hit = lock(&self.ready)
                 .iter()
-                .find(|r| r.song == song && r.whole.path.is_file())
+                .find(|r| r.song == song && r.serves(&options.quality) && r.whole.path.is_file())
                 .map(|r| (Arc::clone(&r.whole), r.info.clone(), r.quality.clone()));
             if let Some((file, info, quality)) = hit {
                 job.update(|s| {
@@ -772,7 +830,7 @@ impl Player {
     /// failure.
     fn run(&self, job: &Arc<Job>, request: DownloadRequest) {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let Some(_slot) = self.gate.acquire(&job.cancel) else {
+            let Some(_slot) = self.gate.acquire(&job.cancel, job.for_playback) else {
                 job.fail(Trouble::Failed("The download was cancelled".into()));
                 return;
             };
@@ -842,7 +900,7 @@ impl Player {
         // A song to play goes to the cache (unless its extension was forgotten meanwhile); a song to keep stays in its
         // work folder, owned by the job.
         let settled = if job.for_playback {
-            self.settle_in_cache(&song, job.generation, &downloaded, &info, &quality)
+            self.settle_in_cache(&song, job.generation, &downloaded, &info, &quality, &job.requested)
         } else {
             WholeFile::open(downloaded.file.clone()).map(|file| Settled {
                 file,
@@ -911,6 +969,7 @@ impl Player {
         downloaded: &Downloaded,
         info: &Value,
         quality: &Option<String>,
+        requested: &Option<String>,
     ) -> std::io::Result<Settled> {
         let folder = self.config.ready_dir.join(unique());
         std::fs::create_dir_all(&folder)?;
@@ -952,9 +1011,10 @@ impl Player {
                 quality: quality.clone(),
             });
         }
+        // A second download of the same song asked for at the same quality. Another quality is another file: both are kept.
         if let Some(existing) = ready
             .iter()
-            .find(|r| r.song == song && r.whole.path.is_file())
+            .find(|r| r.song == song && r.requested == *requested && r.whole.path.is_file())
         {
             // A second download of the same song: the first one's file stays, and is what this job reports.
             let settled = Settled {
@@ -977,6 +1037,7 @@ impl Player {
             folder,
             info: info.clone(),
             quality: quality.clone(),
+            requested: requested.clone(),
         });
         drop(ready);
         if !in_place {
@@ -1818,5 +1879,156 @@ mod tests {
         assert!(!seen.playable, "an ogg file is not played as it arrives");
         open.store(true, Ordering::SeqCst);
         wait_finished(&player, &started.token);
+    }
+
+    /// A downloader that answers at the quality it is asked for, counting its downloads.
+    fn by_quality(packages: Arc<Packages>, calls: Arc<AtomicU64>) -> Downloader {
+        Arc::new(move |_k, _i, request| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let quality = request.quality.clone().unwrap_or_else(|| "BEST".into());
+            let mut done = song_file(&packages, "audio.m4a", quality.as_bytes());
+            done.quality = quality;
+            Ok(done)
+        })
+    }
+
+    fn asking(quality: Option<&str>) -> StartOptions {
+        StartOptions { quality: quality.map(str::to_string), for_playback: true }
+    }
+
+    #[test]
+    fn the_cache_is_keyed_by_song_and_quality() {
+        let scratch = Scratch::new("quality");
+        let packages = packages(&scratch);
+        let calls = Arc::new(AtomicU64::new(0));
+        let player = Player::with_downloader(Arc::clone(&packages), by_quality(Arc::clone(&packages), Arc::clone(&calls)), config(&scratch));
+        let cd = player.start("k", "1", asking(Some("CD"))).unwrap();
+        assert_eq!(wait_finished(&player, &cd.token).quality.as_deref(), Some("CD"));
+        // The same quality again is a hit, with no download.
+        let again = player.start("k", "1", asking(Some("CD"))).unwrap();
+        assert!(again.done);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // Hi-Res is NOT answered with the CD file: it is downloaded, and both are kept.
+        let hires = player.start("k", "1", asking(Some("HIRES"))).unwrap();
+        let done = wait_finished(&player, &hires.token);
+        assert_eq!(done.quality.as_deref(), Some("HIRES"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(lock(&player.ready).len(), 2);
+        // Asking for no quality in particular takes what is there.
+        let any = player.start("k", "1", asking(None)).unwrap();
+        assert!(any.done);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        // Each quality is a hit of its own afterwards.
+        assert!(player.start("k", "1", asking(Some("HIRES"))).unwrap().done);
+        assert!(player.start("k", "1", asking(Some("CD"))).unwrap().done);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// A downloader that blocks until the test opens its gate, noting the songs it began.
+    fn blocking(packages: Arc<Packages>, begun: Arc<Mutex<Vec<String>>>, open: Arc<(Mutex<bool>, Condvar)>) -> Downloader {
+        Arc::new(move |_k, id, _request| {
+            lock(&begun).push(id.to_string());
+            let (flag, cv) = &*open;
+            let mut flag = lock(flag);
+            while !*flag {
+                flag = cv.wait(flag).unwrap();
+            }
+            drop(flag);
+            Ok(song_file(&packages, "audio.m4a", id.as_bytes()))
+        })
+    }
+
+    fn keeping() -> StartOptions {
+        StartOptions { quality: None, for_playback: false }
+    }
+
+    fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
+        for _ in 0..300 {
+            if check() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("never: {what}");
+    }
+
+    #[test]
+    fn songs_being_kept_never_hold_the_last_slot_so_a_play_starts_at_once() {
+        let scratch = Scratch::new("keeps-cap");
+        let packages = packages(&scratch);
+        let begun = Arc::new(Mutex::new(Vec::new()));
+        let open = Arc::new((Mutex::new(false), Condvar::new()));
+        let mut cfg = config(&scratch);
+        cfg.max_downloads = 3;
+        let player = Player::with_downloader(Arc::clone(&packages), blocking(Arc::clone(&packages), Arc::clone(&begun), Arc::clone(&open)), cfg);
+        // Four songs to keep: only two (slots - 1) run; the others queue though a slot is free.
+        let kept: Vec<_> = (1..=4).map(|n| player.start("k", &format!("keep{n}"), keeping()).unwrap()).collect();
+        wait_for("two keeps began", || lock(&begun).len() == 2);
+        thread::sleep(Duration::from_millis(250));
+        assert_eq!(lock(&begun).len(), 2, "a third keep took the last slot");
+        // A play begins at once.
+        let play = player.start("k", "play", opts()).unwrap();
+        wait_for("the play began", || lock(&begun).iter().any(|id| id == "play"));
+        let _ = (&kept, &play);
+        // Let everything go.
+        {
+            let (flag, cv) = &*open;
+            *lock(flag) = true;
+            cv.notify_all();
+        }
+        for t in kept.iter().chain([&play]) {
+            wait_finished(&player, &t.token);
+        }
+    }
+
+    #[test]
+    fn a_waiting_play_goes_before_a_waiting_keep() {
+        let scratch = Scratch::new("play-first");
+        let packages = packages(&scratch);
+        let begun = Arc::new(Mutex::new(Vec::new()));
+        let open = Arc::new((Mutex::new(false), Condvar::new()));
+        let mut cfg = config(&scratch);
+        cfg.max_downloads = 1;
+        let player = Player::with_downloader(Arc::clone(&packages), blocking(Arc::clone(&packages), Arc::clone(&begun), Arc::clone(&open)), cfg);
+        // One slot, taken by a play. A keep queues first, then another play.
+        let first = player.start("k", "first", opts()).unwrap();
+        wait_for("the first began", || lock(&begun).len() == 1);
+        let keep = player.start("k", "keep", keeping()).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        let second = player.start("k", "second", opts()).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        // Free the slot: the play that came later goes ahead of the keep that came earlier.
+        {
+            let (flag, cv) = &*open;
+            *lock(flag) = true;
+            cv.notify_all();
+        }
+        for t in [&first, &second, &keep] {
+            wait_finished(&player, &t.token);
+        }
+        assert_eq!(*lock(&begun), vec!["first".to_string(), "second".to_string(), "keep".to_string()]);
+    }
+
+    #[test]
+    fn a_keep_waiting_for_a_slot_can_be_cancelled() {
+        let scratch = Scratch::new("keep-cancel");
+        let packages = packages(&scratch);
+        let begun = Arc::new(Mutex::new(Vec::new()));
+        let open = Arc::new((Mutex::new(false), Condvar::new()));
+        let mut cfg = config(&scratch);
+        cfg.max_downloads = 1;
+        let player = Player::with_downloader(Arc::clone(&packages), blocking(Arc::clone(&packages), Arc::clone(&begun), Arc::clone(&open)), cfg);
+        let held = player.start("k", "held", opts()).unwrap();
+        wait_for("the first began", || lock(&begun).len() == 1);
+        let queued = player.start("k", "queued", keeping()).unwrap();
+        player.release(&queued.token);
+        thread::sleep(Duration::from_millis(250));
+        assert_eq!(lock(&begun).len(), 1, "a released keep never began");
+        {
+            let (flag, cv) = &*open;
+            *lock(flag) = true;
+            cv.notify_all();
+        }
+        wait_finished(&player, &held.token);
     }
 }
