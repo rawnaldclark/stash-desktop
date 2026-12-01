@@ -15,7 +15,7 @@
 	let pos = $state({ x: 0, y: 0 });
 
 	const fmt = $derived(formatLabel(S.v.signal, S.v.sourceBitDepth));
-	const says = $derived(verdict(S.v.signal));
+	const says = $derived(verdict(S.v.signal, S.v.speed ?? 1));
 	const tuned = $derived(S.v.signal?.equalized && S.v.eq.describe ? `. Your equalizer: ${S.v.eq.describe}.` : '');
 	const title = $derived(fmt ? `Playing as ${fmt}${says ? ` · ${says.word}` : ''}${tuned}` : undefined);
 	const addonName = $derived.by(() => {

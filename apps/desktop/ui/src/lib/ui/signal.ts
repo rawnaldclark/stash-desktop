@@ -62,16 +62,16 @@ export const VERDICTS = {
 /**
  * The verdict beside the badge. A lossy codec is Lossy whatever happens after it. Otherwise: Resampled when the engine changes the
  * sample rate; Lossless + your EQ for a lossless codec that Stash's equalizer changes on the way; Bit-perfect when Stash has the
- * sound card alone and the samples go out untouched (same format, volume at 100, no ReplayGain, the equalizer off); Lossless for a
+ * sound card alone and the samples go out untouched (same format, volume at 100, no ReplayGain, the equalizer off, speed 1); Lossless for a
  * lossless codec that is not bit-perfect (the system's mixer is in the way, the sample format was changed, or the samples were made
- * louder or softer). The equalizer always rules out Bit-perfect: it changes the samples. Null when the codec is not known.
+ * louder or softer, or the speed is not 1: the engine changes the samples to play faster or slower). The equalizer always rules out Bit-perfect: it changes the samples. Null when the codec is not known.
  */
-export function verdict(signal: Signal | null | undefined): Verdict | null {
+export function verdict(signal: Signal | null | undefined, speed = 1): Verdict | null {
 	if (!signal) return null;
 	if (isLossy(signal.codec)) return VERDICTS.lossy;
 	if (signal.resampled) return VERDICTS.resampled;
 	if (signal.equalized && isLossless(signal.codec)) return VERDICTS.equalized;
-	if (signal.mode === 'exclusive' && !signal.converted && !signal.scaled && !signal.equalized) return VERDICTS.bitPerfect;
+	if (signal.mode === 'exclusive' && !signal.converted && !signal.scaled && !signal.equalized && speed === 1) return VERDICTS.bitPerfect;
 	if (isLossless(signal.codec)) return VERDICTS.lossless;
 	return null;
 }
@@ -121,7 +121,7 @@ export function pathRows(i: PathInput): PathRow[] {
 	if (fmt) rows.push({ label: 'Format', value: fmt.replace(' · ', ', ').replace('/', ', ') });
 	const from = origin(i.addonName ?? null, i.tier ?? null, sig, i.sourceBitDepth);
 	if (from) rows.push({ label: 'Source', value: from.text, color: from.disagrees ? VERDICTS.resampled.color : undefined });
-	const says = verdict(sig);
+	const says = verdict(sig, i.speed);
 	if (says) {
 		const to = says === VERDICTS.resampled && sig?.output.sample_rate ? ` to ${kHz(sig.output.sample_rate)}` : '';
 		rows.push({ label: 'Sound', value: `${says.word}${to}`, color: says.color });

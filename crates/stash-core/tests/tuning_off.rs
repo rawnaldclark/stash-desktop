@@ -13,11 +13,11 @@ fn a_tuning_asked_for_leaves_the_pitch_at_one_while_tuning_is_off() {
     assert!(!tuning_available());
     let Some(library) = library() else { return };
     let player = Player::start(&library, &Output::Silent).unwrap();
-    assert_eq!(player.pitch(), 1.0);
+    assert_eq!(player.pitch(), Some(1.0));
     // What a stored 432 does at startup, and a change from the window.
     for hz in [432.0, 444.0, 392.0, f64::NAN] {
         player.set_tuning(hz).unwrap();
-        assert_eq!(player.pitch(), 1.0, "after asking for {hz}");
+        assert_eq!(player.pitch(), Some(1.0), "after asking for {hz}");
         let state = player.state();
         assert_eq!(
             (state.tuning, state.tuning_available),
@@ -28,5 +28,5 @@ fn a_tuning_asked_for_leaves_the_pitch_at_one_while_tuning_is_off() {
     // Speed is untouched by all this.
     player.set_speed(1.25).unwrap();
     assert_eq!(player.state().speed, 1.25);
-    assert_eq!(player.pitch(), 1.0);
+    assert_eq!(player.pitch(), Some(1.0));
 }

@@ -52,6 +52,7 @@ fn a_kept_tuning_does_not_act_and_the_api_refuses_a_new_one() {
 
     let mut state = agent.get(&format!("{base}/api/player")).call().unwrap();
     let state: Value = state.body_mut().read_json().unwrap();
+    // `tuning` is read from mpv's own pitch, so a stored 432 that leaked into the engine at startup would show here.
     assert_eq!(state["tuning"], 440.0);
     assert_eq!(state["tuning_available"], false);
 

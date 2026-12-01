@@ -1,6 +1,7 @@
-<!-- Playback speed and Tuning, as Android's speed sheet has them: speeds from 0.25x to 2x (or any from 0.1x to 4x), and
-     the A songs are heard at (440 as recorded, 432, 444, or any from 392 to 494 Hz). Speed keeps the pitch; Tuning keeps
-     the speed. The button says what is not as recorded ("1.25x", "A432"). -->
+<!-- Playback speed, as Android's speed sheet has it: 0.25x to 2x (or any from 0.1x to 4x); the pitch is kept. The button says
+     what is not as recorded ("1.25x"). Tuning (the A songs are heard at: 440, 432, 444, or 392 to 494 Hz) is in the same panel
+     and on the button ("A432") only while the core offers it (`tuningAvailable`); it is off for the first PC release, and
+     the panel is speed alone. -->
 <script lang="ts">
 	import { player } from '../app';
 	import Icon from './Icon.svelte';
