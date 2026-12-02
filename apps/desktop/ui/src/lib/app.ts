@@ -1370,8 +1370,11 @@ const browse: BrowseAPI = {
 				topTracks: a.songs.map(tubeTrack),
 				albums: a.albums.map(tubeArtistAlbum),
 				singles: a.singles.map(tubeArtistAlbum),
-				related: a.related.map((r) => ({ id: r.id, name: r.name, ...(artOf(r.art) ? { artwork: artOf(r.art) } : {}) })),
+				related: a.related.map((r) => ({ id: r.id, name: r.name, ...(artOf(r.art) ? { artwork: artOf(r.art) } : {}), ...(r.audience ? { listenersText: r.audience } : {}) })),
 				more: { albums: a.albums_more, singles: a.singles_more, ...(a.songs_all ? { songs: a.songs_all } : {}) },
+				...(a.audience ? { listenersText: a.audience } : {}),
+				...(artOf(a.banner ?? null) ? { banner: artOf(a.banner ?? null) } : {}),
+				...(a.bio?.text ? { bio: { text: a.bio.text, ...(a.bio.credit ? { credit: a.bio.credit } : {}), ...(a.bio.credit_url ? { creditUrl: a.bio.credit_url } : {}) } } : {}),
 				...(artOf(a.art) ? { artwork: artOf(a.art) } : {})
 			};
 		}

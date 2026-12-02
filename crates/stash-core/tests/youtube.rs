@@ -884,3 +884,81 @@ fn an_artist_s_whole_discography_is_read() {
     assert_eq!((more.len(), next.as_deref()), (1, Some("next-3")));
     assert_eq!(pages::discography_more(&json!({}), "x"), (Vec::new(), None));
 }
+
+/// An artist's header as the web player's artist page needs it: the wide banner (asked for large), the square photo, the
+/// monthly audience (never subscribers), and the biography apart from its Wikipedia credit.
+#[test]
+fn an_artist_page_has_its_banner_photo_audience_and_bio() {
+    use stash_core::youtube::pages;
+    let banner = "https://lh3.googleusercontent.com/banner=w1080-h450-p-l90-rj";
+    let answer = json!({
+        "header": { "musicImmersiveHeaderRenderer": {
+            "title": { "runs": [{ "text": "Daft Punk" }] },
+            "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [
+                { "url": "https://lh3.googleusercontent.com/banner=w540-h225-p-l90-rj", "width": 540, "height": 225 },
+                { "url": banner, "width": 1080, "height": 450 }
+            ] } } },
+            "monthlyListenerCount": { "runs": [{ "text": "65.9M monthly audience" }] },
+            "subscriptionButton": { "subscribeButtonRenderer": { "subscriberCountText": { "runs": [{ "text": "9.1M" }] } } },
+            "description": { "runs": [
+                { "text": "Daft Punk were a French duo.\n\nThey formed in Paris.\n\nFrom " },
+                { "text": "Wikipedia", "navigationEndpoint": { "urlEndpoint": { "url": "https://en.wikipedia.org/wiki/Daft_Punk" } } },
+                { "text": " (" },
+                { "text": "https://en.wikipedia.org/wiki/Daft_Punk", "navigationEndpoint": { "urlEndpoint": { "url": "https://en.wikipedia.org/wiki/Daft_Punk" } } },
+                { "text": ") under Creative Commons Attribution CC-BY-SA 3.0 (" },
+                { "text": "http://creativecommons.org/licenses/b...", "navigationEndpoint": { "urlEndpoint": { "url": "http://creativecommons.org/licenses/by-sa/3.0/legalcode" } } },
+                { "text": ")" }
+            ] }
+        } },
+        "microformat": { "microformatDataRenderer": { "thumbnail": { "thumbnails": [
+            { "url": "https://lh3.googleusercontent.com/photo=w544-h544-l90-rj", "width": 544, "height": 544 }
+        ] } } }
+    });
+    let artist = pages::artist(&answer).unwrap();
+    assert_eq!(
+        artist.banner.as_deref(),
+        Some("https://lh3.googleusercontent.com/banner=w2160-h900-p-l90-rj")
+    );
+    assert_eq!(
+        artist.art.as_deref(),
+        Some("https://lh3.googleusercontent.com/photo=w1080-h1080-l90-rj")
+    );
+    assert_eq!(artist.audience.as_deref(), Some("65.9M monthly audience"));
+    let bio = artist.bio.unwrap();
+    assert_eq!(
+        bio.text,
+        "Daft Punk were a French duo.\n\nThey formed in Paris."
+    );
+    assert_eq!(
+        bio.credit.as_deref(),
+        Some("From Wikipedia under Creative Commons Attribution CC-BY-SA 3.0")
+    );
+    assert_eq!(
+        bio.credit_url.as_deref(),
+        Some("https://en.wikipedia.org/wiki/Daft_Punk")
+    );
+
+    // Only subscribers, and a square header: no audience, no banner.
+    let plain = json!({ "header": { "musicVisualHeaderRenderer": {
+        "title": { "runs": [{ "text": "Someone" }] },
+        "subtitle": { "runs": [{ "text": "237K subscribers" }] },
+        "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [
+            { "url": "https://lh3.googleusercontent.com/sq=w544-h544", "width": 544, "height": 544 }
+        ] } } }
+    } } });
+    let artist = pages::artist(&plain).unwrap();
+    assert_eq!(
+        (artist.banner, artist.audience, artist.bio),
+        (None, None, None)
+    );
+    assert!(artist.art.is_some());
+
+    // The live page's header: its banner and its monthly audience.
+    let live = pages::artist(&recorded("artist_live.json")).unwrap();
+    assert!(
+        live.banner
+            .as_deref()
+            .is_some_and(|b| b.contains("=w2160-h900"))
+    );
+    assert_eq!(live.audience.as_deref(), Some("65.9M monthly audience"));
+}

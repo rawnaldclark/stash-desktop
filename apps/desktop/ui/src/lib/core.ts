@@ -623,7 +623,7 @@ export const addonUse = (since: number) => get<{ addons: Record<string, AddonUse
 export const YOUTUBE = 'youtube';
 export type TubeSong = { id: string; title: string; artist: string; album: string | null; duration_ms: number | null; art: string | null; explicit: boolean; artist_id: string | null; album_id: string | null };
 export type TubeAlbum = { id: string; title: string; artist: string; artist_id: string | null; year: number | null; single: boolean; art: string | null };
-export type TubeArtist = { id: string; name: string; art: string | null };
+export type TubeArtist = { id: string; name: string; art: string | null; audience?: string | null };
 export type TubePlaylist = { id: string; title: string; author: string; art: string | null };
 export type TubeFound = {
 	top: { kind: 'artist'; artist: TubeArtist } | { kind: 'album'; album: TubeAlbum } | { kind: 'song'; song: TubeSong } | null;
@@ -632,7 +632,8 @@ export type TubeFound = {
 	playlists: TubePlaylist[];
 };
 export type TubeAlbumPage = TubeAlbum & { songs: TubeSong[] };
-export type TubeArtistPage = TubeArtist & { songs: TubeSong[]; albums: TubeAlbum[]; singles: TubeAlbum[]; related: TubeArtist[]; albums_more: boolean; singles_more: boolean; songs_all: string | null };
+/** `banner`: the header's wide picture; `audience`: "65.9M monthly audience"; `bio`: their biography and its credit. */
+export type TubeArtistPage = TubeArtist & { banner?: string | null; bio?: { text: string; credit: string | null; credit_url: string | null } | null; songs: TubeSong[]; albums: TubeAlbum[]; singles: TubeAlbum[]; related: TubeArtist[]; albums_more: boolean; singles_more: boolean; songs_all: string | null };
 /** All of an artist's albums or singles; `whole` false when YouTube Music gave only part of the list. */
 export type TubeDiscography = { id: string; name: string; albums: TubeAlbum[]; whole: boolean };
 export type TubePlaylistPage = TubePlaylist & { songs: TubeSong[]; more: boolean };

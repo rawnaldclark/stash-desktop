@@ -47,7 +47,7 @@ fn album(album: &AlbumCard) -> Value {
 }
 
 fn artist(artist: &ArtistCard) -> Value {
-    json!({ "id": artist.id, "name": artist.name, "art": artist.art })
+    json!({ "id": artist.id, "name": artist.name, "art": artist.art, "audience": artist.audience })
 }
 
 fn playlist(playlist: &PlaylistCard) -> Value {
@@ -139,6 +139,10 @@ pub(crate) fn route(
                 "id": id,
                 "name": page.name,
                 "art": page.art,
+                // The header's wide picture, their monthly audience and their biography, when the page has them.
+                "banner": page.banner,
+                "audience": page.audience,
+                "bio": page.bio.as_ref().map(|bio| json!({ "text": bio.text, "credit": bio.credit, "credit_url": bio.credit_url })),
                 "songs": songs(&page.songs),
                 "albums": page.albums.iter().map(album).collect::<Vec<_>>(),
                 "singles": page.singles.iter().map(album).collect::<Vec<_>>(),
