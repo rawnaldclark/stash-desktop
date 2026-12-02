@@ -92,8 +92,8 @@
 			</div>
 		</div>
 		<div class="alb-act">
-			<button type="button" class="act-play" aria-label="Play {mix.title}" disabled={!items.length} onclick={() => play()}><Icon name="play_arrow" /></button>
-			<button type="button" class="act-ib" aria-label="Shuffle {mix.title}" title="Shuffle" disabled={!items.length} onclick={() => { player.setShuffle(true); play(); }}><Icon name="shuffle" /></button>
+			<button type="button" class="act-play" aria-label="Play {mix.title}" disabled={!items.length} onclick={() => void player.playAll(items, { from: mix?.title })}><Icon name="play_arrow" /></button>
+			<button type="button" class="act-ib" aria-label="Shuffle {mix.title}" title="Shuffle" disabled={!items.length} onclick={() => void player.shuffleAll(items, { from: mix?.title })}><Icon name="shuffle" /></button>
 			<button type="button" class="act-ib" aria-label="Add {mix.title} to Up next" title="Add to Up next" disabled={!items.length} onclick={upNext}><Icon name="queue_play_next" /></button>
 			<button type="button" class="act-ib" class:spin={refreshing} aria-label="Refresh {mix.title}" title={refreshing ? 'Finding songs…' : 'Refresh: other songs now'} disabled={refreshing || ui.offline} onclick={() => void refresh()}><Icon name="refresh" /></button>
 		</div>

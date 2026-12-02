@@ -495,6 +495,8 @@ function command(call: () => Promise<core.CorePlayer>, own = false): Promise<voi
 }
 
 const entriesOf = (items: LibraryItem[]) => items.map(entryOf).filter((e): e is core.PlayEntry => e !== null);
+/** A place in a list of `n`, picked at random (0 for an empty list). */
+const anyPlace = (n: number) => (n > 0 ? Math.floor(Math.random() * n) : 0);
 
 const player: PlayerAPI = {
 	state: ro(playerState),
@@ -507,6 +509,15 @@ const player: PlayerAPI = {
 		const entries = entriesOf(items);
 		if (!entries.length) return Promise.resolve();
 		return command(() => core.playEntries(entries, Math.min(start, entries.length - 1), opts?.from));
+	},
+	playAll(items, opts) {
+		return player.playItems(items, state.shuffle ? anyPlace(items.length) : 0, opts);
+	},
+	shuffleAll(items, opts) {
+		if (refusedWhileListening('queue')) return Promise.resolve();
+		// Asked in the commands' order: shuffle is on in the core before the queue is put in place.
+		void command(() => core.setShuffle(true));
+		return player.playItems(items, anyPlace(items.length), opts);
 	},
 	playLibrary: (offset, opts) => (refusedWhileListening('pick') ? Promise.resolve() : command(() => core.playLibrary(offset, opts?.from, opts?.here, opts?.id))),
 	playRows(ids, startIndex = 0, opts) {

@@ -171,8 +171,8 @@
 			</div>
 		</div>
 		<div class="alb-act">
-			<button type="button" class="act-play" aria-label="Play {album.title}" disabled={!items.length} onclick={() => play()}><Icon name="play_arrow" /></button>
-			<button type="button" class="act-ib" aria-label="Shuffle {album.title}" title="Shuffle" disabled={!items.length} onclick={() => { player.setShuffle(true); play(); }}><Icon name="shuffle" /></button>
+			<button type="button" class="act-play" aria-label="Play {album.title}" disabled={!items.length} onclick={() => void player.playAll(items, { from: album?.title })}><Icon name="play_arrow" /></button>
+			<button type="button" class="act-ib" aria-label="Shuffle {album.title}" title="Shuffle" disabled={!items.length} onclick={() => void player.shuffleAll(items, { from: album?.title })}><Icon name="shuffle" /></button>
 			<button type="button" class="act-ib" aria-label="Add {album.title} to Up next" title="Add to Up next" disabled={!items.length} onclick={upNext}><Icon name="queue_play_next" /></button>
 			{#if sid === YOUTUBE && isPlaylist}
 				{#if following}

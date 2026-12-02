@@ -120,8 +120,8 @@
 			</div>
 		</div>
 		<div class="alb-act">
-			<button type="button" class="act-play" aria-label="Play {artist.name}" disabled={!items.length} onclick={() => play()}><Icon name="play_arrow" /></button>
-			<button type="button" class="act-ib" aria-label="Shuffle {artist.name}" title="Shuffle" disabled={!items.length} onclick={() => { player.setShuffle(true); play(); }}><Icon name="shuffle" /></button>
+			<button type="button" class="act-play" aria-label="Play {artist.name}" disabled={!items.length} onclick={() => void player.playAll(items, { from: artist?.name })}><Icon name="play_arrow" /></button>
+			<button type="button" class="act-ib" aria-label="Shuffle {artist.name}" title="Shuffle" disabled={!items.length} onclick={() => void player.shuffleAll(items, { from: artist?.name })}><Icon name="shuffle" /></button>
 			{#if followable}
 				{#if followed}
 					<button type="button" class="act-ib act-on" aria-label="Stop following {artist.name}" title="Following: stop following" disabled={following} onclick={() => void follow()}><Icon name="how_to_reg" /></button>
