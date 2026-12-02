@@ -18,7 +18,7 @@ use stash_core::link::crypto::{Envelope, data_key, open, place, seal};
 use stash_core::link::mirror::song::song_in;
 use stash_core::link::mirror::wire::{MirrorOp, ops_doc, read_ops};
 
-use standin::harness::{account_key, core, core_cut, core_pausing_deletes, get, post, scratch};
+use standin::harness::{account_key, core, core_at, core_cut, core_pausing_deletes, get, post, scratch};
 use standin::{LogRow, Peer, Standin};
 
 const PASSWORD: &str = "tulip-lantern-42";
@@ -96,6 +96,22 @@ fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(100));
     }
     panic!("never: {what}");
+}
+
+/// libmpv: the system's, or the one bundled for the build.
+fn engine() -> Option<PathBuf> {
+    if let Some(path) = stash_core::audio::find_library() {
+        return Some(path);
+    }
+    let name = if cfg!(windows) {
+        "libmpv-2.dll"
+    } else if cfg!(target_os = "macos") {
+        "libmpv.2.dylib"
+    } else {
+        "libmpv.so.2"
+    };
+    let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/mpv").join(name);
+    bundled.is_file().then_some(bundled)
 }
 
 fn free_port() -> u16 {
@@ -237,6 +253,43 @@ fn a_computer_s_own_new_playlist_and_a_play_reach_the_other() {
     assert_eq!(history["rows"][0]["title"], "Two");
     // The second computer's like list is the first's (nothing there to ask about: it had none).
     assert_eq!(liked(&b_dir), titles(&["One"]));
+}
+
+#[test]
+fn a_like_on_one_computer_shows_on_the_other_at_once_through_the_live_socket() {
+    // Both computers hold their live socket on the account's space (it needs a player: libmpv, silent); nobody asks the second
+    // one to run its mirror.
+    let Some(engine) = engine() else {
+        eprintln!("SKIPPED the live like: no libmpv found");
+        return;
+    };
+    let standin = Standin::new();
+    let live = standin.serve_live();
+    let a_dir = scratch("mirror", "live-a");
+    seeded(&a_dir, &["Alpha", "Beta"], &[], &[]);
+    let a = core_at(&a_dir, &standin, &live, Some(engine.clone()));
+    let (status, view) = post(&a, "/api/account/create", json!({ "name": "mirror_live", "password": PASSWORD, "share": true }));
+    assert_eq!(status, 200, "{view}");
+    synced(&a);
+    let b_dir = scratch("mirror", "live-b");
+    seeded(&b_dir, &[], &[], &[]);
+    let b = core_at(&b_dir, &standin, &live, Some(engine));
+    let (status, view) = post(&b, "/api/account/signin", json!({ "name": "mirror_live", "password": PASSWORD }));
+    assert_eq!(status, 200, "{view}");
+    synced(&b);
+    synced(&a);
+    assert_eq!(liked(&b_dir), titles(&["Alpha", "Beta"]));
+    let sid = standin.world().accounts.by_name["mirror_live"].space_id.clone();
+    wait_until("both computers hold a socket", || standin.live.sockets(&sid) == 2);
+
+    // The first computer unlikes a song and its mirror sends it (5 s after the change, as always): the second takes it at
+    // once, long before its own next turn (every 5 minutes).
+    let beta = lib(&a_dir).search("Beta", 1).unwrap()[0].id;
+    let (status, _) = post(&a, "/api/tracks/like", json!({ "id": beta, "liked": false }));
+    assert_eq!(status, 200);
+    let start = Instant::now();
+    wait_until("the unlike reaches the second computer", || liked(&b_dir) == titles(&["Alpha"]));
+    assert!(start.elapsed() < Duration::from_secs(20), "took {:?}", start.elapsed());
 }
 
 // ------------------------------------------------------------------------------------------------ the first merge

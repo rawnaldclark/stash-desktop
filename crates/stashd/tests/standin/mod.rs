@@ -127,6 +127,8 @@ pub fn matches(pattern: &str, path: &str) -> bool {
 pub enum Effect {
     Epoch(String, i64),
     Members(String),
+    /// The log grew (space, the device that added, the new head): the other sockets hear `changed`.
+    Changed(String, String, i64),
 }
 
 pub struct World {
@@ -283,6 +285,7 @@ impl Standin {
         for effect in effects {
             match effect {
                 Effect::Epoch(sid, epoch) => self.live.epoch_changed(&sid, epoch),
+                Effect::Changed(sid, from, seq) => self.live.changed(&sid, &from, seq),
                 Effect::Members(sid) => {
                     let members = self.world().spaces.get(&sid).map(|s| s.ids()).unwrap_or_default();
                     self.live.sweep_members(&sid, &members);
@@ -485,7 +488,8 @@ fn route(w: &mut World, req: &SyncRequest<'_>, t: i64) -> (Answer, Vec<Effect>) 
             let seq = sp.head + 1;
             sp.head = seq;
             sp.log.push(LogRow { seq, device: me.clone(), epoch: sp.epoch, server_at: t, env: body["env"].clone() });
-            (Answer { status: 201, body: json!({ "seq": seq, "serverAt": t }), retry_after: None }, Vec::new())
+            let changed = Effect::Changed(sid.to_string(), me.clone(), seq);
+            (Answer { status: 201, body: json!({ "seq": seq, "serverAt": t }), retry_after: None }, vec![changed])
         }
         ("PUT", r) if r.starts_with("/snapshot/") => {
             let nums: Vec<i64> = r["/snapshot/".len()..].split('/').filter_map(|x| x.parse().ok()).collect();

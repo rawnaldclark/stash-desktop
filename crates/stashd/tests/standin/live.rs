@@ -54,6 +54,16 @@ impl Live {
         }
     }
 
+    /// After a device added to the log: every other member's socket hears `changed` with the new head.
+    pub fn changed(&self, sid: &str, from: &str, seq: i64) {
+        let text = json!({ "t": "changed", "seq": seq }).to_string();
+        for (_, device, _, tx) in self.bound(sid) {
+            if device != from {
+                let _ = tx.send(Out::Text(text.clone()));
+            }
+        }
+    }
+
     /// After a removal: a socket whose device left is closed at once.
     pub fn sweep_members(&self, sid: &str, members: &[String]) {
         let gone: Vec<u64> = self.bound(sid).into_iter().filter(|(_, d, _, _)| !members.contains(d)).map(|(n, _, _, _)| n).collect();

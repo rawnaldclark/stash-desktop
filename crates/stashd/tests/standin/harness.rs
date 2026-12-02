@@ -32,13 +32,21 @@ pub fn scratch(group: &str, name: &str) -> PathBuf {
 /// A core on the scratch library in `dir`, calling `standin` for the sync service, with accounts on, the smallest Argon2id
 /// and no player. Its address.
 pub fn core(dir: &Path, standin: &Arc<Standin>) -> String {
+    core_at(dir, standin, "http://127.0.0.1:9", None)
+}
+
+/// A core as [`core`], its sync service's address `base`: the stand-in's live socket ([`Standin::serve_live`]) for a test
+/// of what the socket carries; anything else and the socket never connects. The socket also needs a player: `mpv`, libmpv
+/// (silent).
+pub fn core_at(dir: &Path, standin: &Arc<Standin>, base: &str, mpv: Option<PathBuf>) -> String {
     quiet();
     standin.world().accounts.kdf_default = KDF_SMALL;
     let db = dir.join("library.db");
     Library::open(&db).unwrap().set_setting("downloads.folder", &dir.join("Music").to_string_lossy()).unwrap();
-    let core = Core::bind(Options { db, ui: None, port: 0, bench_out: None, audio: None, mpv: None, play_counts_between_seconds: None })
+    let audio = mpv.is_some().then_some(stash_core::audio::Output::Silent);
+    let core = Core::bind(Options { db, ui: None, port: 0, bench_out: None, audio, mpv, play_counts_between_seconds: None })
         .unwrap()
-        .with_sync_transport(Arc::new(Via(Arc::clone(standin))), "http://127.0.0.1:9")
+        .with_sync_transport(Arc::new(Via(Arc::clone(standin))), base)
         .with_accounts(true)
         .with_account_kdf(KDF_SMALL.0, KDF_SMALL.1, KDF_SMALL.2);
     let base = format!("http://127.0.0.1:{}", core.port());
