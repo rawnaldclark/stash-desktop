@@ -77,11 +77,31 @@ pub struct Options {
     pub play_counts_between_seconds: Option<(f64, f64)>,
 }
 
-/// What the program around the core can be asked to show: the full window, or the mini player.
+/// What the program around the core can be asked to show: the full window, or the mini player. The window draws its own
+/// top bar (it has no system frame), so it asks for the frame's three buttons here too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Full,
     Mini,
+    /// The full window minimized.
+    Minimize,
+    /// The full window maximized, or back to its size when it already is.
+    Maximize,
+    /// The full window closed, as its frame's close button would (to the tray, when the listener keeps it playing there).
+    Close,
+}
+
+impl View {
+    /// The word the page asks with and is answered with.
+    pub fn word(self) -> &'static str {
+        match self {
+            View::Full => "full",
+            View::Mini => "mini",
+            View::Minimize => "minimize",
+            View::Maximize => "maximize",
+            View::Close => "close",
+        }
+    }
 }
 
 /// The program around the core that owns its windows (the desktop shell), when there is one. The page asks it for a
@@ -3735,14 +3755,19 @@ fn route(state: &State, request: &mut Request) -> Result<(Reply, bool)> {
             let view = match body_json(request)?.get("view").and_then(Value::as_str) {
                 Some("mini") => View::Mini,
                 Some("full") => View::Full,
-                _ => return Ok((refuse(400, "the view is \"mini\" or \"full\""), false)),
+                Some("minimize") => View::Minimize,
+                Some("maximize") => View::Maximize,
+                Some("close") => View::Close,
+                _ => {
+                    return Ok((
+                        refuse(400, "the view is \"mini\", \"full\", \"minimize\", \"maximize\" or \"close\""),
+                        false,
+                    ));
+                }
             };
             match &state.window {
                 None => refuse(404, "there is no window here to change"),
-                Some(shell) if shell(view) => reply_json(
-                    200,
-                    json!({ "view": if view == View::Mini { "mini" } else { "full" } }),
-                ),
+                Some(shell) if shell(view) => reply_json(200, json!({ "view": view.word() })),
                 Some(_) => refuse(503, "the window could not change"),
             }
         }

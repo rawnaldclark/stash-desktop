@@ -171,6 +171,10 @@ fn main() -> Result<()> {
                 .title("Stash")
                 .inner_size(1400.0, 900.0)
                 .min_inner_size(640.0, 400.0)
+                // No system frame: the page draws its own top bar (TitleBar.svelte), with the window's three buttons. The
+                // edges still resize it, and Windows still gives it its shadow.
+                .decorations(false)
+                .shadow(true)
                 .initialization_script(&script)
                 .build()?;
             app.manage(windows::PageScript(script));

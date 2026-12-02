@@ -25,6 +25,27 @@ pub fn show(app: &AppHandle, view: View) -> bool {
                 full(&handle);
             }
         }
+        // The window's own top bar (it has no system frame): its three buttons.
+        View::Minimize => {
+            if let Some(window) = handle.get_webview_window(MAIN) {
+                let _ = window.minimize();
+            }
+        }
+        View::Maximize => {
+            if let Some(window) = handle.get_webview_window(MAIN) {
+                let _ = if window.is_maximized().unwrap_or(false) {
+                    window.unmaximize()
+                } else {
+                    window.maximize()
+                };
+            }
+        }
+        // As the frame's close button: the window's close event decides (the tray keeps it playing, or Stash ends).
+        View::Close => {
+            if let Some(window) = handle.get_webview_window(MAIN) {
+                let _ = window.close();
+            }
+        }
     })
     .is_ok()
 }

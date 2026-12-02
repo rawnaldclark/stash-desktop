@@ -978,7 +978,8 @@ export const openLastfm = () => post<{ opened?: boolean; url?: string }>('/api/r
 export const windowSettings = () => get<{ tray: boolean }>('/api/settings/window');
 /** Whether there is a mini player to switch to (only inside the desktop window), and the switch between it and the full window. */
 export const windowInfo = () => get<{ mini: boolean }>('/api/window');
-export const showView = (view: 'mini' | 'full') => post<{ view: string }>('/api/window', { view });
+/** The mini player or the full window; or the window minimized, maximized (or back from it), or closed (the window's own top bar). */
+export const showView = (view: 'mini' | 'full' | 'minimize' | 'maximize' | 'close') => post<{ view: string }>('/api/window', { view });
 export const setWindowSettings = (tray: boolean) => post<{ tray: boolean }>('/api/settings/window', { tray });
 /** Whether lyrics are looked up on LRCLIB when no add-on has them. */
 export const lyricsSettings = () => get<{ lrclib: boolean }>('/api/settings/lyrics');

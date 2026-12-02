@@ -15,6 +15,7 @@
 	import Panel from '../lib/ui/Panel.svelte';
 	import PlayerBar from '../lib/ui/PlayerBar.svelte';
 	import Sidebar from '../lib/ui/Sidebar.svelte';
+	import TitleBar from '../lib/ui/TitleBar.svelte';
 	import CommandPalette from '../lib/ui/CommandPalette.svelte';
 	import KeysSheet from '../lib/ui/KeysSheet.svelte';
 	import { sectionForKey } from '../lib/desktop/library-sections';
@@ -66,6 +67,8 @@
 	});
 	/** The mini player's window: the page alone, none of the full window around it. */
 	const mini = $derived(page.url.pathname === '/mini');
+	/** In the desktop shell: the window has no system frame, so it draws its own top bar ([TitleBar]). */
+	const framed = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && !measuring;
 	const size = $derived(ui.size);
 	const hasBar = $derived(!!S.v.current);
 	const panelCollapsed = $derived(!ui.panelOpen && !ui.sheetMode);
@@ -261,8 +264,9 @@
 {#if mini}
 	<div class="wp stage wp-frame" style={paletteStyle(palette, ui.light)}>{@render children()}</div>
 {:else}
-<div class="wp stage wp-frame" style="{paletteStyle(palette, ui.light)};--wm-ink:{wmInk}" data-size={size}>
+<div class="wp stage wp-frame" class:framed style="{paletteStyle(palette, ui.light)};--wm-ink:{wmInk}" data-size={size}>
 	<a class="skip" href="#main">Skip to content</a>
+	{#if framed}<TitleBar />{/if}
 	<div class="wp-g" class:np class:pn-none={panelCollapsed && !np} class:has-bar={hasBar} class:rail={ui.sideFolded}>
 		{#if !np}<Sidebar />{/if}
 		{#if !np}<Header bind:this={header} />{/if}

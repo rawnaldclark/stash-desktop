@@ -21,6 +21,10 @@
 .skip { position: absolute; left: 12px; top: -64px; z-index: 100; padding: 12px 16px; border-radius: 12px; background: var(--action); color: var(--on-action); font: 600 15px/1 var(--font-body); }
 .skip:focus { top: 12px; }
 
+/* The desktop window has no system frame: its own top bar (TitleBar.svelte) takes the top --tb-h, the player the rest. */
+.wp { --tb-h: 0px; }
+.wp.framed { --tb-h: 32px; }
+.wp.framed > .wp-g { top: var(--tb-h); }
 .wp-g {
 	position: absolute; inset: 0; display: grid; grid-template-columns: 216px minmax(0, 1fr) 340px; grid-template-rows: 56px minmax(0, 1fr);
 	--lyr-max: 24px; --lyr-pad: 20px; --anchor-pct: 18; --bar-clear: 100px; --fs-head: 148px; --fs-foot: 134px; --tabs-h: 0px;
