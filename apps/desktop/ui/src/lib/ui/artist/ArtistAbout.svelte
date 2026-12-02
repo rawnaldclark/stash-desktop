@@ -17,6 +17,16 @@
 	const shown = $derived(open ? paras : paras.slice(0, 1));
 	const pic = $derived(photo?.[photo.length - 1]?.url);
 	let failed = $state<string>();
+	/** A picture answered "busy" is asked again, twice, a moment later (as the hero's), before the letters stay. */
+	let tries = 0;
+	function missed(at: string) {
+		failed = at;
+		if (tries >= 2) return;
+		const n = ++tries;
+		setTimeout(() => {
+			if (failed === at) failed = undefined;
+		}, 1500 * n);
+	}
 	const id = `ab${Math.random().toString(36).slice(2, 8)}`;
 </script>
 
@@ -25,7 +35,7 @@
 	<div class="ab-card" class:solo={!bio}>
 		<div class="ab-pic" style="--h:{hueOf(name)}">
 			{#if pic && failed !== pic}
-				<img src={pic} alt="Photo of {name}" loading="lazy" decoding="async" draggable="false" onerror={() => (failed = pic)} />
+				<img src={pic} alt="Photo of {name}" loading="lazy" decoding="async" draggable="false" onerror={() => pic && missed(pic)} />
 			{:else}
 				<span class="ab-ph" aria-hidden="true">{initials(name)}</span>
 			{/if}

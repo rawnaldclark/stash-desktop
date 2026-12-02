@@ -10,6 +10,26 @@
 	const src = $derived(hero.kind === 'banner' || hero.kind === 'photo' ? hero.art[hero.art.length - 1]?.url : undefined);
 	let loadedSrc = $state<string>();
 	let failedSrc = $state<string>();
+	/**
+	 * A picture the core answered "busy" (it fetches a few at a time, and a page asks for dozens) is asked again, twice, a moment
+	 * later; only then is it given up.
+	 */
+	let tries = $state(0);
+	$effect(() => {
+		src;
+		tries = 0;
+	});
+	function missed(at: string | undefined) {
+		if (tries >= 2) {
+			failedSrc = at;
+			return;
+		}
+		const n = ++tries;
+		failedSrc = at;
+		setTimeout(() => {
+			if (tries === n && failedSrc === at) failedSrc = undefined;
+		}, 1500 * n);
+	}
 	const loaded = $derived(!!src && loadedSrc === src);
 	const failed = $derived(!!src && failedSrc === src);
 	const len = $derived(Array.from(name).length);
@@ -19,7 +39,7 @@
 <header class="ah" style="--h:{hue}">
 	<div class="ah-art" aria-hidden="true">
 		{#if hero.kind === 'banner' && !failed}
-			<img class="ah-img" class:in={loaded} {src} alt="" fetchpriority="high" decoding="async" draggable="false" onload={() => (loadedSrc = src)} onerror={() => (failedSrc = src)} />
+			<img class="ah-img" class:in={loaded} {src} alt="" fetchpriority="high" decoding="async" draggable="false" onload={() => (loadedSrc = src)} onerror={() => missed(src)} />
 		{:else if hero.kind === 'covers'}
 			<div class="ah-covers">
 				{#each hero.covers as c, i (i)}
@@ -27,7 +47,7 @@
 				{/each}
 			</div>
 		{:else if hero.kind === 'photo' && !failed}
-			<img class="ah-img ah-blur" class:in={loaded} {src} alt="" decoding="async" draggable="false" onload={() => (loadedSrc = src)} onerror={() => (failedSrc = src)} />
+			<img class="ah-img ah-blur" class:in={loaded} {src} alt="" decoding="async" draggable="false" onload={() => (loadedSrc = src)} onerror={() => missed(src)} />
 		{/if}
 	</div>
 	<div class="ah-txt">
