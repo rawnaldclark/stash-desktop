@@ -82,6 +82,19 @@
 	/** The query whose results are on screen (null: the whole library shows). */
 	let resultsFor = $state<string | null>(null);
 	const resultItems = $derived(results.map(itemOfRow));
+	/**
+	 * The list's Play and Shuffle (the library page's buttons): what a find shows, else the whole library from the core (a
+	 * thousand songs from the top, or shuffled, from a random place and started anywhere in them).
+	 */
+	export function playAll(shuffle: boolean) {
+		if (resultsFor !== null) {
+			if (resultItems.length) void (shuffle ? player.shuffleAll(resultItems, { from: FROM }) : player.playAll(resultItems, { from: FROM }));
+			return;
+		}
+		if (!count) return;
+		if (shuffle) player.setShuffle(true);
+		void player.playLibrary(shuffle ? Math.floor(Math.random() * Math.max(1, count - 999)) : 0, { from: FROM, here });
+	}
 	const findPick: PickList = { scope: 'songs:find', count: () => resultItems.length, between: (a, b) => resultItems.slice(a, b + 1), from: FROM };
 	// New results: the songs picked in the old ones are let go.
 	$effect(() => {
