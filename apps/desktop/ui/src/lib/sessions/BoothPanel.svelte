@@ -1,10 +1,12 @@
 <!-- The booth, in the side panel while this window hosts (the mockups' B, host): how long it's been live and who's here, End (after
-     this song, or now), what's on air with the room's faces rising over it, the requests waiting (Next, Queue, Pass) and
-     Auto-accept, the crowd, and what they say. The music is the player's own: play, skip and queue as always. -->
+     this song, or now), what's on air, big, with the room's faces rising over it, "The room, just now" (the newest faces and
+     phrases) with See all (everything the room did this session: the owner's pick C, 12-02), the requests waiting (Next, Queue,
+     Pass) and Auto-accept, and the crowd. The music is the player's own: play, skip and queue as always. -->
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { goto } from '$app/navigation';
 	import Floats from './Floats.svelte';
+	import { agoText, recent, verbOf } from './activity';
 	import { session } from './session.svelte';
 	import { initialOf, personColor } from './words';
 
@@ -12,6 +14,13 @@
 	const tick = setInterval(() => (now = Date.now()), 15_000);
 	onDestroy(() => clearInterval(tick));
 	let ending = $state(false);
+	/** See all: everything the room did, over the booth. */
+	let all = $state(false);
+	let closeAll = $state<HTMLButtonElement>();
+	$effect(() => {
+		if (all) closeAll?.focus();
+	});
+	const justNow = $derived(recent(session.activity));
 
 	const s = $derived(session.station);
 	const track = $derived(session.track);
@@ -59,7 +68,7 @@
 			{#if session.info?.lastSong}<span class="ss-tag wait" style="justify-self: start">Ending after this song</span>{/if}
 		</div>
 
-		<div class="ss-onair">
+		<div class="ss-onair big">
 			{#if track?.art}<img class="ss-cv" src={track.art} alt="" referrerpolicy="no-referrer" />{:else}<span class="ss-cv" aria-hidden="true"></span>{/if}
 			<span class="ss-onair-t">
 				<span class="ss-eye" style="color: var(--wp-text-2)">On air</span>
@@ -68,6 +77,18 @@
 			<Floats floats={session.floats} />
 		</div>
 		{#if session.stats?.favourite}<p class="ss-fav">Crowd favourite</p>{/if}
+
+		<div>
+			<div class="ss-boxh">
+				<p class="ss-eye" style="color: var(--wp-text-2)">The room, just now</p>
+				{#if session.activity.length}<button type="button" class="ss-link" aria-haspopup="dialog" onclick={() => (all = true)}>See all {session.activity.length}</button>{/if}
+			</div>
+			{#each justNow as a (a.id)}
+				<p class="ss-chip"><span class="ss-pp" style="background: {personColor(a.who)}" aria-hidden="true">{initialOf(a.name)}</span><b style="color: {personColor(a.who)}">{a.name || 'Someone'}</b><span class="what" dir="auto">{a.kind === 'phrase' ? `“${a.text}”` : a.text}</span><time>{agoText(a.at, now)}</time></p>
+			{:else}
+				<p class="ss-fine">Faces and phrases from the room show here, and stay.</p>
+			{/each}
+		</div>
 
 		<div>
 			<div class="ss-boxh">
@@ -102,11 +123,19 @@
 			{/if}
 		</div>
 
-		{#if session.feed.length}
-			<div class="ss-feed" aria-live="polite">
-				{#each session.feed as f, i (f.key)}
-					<p style="opacity: {Math.max(0.35, 1 - (session.feed.length - 1 - i) * 0.2)}">{#if f.phrase}<span class="who" style="color: {f.color}">{session.nameOf(f.who)}</span>{#if f.count > 1}&nbsp;and {f.count - 1} {f.count === 2 ? 'other' : 'others'}{/if} · {f.text}{:else}<span class="who" style="color: {f.color}">{f.text}</span>{/if}</p>
-				{/each}
+		{#if all}
+			<div class="ss-allscrim" role="presentation" onclick={(e) => e.target === e.currentTarget && (all = false)} onkeydown={(e) => e.key === 'Escape' && (all = false)}>
+				<div class="ss-all" role="dialog" aria-modal="true" aria-labelledby="ss-all-h">
+					<div class="ss-boxh">
+						<p class="ss-all-h" id="ss-all-h">Everything so far · {session.activity.length}</p>
+						<button type="button" class="ss-x" aria-label="Close" bind:this={closeAll} onclick={() => (all = false)}><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" /></svg></button>
+					</div>
+					<div class="ss-all-list">
+						{#each session.activity as a (a.id)}
+							<p class="ss-act"><span class="ss-pp" style="background: {personColor(a.who)}" aria-hidden="true">{initialOf(a.name)}</span><span class="line"><b style="color: {personColor(a.who)}">{a.name || 'Someone'}</b> <i>{verbOf(a.kind)}</i>{#if a.text} <span class:face={a.kind === 'face'} dir="auto">{a.kind === 'phrase' ? `“${a.text}”` : a.text}</span>{/if}</span><time>{agoText(a.at, now)}</time></p>
+						{/each}
+					</div>
+				</div>
 			</div>
 		{/if}
 	{/if}
