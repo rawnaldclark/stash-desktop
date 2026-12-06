@@ -174,12 +174,14 @@ fn main() -> Result<()> {
                 .title("Stash")
                 .inner_size(1400.0, 900.0)
                 .min_inner_size(640.0, 400.0)
-                // No system frame: the page draws its own top bar (TitleBar.svelte), with the window's three buttons. The
-                // edges still resize it, and Windows still gives it its shadow.
-                .decorations(false)
+                // Native macOS fullscreen (and elsewhere): hide the menu bar + Dock; fill the display. See View::Maximize for toggle.
+                .fullscreen(true)
+                // Native window frame + controls (macOS traffic lights on the left); no custom duplicate title bar.
+                .decorations(true)
                 .shadow(true)
                 .initialization_script(&script)
                 .build()?;
+            if std::env::var_os("STASH_DEVTOOLS").is_some_and(|v| v == "1") && let Some(w) = app.get_webview_window(windows::MAIN) { w.open_devtools(); }
             app.manage(windows::PageScript(script));
             if !measuring {
                 media_controls::start(app.handle().clone(), &window, port);

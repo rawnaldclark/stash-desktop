@@ -2,7 +2,7 @@
 
 A desktop music client for Windows, macOS and Linux, from the people who make [Stash](https://github.com/rawnaldclark/Stash) for Android.
 
-**Status: beta, Windows only.** The first beta is a Windows installer on the [Releases](https://github.com/rawnaldclark/stash-desktop/releases) page. macOS and Linux have not been built or tried yet.
+**Status: beta.** The first beta is a Windows installer on the [Releases](https://github.com/rawnaldclark/stash-desktop/releases) page. **macOS (Apple Silicon) now builds** — `.app` + `.dmg`, see "macOS (Apple Silicon)" below. Linux has not been built or tried yet.
 
 ## Install the beta (Windows 10 or 11)
 
@@ -82,6 +82,33 @@ The audio tests need libmpv. On Windows, `powershell -ExecutionPolicy Bypass -Fi
 Stash accounts are compiled in by `STASH_ACCOUNTS=1` in the environment of the build (`option_env!` in `crates/stashd/src/account.rs`), so an installer made with it has them on without anything set on the listener's computer. A build without it has them off, and a dev run can still turn them on by setting `STASH_ACCOUNTS=1` when it starts. Sessions stay hidden in a release build: do not set `VITE_STASH_SESSIONS` for it.
 
 To build the Windows installer: run `scripts/fetch-mpv.ps1` (the installer carries `third_party/mpv/libmpv-2.dll`), build the UI as above, then in `apps/desktop/src-tauri` run `npx @tauri-apps/cli@2 build`. The installer is written to `target/release/bundle/nsis/`.
+
+## macOS (Apple Silicon)
+
+A faithful port of the same app to macOS `aarch64-apple-darwin` (Apple Silicon, e.g. M1; macOS 11.0+). Nothing in the app changes; only Tauri packaging is macOS-specific (`apps/desktop/src-tauri/tauri.macos.conf.json`, `icon.icns`, ad-hoc signing + `Entitlements.plist`, `STASH_MPV_LIBRARY`/Homebrew libmpv). Windows is unaffected (`tauri.windows.conf.json`).
+
+Prerequisites (on this Mac, with Xcode Command Line Tools installed):
+
+```
+brew install rust node mpv          # Rust stable >=1.85; Node; libmpv (client API 2.x, libmpv.2.dylib)
+```
+
+Build (UI → `.app` + `.dmg`; Stash Account + sync compiled in, `STASH_ACCOUNTS=1`, as on Windows):
+
+```
+scripts/build-macos.sh
+# or manually:
+cd apps/desktop/ui && npm install && npm run build
+cd ../src-tauri && STASH_ACCOUNTS=1 npx @tauri-apps/cli@2 build
+```
+
+Outputs: `target/release/bundle/macos/Stash.app` and `target/release/bundle/dmg/Stash_<version>_aarch64.dmg`. Run a core-only build with `cargo build --release` / `cargo test` (no window).
+
+**Audio (libmpv).** libmpv is loaded at run time, not linked. `scripts/build-macos.sh` produces a **self-contained `.app`**: it bundles `libmpv.2.dylib` + its transitive dylibs into `Contents/MacOS`/`Contents/Frameworks`, rewrites install names to `@loader_path`, and ad-hoc re-signs — **no `brew install mpv` needed at run time.** (`dylibbundler` is a build dependency; `brew install mpv` is the build-time libmpv source.) Found in order: `STASH_MPV_LIBRARY`, beside the program (bundled `libmpv.2.dylib`), then Homebrew (`/opt/homebrew/lib`, `/opt/homebrew/opt/mpv/lib`, `/usr/local/lib`, `/usr/local/opt/mpv/lib`). A bare `npx @tauri-apps/cli@2 build` does **not** bundle libmpv; use the script. (Windows bundles `libmpv-2.dll`.) `hardenedRuntime` is false because bundled libmpv uses LuaJIT; distribution still wants Developer-ID + notarization (+ `com.apple.security.cs.allow-unsigned-executable-memory`).
+
+**Library, Stash Account, sync.** Unchanged. Your library file (`STASH_DB`, else `~/Library/Application Support/Stash/library.db`; the Windows `%LOCALAPPDATA%\Stash\library.db` equivalent), Stash Account (`STASH_ACCOUNTS=1` at build or run time), sync, secrets (owner-only file, not DPAPI off Windows), library export/import, `stashd import`, and `stashd serve` behave as on Windows. One macOS difference: **USB-MTP phone transfer (`stash-core/src/phone.rs`, Windows Portable Devices) is Windows-only**; use **Stash Account sync**, **library export/import**, or `stashd import` to bring your phone library over. 
+
+**Gatekeeper.** A locally built, ad-hoc-signed app runs on this Mac with no extra step. NOTE: `macOS.hardenedRuntime` is **false** because Homebrew `libmpv` uses **LuaJIT** built-ins; hardened runtime + code signing causes `CODESIGNING / Invalid Page` kills (`*/stats`/`load_builtin`). Ad-hoc + no hardened runtime needs no Gatekeeper step locally. The `.dmg` is not notarized; on another Mac, right-click → **Open**, or `xattr -dr com.apple.quarantine Stash.app`. For distribution to other Macs, `xattr`/right-click→Open suffices; notarization additionally requires a Developer ID + `hardenedRuntime=true`, which conflicts with Homebrew libmpv/LuaJIT unless unsigned-executable-memory is also allowed and libmpv is bundled — not verified here.
 
 ## License
 

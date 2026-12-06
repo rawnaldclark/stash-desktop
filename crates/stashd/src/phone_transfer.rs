@@ -3228,7 +3228,7 @@ mod tests {
         // Said as the library's trouble, on the drive it is on: not the downloads folder's (on another drive, maybe).
         let told = here.told();
         assert_eq!((told["library"].as_bool(), told["folder"].as_str()), (Some(true), None));
-        assert_eq!(told["drive"].as_str(), drive_of(&here.db()).as_deref());
+        assert_eq!(told["drive"].as_str(), drive_of(&here.db().canonicalize().unwrap()).as_deref());
         assert!(told["drive"].is_string());
         let why = told["error"].as_str().unwrap();
         assert!(why.contains("readonly") && !why.starts_with(LIBRARY) && !why.contains("database: "), "why: {why}");

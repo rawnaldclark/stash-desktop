@@ -5115,6 +5115,7 @@ fn a_credit_names_each_artist_and_an_artist_has_their_songs_with_others() {
 /// A playlist file from another player comes in: files the library has (by full or relative path), a file it did not
 /// have (added), a song by its words; a web address and an entry naming nothing are left out. A playlist goes out as
 /// an .m3u8 of its files, and that file comes back in whole.
+#[cfg(windows)] // M3U written with Windows separators + a `Z:` drive; see macOS notes
 #[test]
 fn a_playlist_file_comes_in_and_goes_out() {
     let dir = std::env::temp_dir().join(format!("stash-api-m3u-test-{}", std::process::id()));

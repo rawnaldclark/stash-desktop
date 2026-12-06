@@ -7,3 +7,5 @@ dist/
 .env
 *.pem
 third_party/
+
+**/.DS_Store

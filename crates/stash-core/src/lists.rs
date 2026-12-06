@@ -2658,7 +2658,9 @@ mod tests {
             let writer = writing_a_moment();
             assert!(library.download_saved(id, &file, &saved).unwrap());
             writer.join().unwrap();
-            assert_eq!(library.file().as_deref(), Some(db.as_path()), "where it is kept");
+            // Paths compare after resolving symlinks: SQLite reports the canonical file (on macOS `/var` -> `/private/var`).
+            let kept = library.file().map(|p| p.canonicalize().unwrap()).unwrap();
+            assert_eq!(kept, db.canonicalize().unwrap(), "where it is kept");
         }
         assert_eq!(Library::open_in_memory().unwrap().file(), None);
         let _ = std::fs::remove_dir_all(&dir);
