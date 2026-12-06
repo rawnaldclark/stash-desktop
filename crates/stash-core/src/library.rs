@@ -701,6 +701,19 @@ impl Library {
         Ok(here)
     }
 
+    /// The cover of each of these tracks as the library now has it (the ones with none are left out). A queue keeps
+    /// the cover a song had when it was queued; a cover found since is read here.
+    pub fn art_of(&self, ids: &[i64]) -> Result<std::collections::HashMap<i64, String>> {
+        let mut stmt = self.conn.prepare_cached(concat!("SELECT ", art!(), " FROM tracks t WHERE t.id = ?1"))?;
+        let mut art = std::collections::HashMap::new();
+        for id in ids {
+            if let Some(url) = stmt.query_row([id], |r| r.get::<_, Option<String>>(0)).optional()?.flatten() {
+                art.insert(*id, url);
+            }
+        }
+        Ok(art)
+    }
+
     /// The tracks with these ids as a queue plays them, in the order asked. Ids the library does not have, tracks
     /// whose file is marked missing, and tracks that are not files (add-on tracks need their add-on asked first) are
     /// left out.

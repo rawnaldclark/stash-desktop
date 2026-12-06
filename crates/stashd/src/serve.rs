@@ -2049,7 +2049,14 @@ pub(crate) fn player_reply(state: &State) -> Reply {
 fn player_value(state: &State) -> Value {
     match &state.player {
         Ok(player) => {
-            let mut answer = json!(player.state());
+            let playing = player.state();
+            let mut answer = json!(playing);
+            // The song playing may have been queued before its cover was found.
+            if let Some(id) = playing.track.as_ref().filter(|t| t.art.is_none()).and_then(|t| t.id) {
+                if let Some(url) = state.library.lock().unwrap().art_of(&[id]).ok().and_then(|mut art| art.remove(&id)) {
+                    answer["track"]["art"] = json!(url);
+                }
+            }
             answer["available"] = json!(true);
             answer["edits"] = json!(state.edits.load(Ordering::Relaxed));
             answer["station"] = state.radio.summary(player);
@@ -2286,12 +2293,20 @@ fn player_route(state: &State, request: &mut Request, path: &str) -> Result<Opti
             Ok(playing) => {
                 let items = playing.queue_at(offset, limit);
                 let ids: Vec<i64> = items.iter().filter_map(|item| item.id).collect();
-                let here = state.library.lock().unwrap().here_of(&ids)?;
+                // A cover found since the song was queued (a link's songs get theirs in the background).
+                let bare: Vec<i64> = items.iter().filter(|item| item.art.is_none()).filter_map(|item| item.id).collect();
+                let (here, art) = {
+                    let library = state.library.lock().unwrap();
+                    (library.here_of(&ids)?, library.art_of(&bare)?)
+                };
                 items
                     .iter()
                     .enumerate()
                     .map(|(n, item)| {
                         let mut row = json!(item);
+                        if let Some(url) = item.id.filter(|_| item.art.is_none()).and_then(|id| art.get(&id)) {
+                            row["art"] = json!(url);
+                        }
                         row["place"] = json!(offset + n);
                         // It plays with no connection: offline, the others are passed over.
                         row["here"] = json!(plays_here(item, &here));
