@@ -4194,6 +4194,64 @@ fn offline_takes_back_the_song_handed_ahead() {
 }
 
 #[test]
+fn paused_saving_keeps_the_list_and_resume_goes_on_with_it() {
+    let dir = std::env::temp_dir().join(format!("stash-api-pause-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (served, saved) = (dir.join("Served"), dir.join("Saved"));
+    std::fs::create_dir_all(&served).unwrap();
+    silence(&served.join("echo.wav"));
+    let addon = DemoAddon::bind(&served, 0, Duration::ZERO).unwrap();
+    let link = addon.link();
+    std::thread::spawn(move || addon.run());
+    let core = Core::bind(Options {
+        db: dir.join("library.db"),
+        ui: None,
+        port: 0,
+        bench_out: None,
+        audio: None,
+        mpv: None,
+        play_counts_between_seconds: None,
+    })
+    .unwrap();
+    let base = format!("http://127.0.0.1:{}", core.port());
+    std::thread::spawn(move || core.run());
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .into();
+    let client = Client { agent, base };
+    client.post("/api/downloads/folder", json!({ "folder": saved.to_string_lossy() }));
+    client.post("/api/addons", json!({ "link": link }));
+    let (_, found) = client.get("/api/addons/search?q=echo&addon=demo.folder&limit=1");
+    let track = found["groups"][0]["tracks"][0].clone();
+    let echo = client.post("/api/tracks/keep", json!({ "addon": "demo.folder", "track": track }))["id"]
+        .as_i64()
+        .unwrap();
+
+    // Paused first: the song goes on the list and stays there.
+    assert_eq!(client.post("/api/downloads/pause", json!({ "on": true }))["paused"], true);
+    assert_eq!(client.post("/api/downloads", json!({ "ids": [echo] }))["queued"], 1);
+    std::thread::sleep(Duration::from_secs(3));
+    let (_, list) = client.get("/api/downloads");
+    assert_eq!(list["paused"], true);
+    assert_eq!((list["counts"]["queued"].as_i64(), list["counts"]["saved"].as_i64()), (Some(1), Some(0)), "{list}");
+
+    // Resume: it is saved.
+    assert_eq!(client.post("/api/downloads/pause", json!({ "on": false }))["paused"], false);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (_, list) = client.get("/api/downloads");
+        if list["counts"]["saved"] == 1 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "not saved after Resume: {list}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_list_kept_on_this_computer_saves_its_songs_and_those_that_come_later() {
     let dir =
         std::env::temp_dir().join(format!("stash-api-kept-lists-test-{}", std::process::id()));

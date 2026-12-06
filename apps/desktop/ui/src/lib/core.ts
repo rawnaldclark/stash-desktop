@@ -911,6 +911,8 @@ export type Downloads = {
 	now: { id: number; bytes: number; of: number | null } | null;
 	/** Saving waits after trouble with an add-on (its allowance is spent, it could not be reached): why, and until when. */
 	held?: { why: string; until_ms: number } | null;
+	/** The listener paused saving: the list waits as it is. */
+	paused?: boolean;
 	folder: string;
 	queued?: number;
 };
@@ -921,6 +923,8 @@ export const saveSongs = (what: { ids: number[] } | { liked: true } | { playlist
 export const unsaveSongs = (ids: number[]) => post<Downloads>('/api/downloads/remove', { ids });
 /** Songs that were not saved, back on the list (all of them without `ids`). */
 export const retrySaving = (ids: number[] = []) => post<Downloads>('/api/downloads/retry', { ids });
+/** Pauses saving, or goes on with it; the list is kept either way. */
+export const pauseSaving = (on: boolean) => post<Downloads>('/api/downloads/pause', { on });
 /** Where new songs are saved: a folder, or one picked in the system's dialog. */
 export const setDownloadsFolder = (where: { folder: string } | { pick: true }) => post<Downloads>('/api/downloads/folder', where);
 

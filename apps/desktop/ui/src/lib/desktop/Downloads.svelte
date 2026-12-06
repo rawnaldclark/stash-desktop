@@ -107,6 +107,13 @@
 			ui.toast(trouble(e));
 		}
 	}
+	async function pause(on: boolean) {
+		try {
+			d = await core.pauseSaving(on);
+		} catch (e) {
+			ui.toast(trouble(e));
+		}
+	}
 	async function change() {
 		picking = true;
 		try {
@@ -152,9 +159,16 @@
 			<button type="button" class="act-play" aria-label="Play your downloads" disabled={!items.length} onclick={() => void player.playAll(items, { from: 'Downloads' })}><Icon name="play_arrow" /></button>
 			<button type="button" class="act-ib" aria-label="Shuffle your downloads" title="Shuffle" disabled={!items.length} onclick={() => void player.shuffleAll(items, { from: 'Downloads' })}><Icon name="shuffle" /></button>
 			<span class="lib-count">{summary}</span>
+			{#if d.paused}
+				<button type="button" class="btn" onclick={() => pause(false)}><Icon name="play_arrow" />Resume</button>
+			{:else if d.counts.queued || d.counts.saving || d.now}
+				<button type="button" class="btn ghost" onclick={() => pause(true)}><Icon name="pause" />Pause</button>
+			{/if}
 			{#if d.counts.failed || d.held}<button type="button" class="btn ghost" onclick={retry}>Try again</button>{/if}
 		</div>
-		{#if d.held}
+		{#if d.paused}
+			<ul class="dl-why" role="status"><li>Saving is paused. The songs waiting stay on the list until you press Resume.</li></ul>
+		{:else if d.held}
 			<ul class="dl-why" role="status"><li>Saving waits: {d.held.why}. It tries again at {new Date(d.held.until_ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}, or now with Try again.</li></ul>
 		{/if}
 		{#if failed.length}
