@@ -16,6 +16,7 @@ pub mod downloads;
 pub mod eclipse;
 pub mod edit;
 pub mod fill;
+pub mod fmp4_flac;
 pub mod eq;
 pub mod first_party;
 pub mod folders;

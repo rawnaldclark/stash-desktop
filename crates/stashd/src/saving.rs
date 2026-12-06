@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use serde_json::{Value, json};
 use stash_core::Library;
-use stash_core::addons::{AddonError, Code, StreamRequest};
+use stash_core::addons::{AddonError, Code, Delivery, StreamRequest};
 use stash_core::downloads::{self, Song, Trouble};
 use stash_core::lists::{SavedDownload, UnsureTries};
 use stash_core::player::Failure;
@@ -505,7 +505,12 @@ fn fetch_and_keep(state: &State, id: i64, stop: &AtomicBool) -> Result<bool, Tro
             "there is no add-on to save it from",
             |addon| addon.offers_download(),
             |addon, _, track| {
-                let info = addon.download(track, &StreamRequest::default())?;
+                // Lossless that comes in pieces is put together into a FLAC file here (`dash_save`); anything else
+                // in pieces is not, so the plain file is asked for instead.
+                let mut info = addon.download_pieces_too(track, &StreamRequest::default())?;
+                if info.manifest == Delivery::Dash && info.codec.as_deref() != Some("flac") {
+                    info = addon.download(track, &StreamRequest::default())?;
+                }
                 // A WebM file (Opus from YouTube, through an extension) plays but cannot be tagged: the next source
                 // is asked for a file that can.
                 if info.container.as_deref() == Some("webm") {
@@ -527,7 +532,8 @@ fn fetch_and_keep(state: &State, id: i64, stop: &AtomicBool) -> Result<bool, Tro
             now_ms(),
         );
         let (looked, wanted) = (Cell::new(Instant::now()), Cell::new(true));
-        let fetched = downloads::fetch(
+        let fetch = if info.manifest == Delivery::Dash { crate::dash_save::fetch } else { downloads::fetch };
+        let fetched = fetch(
             &info.url,
             reach,
             &part,
