@@ -744,6 +744,23 @@ impl Library {
     }
 
     /// The cover address another Stash or an add-on gave for the song `id`.
+    /// The songs that have no cover on the web and are known to `source` (its id for each): at most `most`, the
+    /// newest first. A file with a cover of its own is left out.
+    pub fn songs_without_art(&self, source: &str, most: usize) -> Result<Vec<(i64, String)>> {
+        let mut found = self.conn.prepare_cached(
+            "SELECT t.id, r.ref FROM tracks t JOIN track_refs r ON r.track_id = t.id
+             WHERE r.source = ?1 AND t.art_url IS NULL AND IFNULL(t.cover, 0) = 0
+             ORDER BY t.id DESC LIMIT ?2",
+        )?;
+        let rows = found.query_map(params![source, most as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Gives the song `id` the cover at `url`, unless it has one by now.
+    pub fn set_art_if_none(&mut self, id: i64, url: &str) -> Result<bool> {
+        Ok(self.conn.execute("UPDATE tracks SET art_url = ?2 WHERE id = ?1 AND art_url IS NULL", params![id, url])? > 0)
+    }
+
     pub fn art_url_of(&self, id: i64) -> Result<Option<String>> {
         Ok(self
             .conn

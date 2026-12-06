@@ -286,6 +286,72 @@ fn fill_spotify_art(songs: &mut [Song]) {
     }
 }
 
+/// Songs brought in from Spotify links before their covers were asked for (or whose cover did not come in time)
+/// get them here: a little after the core starts and then every few minutes, a batch at a time, while Stash is
+/// online. A song Spotify gives no cover for is asked again only on a later start.
+pub(crate) fn run_art_fill(state: &State, stop: &std::sync::atomic::AtomicBool) {
+    const BATCH: usize = 200;
+    let wait = |for_: Duration| {
+        let until = Instant::now() + for_;
+        while Instant::now() < until {
+            if stop.load(Ordering::Relaxed) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        true
+    };
+    let mut none_for: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let mut rest = Duration::from_secs(20);
+    while wait(rest) {
+        rest = Duration::from_secs(5 * 60);
+        if offline(state) {
+            continue;
+        }
+        let Ok(wanted) = state.library.lock().unwrap().songs_without_art(SPOTIFY, BATCH + none_for.len()) else {
+            continue;
+        };
+        let wanted: Vec<(i64, String)> = wanted.into_iter().filter(|(id, _)| !none_for.contains(id)).take(BATCH).collect();
+        if wanted.is_empty() {
+            continue;
+        }
+        let next = AtomicUsize::new(0);
+        let found: Mutex<Vec<(i64, Option<String>)>> = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..ART_AT_ONCE.min(wanted.len()) {
+                scope.spawn(|| {
+                    loop {
+                        let n = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((id, theirs)) = wanted.get(n) else { break };
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        found.lock().unwrap().push((*id, links::spotify_track_art(theirs)));
+                    }
+                });
+            }
+        });
+        let found = found.into_inner().unwrap();
+        let mut filled = 0;
+        {
+            let mut library = state.library.lock().unwrap();
+            for (id, art) in &found {
+                match art {
+                    Some(url) => filled += usize::from(library.set_art_if_none(*id, url).unwrap_or(false)),
+                    None => {
+                        none_for.insert(*id);
+                    }
+                }
+            }
+        }
+        if filled > 0 {
+            state.edited();
+            // More may be waiting: the next batch comes soon.
+            rest = Duration::from_secs(5);
+        }
+    }
+}
+
 fn told(read: &Read) -> Value {
     json!({
         "kind": read.kind,

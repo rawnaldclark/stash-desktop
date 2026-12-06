@@ -1805,6 +1805,11 @@ impl Core {
                 let (state, stop) = (&state, &stop);
                 scope.spawn(move || crate::following::run(state, stop));
             }
+            // Covers for songs brought in from Spotify links without one.
+            {
+                let (state, stop) = (&state, &stop);
+                scope.spawn(move || crate::links::run_art_fill(state, stop));
+            }
             // The pages of the artists the listener follows, read from time to time for their new records.
             {
                 let (state, stop) = (&state, &stop);
