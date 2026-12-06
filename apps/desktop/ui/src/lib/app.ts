@@ -980,6 +980,12 @@ const library: LibraryAPI = {
 			if (!made) throw new Refused('The playlist was not made', 500);
 			return made;
 		}),
+	addLink: (text, download) =>
+		change(async () => {
+			const c = await core.addLink(text, download);
+			await took(c, c.playlist !== null ? [c.playlist] : []);
+			return { playlist: c.playlist !== null ? String(c.playlist) : null, name: c.name, songs: c.songs, queued: c.queued };
+		}),
 	followed: ro(followed),
 	releases: ro(releases),
 	followArtist: (sourceId, id, name, art) =>

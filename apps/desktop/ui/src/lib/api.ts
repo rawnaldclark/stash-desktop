@@ -230,6 +230,8 @@ export interface LibraryAPI {
 	createPlaylist(name: string): Promise<Playlist>;
 	/** Follows a YouTube Music playlist (or reads it again): a playlist of yours whose songs are that list's, kept up to date. */
 	followTube(id: string): Promise<Playlist>;
+	/** Brings a pasted link into the library; answers the playlist it became (none for a song), its songs and how many went on the downloads list. */
+	addLink(text: string, download: boolean): Promise<{ playlist: string | null; name: string; songs: number; queued: number }>;
 	/** The artists the listener follows, by name. */
 	followed: Readable<FollowedArtist[]>;
 	/** Records by followed artists that came out lately, the newest first (Home's "New releases"). */

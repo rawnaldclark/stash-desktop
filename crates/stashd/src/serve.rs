@@ -3523,6 +3523,9 @@ fn route(state: &State, request: &mut Request) -> Result<(Reply, bool)> {
     if let Some(response) = crate::following::route(state, request, &path)? {
         return Ok((response, false));
     }
+    if let Some(response) = crate::links::route(state, request, &path)? {
+        return Ok((response, false));
+    }
     // Before one artist's page (/api/artists/{id}), which "followed" is not.
     if let Some(response) = crate::artists_following::route(state, request, &path)? {
         return Ok((response, false));

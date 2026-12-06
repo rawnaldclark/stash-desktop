@@ -336,6 +336,13 @@ export const removeSongs = (what: DeleteWhat, opts: { playlists?: boolean; files
 export const createPlaylist = (name: string) => post<Changed>('/api/playlists', { name });
 /** Follows the YouTube Music playlist `id` ("VL…"), or reads it again: the answer's `id` is the playlist that follows it. */
 export const followTube = (id: string) => post<Changed & { changed?: boolean }>('/api/youtube/follow', { id });
+/** A pasted Spotify or YouTube Music link, read: what it is and its songs. Nothing is changed. */
+export type LinkSong = { title: string; artist: string; album: string | null; duration_ms: number | null; art: string | null };
+export type LinkRead = { kind: 'playlist' | 'album' | 'song'; name: string; byline: string | null; cover: string | null; service: string; partial: boolean; songs: LinkSong[] };
+export const readLink = (text: string) => post<LinkRead>('/api/links/read', { text });
+/** Brings a pasted link into the library (a playlist or album becomes a playlist) and, with `download`, onto the downloads list. */
+export type LinkAdded = Changed & { playlist: number | null; kind: LinkRead['kind']; name: string; songs: number; queued: number };
+export const addLink = (text: string, download: boolean) => post<LinkAdded>('/api/links/add', { text, download });
 /** An artist the listener follows: the source whose page it is ("youtube") and its name for them ("UC…"), and when
  * their page was last read (null: not yet). */
 export type FollowedArtist = { source: string; id: string; name: string; art: string | null; followed_at_ms: number; checked_ms: number | null };
