@@ -7,6 +7,7 @@ mod away;
 mod blocking;
 pub mod check_addon;
 mod cloud;
+mod dash_save;
 pub mod demo_addon;
 mod discover;
 mod early;

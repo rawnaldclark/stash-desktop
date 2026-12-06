@@ -936,9 +936,24 @@ impl Addon {
         Ok(info)
     }
 
+    /// As [`Addon::download`], but a lossless stream in pieces (DASH) is accepted too, for a host that can put the
+    /// pieces together into one file: a source whose lossless only comes that way (Stash's Tidal) then gives it, and
+    /// its plain file (AAC) only when it has no lossless. One request either way.
+    pub fn download_pieces_too(&self, id: &str, want: &StreamRequest) -> Result<StreamInfo> {
+        let info = self
+            .download_with(id, want, true)
+            .map_err(|e| self.hinted(e))?;
+        self.within_reach(&info.url)?;
+        Ok(info)
+    }
+
     fn download_as_given(&self, id: &str, want: &StreamRequest) -> Result<StreamInfo> {
+        self.download_with(id, want, false)
+    }
+
+    fn download_with(&self, id: &str, want: &StreamRequest, pieces: bool) -> Result<StreamInfo> {
         let want = StreamRequest {
-            deliveries: vec![Delivery::None],
+            deliveries: if pieces { vec![Delivery::None, Delivery::Dash] } else { vec![Delivery::None] },
             ..want.clone()
         };
         if self.manifest.dialect == Dialect::Eclipse {
@@ -964,7 +979,7 @@ impl Addon {
         url.query_pairs_mut()
             .append_pair("tier", want.tier.as_str())
             .append_pair("minTier", want.min_tier.as_str())
-            .append_pair("manifest", "none");
+            .append_pair("manifest", if pieces { "none,dash" } else { "none" });
         let info: StreamInfo = self.counted_json(url.as_str(), id, true)?;
         check_stream(&info, &want)?;
         Ok(info)
