@@ -26,6 +26,8 @@ use crate::serve::{Reply, State, body_json, now_ms, refuse, reply_json, through_
 
 /// The setting that names the downloads folder.
 pub(crate) const FOLDER: &str = "downloads.folder";
+/// The setting that says saving is paused ("1"): kept, so a pause outlasts a restart.
+pub(crate) const PAUSED: &str = "downloads.paused";
 /// How often the one coming in checks it is still wanted.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// How often, with nothing to save, the lists kept on this computer are looked at for songs that came onto them (a
@@ -41,6 +43,10 @@ pub(crate) struct Saving {
     lists: AtomicBool,
     /// Saving waits (see [`Held`]).
     held: Mutex<Option<Held>>,
+    /// The listener paused saving: nothing is fetched, the song coming in is let go, and the list stays as it is.
+    paused: AtomicBool,
+    /// The songs only an extension that waits for its verification has: they wait for it, and the rest go on.
+    parked: Mutex<std::collections::HashSet<i64>>,
     /// The song tried last, while it had trouble that may be its own and nothing came after it (a song saved, a song
     /// failed for its own reasons, trouble that is everyone's), and when: the next song with such trouble soon after
     /// makes a run (see [`Saving::unsure`]).
@@ -300,6 +306,23 @@ impl Saving {
         }
     }
 
+    fn park(&self, id: i64) {
+        self.parked.lock().unwrap().insert(id);
+    }
+
+    fn parked(&self, id: i64) -> bool {
+        self.parked.lock().unwrap().contains(&id)
+    }
+
+    fn parked_count(&self) -> usize {
+        self.parked.lock().unwrap().len()
+    }
+
+    /// Whether the listener paused saving.
+    pub(crate) fn paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
     fn wait(&self, at_most: Duration) {
         let rung = self.bell.0.lock().unwrap();
         let (mut rung, _) = self
@@ -330,9 +353,20 @@ pub(crate) fn folder(library: &Library) -> PathBuf {
 /// Works through the list until `stop`: the first asked for first, one at a time (an add-on's allowance is spent
 /// one song at a time, and a line is not shared between two big files).
 pub(crate) fn run(state: &State, stop: &AtomicBool) {
-    let _ = state.library.lock().unwrap().requeue_downloads();
+    {
+        let mut library = state.library.lock().unwrap();
+        let _ = library.requeue_downloads();
+        let paused = library.setting(PAUSED).ok().flatten().as_deref() == Some("1");
+        state.saving.paused.store(paused, Ordering::Relaxed);
+    }
     let mut looked: Option<Instant> = None;
+    let mut parked_run = 0usize;
     while !stop.load(Ordering::Relaxed) {
+        // Paused by the listener: the list waits as it is until Resume.
+        if state.saving.paused() {
+            state.saving.wait(Duration::from_secs(2));
+            continue;
+        }
         // Offline, nothing is fetched: what was asked for waits.
         if crate::serve::offline(state) {
             state.saving.wait(Duration::from_secs(2));
@@ -358,8 +392,25 @@ pub(crate) fn run(state: &State, stop: &AtomicBool) {
             looked = Some(Instant::now());
         }
         let next = state.library.lock().unwrap().next_download().ok().flatten();
+        // No extension waits for its verification any more: the songs that waited for one are tried again.
+        if crate::mornye::waits_verification().is_empty() {
+            state.saving.parked.lock().unwrap().clear();
+        }
         match next {
-            Some(id) => save(state, id, stop),
+            // A song that waits for an extension's verification goes to the back without being asked for, so the
+            // songs behind it are saved; once only such songs are left, saving rests until the verification.
+            Some(id) if state.saving.parked(id) => {
+                let _ = state.library.lock().unwrap().download_held(id, now_ms());
+                parked_run += 1;
+                if parked_run >= state.saving.parked_count() {
+                    parked_run = 0;
+                    state.saving.wait(Duration::from_secs(5));
+                }
+            }
+            Some(id) => {
+                parked_run = 0;
+                save(state, id, stop)
+            }
             None => state.saving.wait(Duration::from_secs(2)),
         }
     }
@@ -403,6 +454,15 @@ fn save(state: &State, id: i64, stop: &AtomicBool) {
         }
         // Everyone's: the song waits its turn again at the back of the line, and saving waits before it asks again (an
         // add-on whose allowance is spent is not asked for every song on the list). It never gives a song up.
+        // An extension asks for its verification again (Mornye's lapse every half hour or so): only the listener can
+        // give it, and the other sources still work. The song waits for it at the back; nothing else waits.
+        Err(Trouble::Held(why, _))
+            if why.contains(crate::mornye::VERIFY_WORDS) && !crate::mornye::waits_verification().is_empty() =>
+        {
+            state.saving.settled();
+            back();
+            state.saving.park(id);
+        }
         Err(Trouble::Held(why, after)) => {
             state.saving.settled();
             back();
@@ -421,8 +481,8 @@ fn save(state: &State, id: i64, stop: &AtomicBool) {
         Err(Trouble::Refused(why, code)) => {
             unsure(Unsure::Refused(code), why.clone(), why, None, true)
         }
-        // Stopped because Stash went offline: it waits for the connection, first on the list as it was.
-        Err(Trouble::Cancelled) if crate::serve::offline(state) => {
+        // Stopped because Stash went offline, or the listener paused: it waits, first on the list as it was.
+        Err(Trouble::Cancelled) if crate::serve::offline(state) || state.saving.paused() => {
             let _ = state.library.lock().unwrap().requeue_downloads();
         }
         Err(Trouble::Cancelled) => {}
@@ -537,7 +597,7 @@ fn fetch_and_keep(state: &State, id: i64, stop: &AtomicBool) -> Result<bool, Tro
             &info.url,
             reach,
             &part,
-            &|| !wanted.get() || stop.load(Ordering::Relaxed) || crate::serve::offline(state),
+            &|| !wanted.get() || stop.load(Ordering::Relaxed) || crate::serve::offline(state) || state.saving.paused(),
             &mut |bytes, of| {
                 *state.saving.now.lock().unwrap() = Some(Progress { id, bytes, of });
                 if looked.get().elapsed() >= LOOK_EVERY {
@@ -841,6 +901,10 @@ pub(crate) fn route(
             "counts": library.download_counts()?,
             "now": *state.saving.now.lock().unwrap(),
             "held": state.saving.held_json(),
+            "paused": state.saving.paused(),
+            // The extensions that wait for their verification, and how many songs wait for one.
+            "verify": crate::mornye::waits_verification().into_iter().map(|(key, name)| json!({ "key": key, "name": name })).collect::<Vec<_>>(),
+            "verify_waiting": state.saving.parked_count(),
             "folder": folder(&library).to_string_lossy(),
         }))
     };
@@ -910,6 +974,19 @@ pub(crate) fn route(
             // are asked again for those songs where their "no" was not believed.
             state.lacks.forget_doubted(&ids);
             state.saving.forgive();
+            state.saving.ring();
+            Ok(Some(reply_json(200, listed(state, 0, 0)?)))
+        }
+        // Pauses saving (`{"on": true}`) or goes on with it: the list is kept either way, and the song that was coming
+        // in starts again from its beginning.
+        (Method::Post, "/api/downloads/pause") => {
+            let on = body_json(request)?.get("on").and_then(Value::as_bool) == Some(true);
+            state
+                .library
+                .lock()
+                .unwrap()
+                .set_setting(PAUSED, if on { "1" } else { "0" })?;
+            state.saving.paused.store(on, Ordering::Relaxed);
             state.saving.ring();
             Ok(Some(reply_json(200, listed(state, 0, 0)?)))
         }
