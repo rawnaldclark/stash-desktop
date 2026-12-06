@@ -25,6 +25,7 @@ pub mod import;
 pub mod lastfm;
 pub mod library;
 pub mod link;
+pub mod links;
 pub mod listenbrainz;
 pub mod lists;
 pub mod local;

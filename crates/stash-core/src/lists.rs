@@ -743,6 +743,23 @@ impl Library {
         Ok(files)
     }
 
+    /// The songs that have no cover on the web and are known to `source` (its id for each): at most `most`, the
+    /// newest first. A file with a cover of its own is left out.
+    pub fn songs_without_art(&self, source: &str, most: usize) -> Result<Vec<(i64, String)>> {
+        let mut found = self.conn.prepare_cached(
+            "SELECT t.id, r.ref FROM tracks t JOIN track_refs r ON r.track_id = t.id
+             WHERE r.source = ?1 AND t.art_url IS NULL AND IFNULL(t.cover, 0) = 0
+             ORDER BY t.id DESC LIMIT ?2",
+        )?;
+        let rows = found.query_map(params![source, most as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Gives the song `id` the cover at `url`, unless it has one by now.
+    pub fn set_art_if_none(&mut self, id: i64, url: &str) -> Result<bool> {
+        Ok(self.conn.execute("UPDATE tracks SET art_url = ?2 WHERE id = ?1 AND art_url IS NULL", params![id, url])? > 0)
+    }
+
     /// The cover address another Stash or an add-on gave for the song `id`.
     pub fn art_url_of(&self, id: i64) -> Result<Option<String>> {
         Ok(self
@@ -2688,6 +2705,23 @@ mod tests {
         refused.refuse_writes().unwrap();
         let e = refused.set_setting("a", "b").unwrap_err();
         assert!(e.of_the_file(), "a write refused, as on a full disk: {e}");
+    }
+
+    #[test]
+    fn a_cover_found_after_a_song_was_queued_is_the_one_read_for_it() {
+        let mut library = Library::open_in_memory().unwrap();
+        let song = |title: &str| crate::import::Song {
+            title: title.into(),
+            artist: "Someone".into(),
+            ..Default::default()
+        };
+        let ids = library.adopt_songs(&[song("Alpha"), song("Other")]).unwrap();
+        assert!(library.art_of(&ids).unwrap().is_empty(), "neither has a cover yet");
+        assert!(library.set_art_if_none(ids[0], "https://covers.example/a.jpg").unwrap());
+        assert!(!library.set_art_if_none(ids[0], "https://covers.example/b.jpg").unwrap(), "the first one stays");
+        let art = library.art_of(&ids).unwrap();
+        assert_eq!(art.get(&ids[0]).map(String::as_str), Some("https://covers.example/a.jpg"));
+        assert!(!art.contains_key(&ids[1]));
     }
 
     #[test]

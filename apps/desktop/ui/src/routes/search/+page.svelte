@@ -13,6 +13,8 @@
 	import { openSongMenu, songMenu } from '../../lib/ui/song-menu';
 	import { clearRecent, loadRecent, recentId, removeRecent, S, saveRecent, saveRecentSong, L, ui, type RecentEntry } from '../../lib/ui/state.svelte';
 	import { requestSong } from '../../lib/ui/request';
+	import { goto } from '$app/navigation';
+	import LinkPanel from '../../lib/desktop/LinkPanel.svelte';
 
 	const q = $derived((page.url.searchParams.get('q') ?? '').trim());
 	let result = $state.raw<SearchResult | null>(null);
@@ -20,6 +22,31 @@
 	let failedAll = $state(false);
 	let open = $state<Record<string, boolean>>({});
 	let recent = $state(loadRecent());
+	/** A pasted link in the box (a web address, or a `spotify:` name) is read as a link, not searched for. */
+	const isLink = $derived(/^(https?:\/\/|spotify:)\S+$/i.test(q));
+	/** The Links option under an empty box: open, it is a field to paste a link into. */
+	let pasting = $state(false);
+	let pasted = $state('');
+	let pasteBox = $state<HTMLInputElement>();
+	const openLink = (text: string) => {
+		const link = text.trim();
+		if (!link) return;
+		pasting = false;
+		pasted = '';
+		void goto(`/search?q=${encodeURIComponent(link)}`);
+	};
+	/** Opens the field, with what is on the clipboard already in it when that is a link (the window may not be allowed to read it). */
+	async function startPasting() {
+		pasting = true;
+		try {
+			const clip = (await navigator.clipboard.readText()).trim();
+			if (/^(https?:\/\/|spotify:)\S+$/i.test(clip) && !pasted) pasted = clip;
+		} catch {
+			// No clipboard: the listener pastes it themselves.
+		}
+		pasteBox?.focus();
+		pasteBox?.select();
+	}
 
 	// Keep the header box in step with the address (back/forward).
 	$effect(() => {
@@ -28,7 +55,7 @@
 
 	$effect(() => {
 		const query = q;
-		if (!query) {
+		if (!query || isLink) {
 			result = null;
 			loading = false;
 			failedAll = false;
@@ -106,7 +133,25 @@
 </script>
 
 <div class="view view-in view-search">
-	{#if !q}
+	{#if isLink}
+		<LinkPanel text={q} />
+	{:else if !q}
+		{#if !ui.offline}
+			<div class="lk-opt">
+				{#if pasting}
+					<form class="lk-form" onsubmit={(e) => { e.preventDefault(); openLink(pasted); }}>
+						<span class="rs-pic"><Icon name="link" /></span>
+						<input bind:this={pasteBox} bind:value={pasted} class="lk-input" type="url" placeholder="Paste a Spotify or YouTube Music link" aria-label="A link to a playlist, an album or a song" onkeydown={(e) => { if (e.key === 'Escape') { pasting = false; pasted = ''; } }} />
+						<button type="submit" class="btn" disabled={!pasted.trim()}>Open</button>
+					</form>
+				{:else}
+					<button type="button" class="rs-main lk-open" onclick={startPasting}>
+						<span class="rs-pic"><Icon name="link" /></span>
+						<span class="rs-txt"><b>Links</b><i>Paste a Spotify or YouTube Music link to add or download a playlist, an album or a song</i></span>
+					</button>
+				{/if}
+			</div>
+		{/if}
 		{#if recent.length}
 			<div class="rs-head">
 				<p class="caps">Recent searches</p>
@@ -239,3 +284,12 @@
 		</div>
 	{/if}
 </div>
+
+<style>
+	.lk-opt { max-width: 640px; margin: 4px 0 12px; }
+	.lk-open { width: 100%; }
+	@media (hover: hover) and (pointer: fine) { .lk-open:hover { background: var(--wp-hover); } }
+	.lk-form { display: flex; align-items: center; gap: 12px; padding: 6px 8px; }
+	.lk-input { flex: 1 1 auto; min-width: 0; height: 40px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--wp-line-2); background: transparent; color: var(--wp-text); font: 400 14px/1 var(--font-body); }
+	.lk-input:focus-visible { outline: 2px solid var(--wp-accent, currentColor); outline-offset: 1px; }
+</style>

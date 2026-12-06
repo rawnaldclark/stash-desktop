@@ -199,10 +199,13 @@ function itemOfQueued(q: Queued): LibraryItem {
 		// saved in the background).
 		if (known) {
 			const away = q.here === false;
-			if ((known.item.here === false) === away) return known.item;
+			// A cover found since this window read the song (a link's songs get theirs in the background).
+			const art = known.item.artwork?.length ? undefined : core.artUrl(q.art);
+			if ((known.item.here === false) === away && !art) return known.item;
 			const item = { ...known.item };
 			if (away) item.here = false;
 			else delete item.here;
+			if (art) item.artwork = [{ url: art }];
 			return item;
 		}
 	}
@@ -979,6 +982,12 @@ const library: LibraryAPI = {
 			const made = get(playlists).find((p) => p.id === String(c.id));
 			if (!made) throw new Refused('The playlist was not made', 500);
 			return made;
+		}),
+	addLink: (text, download) =>
+		change(async () => {
+			const c = await core.addLink(text, download);
+			await took(c, c.playlist !== null ? [c.playlist] : []);
+			return { playlist: c.playlist !== null ? String(c.playlist) : null, name: c.name, songs: c.songs, queued: c.queued };
 		}),
 	followed: ro(followed),
 	releases: ro(releases),
