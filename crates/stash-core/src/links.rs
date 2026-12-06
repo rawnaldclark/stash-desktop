@@ -303,6 +303,20 @@ pub fn resolve_short(url: &str) -> Option<MusicLink> {
     }
 }
 
+/// The cover of the Spotify song `id`, from Spotify's public oEmbed answer (no login). A playlist's embed page lists
+/// its songs without their covers, so each is asked for here. The larger size is named when the address is one of
+/// Spotify's usual ones.
+pub fn spotify_track_art(id: &str) -> Option<String> {
+    if !spotify_id(id) {
+        return None;
+    }
+    let (body, _) = page(&format!("https://open.spotify.com/oembed?url=spotify:track:{id}")).ok()?;
+    let v: Value = serde_json::from_str(&body).ok()?;
+    let art = v.get("thumbnail_url").and_then(Value::as_str).filter(|u| u.starts_with("https://"))?;
+    // "ab67616d00001e02…" is the 300 px cover; "ab67616d0000b273…" is the same cover at 640 px.
+    Some(art.replace("/image/ab67616d00001e02", "/image/ab67616d0000b273"))
+}
+
 /// What YouTube itself calls the video `video`: its title and the channel that posted it ("Rick Astley"; an
 /// artist's auto-made channel loses its " - Topic"). From YouTube's public oEmbed answer, which needs no login.
 pub fn youtube_named(video: &str) -> Option<(String, String)> {

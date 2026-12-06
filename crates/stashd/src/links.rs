@@ -11,7 +11,9 @@
 //! A link names nothing private, but reading one asks Spotify or YouTube Music for it: only when the listener
 //! pastes one, and never while Stash is offline.
 
-use std::sync::atomic::Ordering;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -243,6 +245,47 @@ fn spotify(_state: &State, kind: &'static str, id: &str, now: i64) -> std::resul
     })
 }
 
+/// How many covers are asked for at once, and how long the whole of it may take: a song whose cover did not come in
+/// that time is added without one.
+const ART_AT_ONCE: usize = 8;
+const ART_WITHIN: Duration = Duration::from_secs(20);
+
+/// Gives each Spotify song that has no cover its own (a playlist's page lists songs without them): asked of Spotify
+/// a few at a time, so a hundred songs take a couple of seconds.
+fn fill_spotify_art(songs: &mut [Song]) {
+    let wanted: Vec<(usize, String)> = songs
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.art_url.is_none())
+        .filter_map(|(i, s)| s.refs.iter().find(|(source, _)| source == SPOTIFY).map(|(_, id)| (i, id.clone())))
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let until = Instant::now() + ART_WITHIN;
+    let next = AtomicUsize::new(0);
+    let found: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..ART_AT_ONCE.min(wanted.len()) {
+            scope.spawn(|| {
+                loop {
+                    let n = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((i, id)) = wanted.get(n) else { break };
+                    if Instant::now() >= until {
+                        break;
+                    }
+                    if let Some(art) = links::spotify_track_art(id) {
+                        found.lock().unwrap().push((*i, art));
+                    }
+                }
+            });
+        }
+    });
+    for (i, art) in found.into_inner().unwrap() {
+        songs[i].art_url = Some(art);
+    }
+}
+
 fn told(read: &Read) -> Value {
     json!({
         "kind": read.kind,
@@ -276,6 +319,8 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
         "/api/links/add" => {
             let download = body.get("download").and_then(Value::as_bool) == Some(true);
             let now = now_ms();
+            let mut read = read;
+            fill_spotify_art(&mut read.songs);
             let mut library = state.library.lock().unwrap();
             let rows = library.adopt_songs(&read.songs)?;
             let playlist = match (&read.follows, read.kind) {
