@@ -90,7 +90,7 @@
 					<li><span class="lk-n">{i + 1}</span><span class="rs-txt"><b>{s.title}</b><i>{s.artist}</i></span></li>
 				{/each}
 			</ol>
-			{#if read.songs.length > SHOW}<p class="s-hint">and {count(read.songs.length - SHOW)} more</p>{/if}
+			{#if read.songs.length > SHOW}<p class="s-hint">and {read.songs.length - SHOW} more {read.songs.length - SHOW === 1 ? 'song' : 'songs'}</p>{/if}
 		{/if}
 	</section>
 {/if}
