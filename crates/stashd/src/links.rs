@@ -108,9 +108,21 @@ fn read_link(state: &State, link: MusicLink) -> std::result::Result<Read, Troubl
         }
         MusicLink::YouTubeSong { video, .. } => {
             let youtube = youtube(state)?;
-            // YouTube Music's search answers a video's id with the video.
-            let found = youtube.songs(&video).map_err(|e| trouble(502, &e.in_words()))?;
-            let Some(song) = found.into_iter().find(|s| s.id == video) else {
+            // YouTube Music has no "song by its id": the video's own title and channel are searched for, and the
+            // song with that id is taken; when the link is the video and not the song (a music video), the first
+            // song found under that name is the one meant.
+            let Some((title, author)) = links::youtube_named(&video) else {
+                return Err(trouble(404, "YouTube does not know that video"));
+            };
+            let plain = plain_title(&title, &author);
+            let found = youtube.songs(&format!("{author} {plain}")).map_err(|e| trouble(502, &e.in_words()))?;
+            let same = |t: &str| stash_core::identity::fold(t) == stash_core::identity::fold(&plain);
+            let at = found
+                .iter()
+                .position(|s| s.id == video)
+                .or_else(|| found.iter().position(|s| same(&s.title)))
+                .unwrap_or(0);
+            let Some(song) = found.into_iter().nth(at) else {
                 return Err(trouble(404, "YouTube Music does not know that as a song"));
             };
             let cover = song.art.clone();
@@ -130,6 +142,44 @@ fn read_link(state: &State, link: MusicLink) -> std::result::Result<Read, Troubl
 
 fn youtube(state: &State) -> std::result::Result<std::sync::Arc<stash_core::youtube::YouTube>, Trouble> {
     state.youtube_on().ok_or_else(|| trouble(404, "YouTube Music is switched off: switch it on in Settings to read its links"))
+}
+
+/// A video's title as a song's: without what brackets add ("(Official Video)", "[4K Remaster]") and without the
+/// artist in front ("Rick Astley - Never Gonna Give You Up" is "Never Gonna Give You Up").
+fn plain_title(title: &str, author: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0u32;
+    for c in title.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lead = author.trim().to_lowercase();
+    let rest = if !lead.is_empty() && out.to_lowercase().starts_with(&lead) && out.is_char_boundary(lead.len()) {
+        out[lead.len()..].trim_start_matches([' ', '-', '–', '—', ':']).to_string()
+    } else {
+        out.clone()
+    };
+    if rest.is_empty() { out } else { rest }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_title;
+
+    #[test]
+    fn a_video_title_becomes_the_song_title() {
+        assert_eq!(
+            plain_title("Rick Astley - Never Gonna Give You Up (Official Video) [4K Remaster]", "Rick Astley"),
+            "Never Gonna Give You Up"
+        );
+        assert_eq!(plain_title("Fade Into You", "Mazzy Star"), "Fade Into You");
+        assert_eq!(plain_title("Slowdive", "Slowdive"), "Slowdive");
+    }
 }
 
 fn named(title: &str, otherwise: &str) -> String {

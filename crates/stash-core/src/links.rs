@@ -303,6 +303,17 @@ pub fn resolve_short(url: &str) -> Option<MusicLink> {
     }
 }
 
+/// What YouTube itself calls the video `video`: its title and the channel that posted it ("Rick Astley"; an
+/// artist's auto-made channel loses its " - Topic"). From YouTube's public oEmbed answer, which needs no login.
+pub fn youtube_named(video: &str) -> Option<(String, String)> {
+    let url = format!("https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v={video}");
+    let (body, _) = page(&url).ok()?;
+    let v: Value = serde_json::from_str(&body).ok()?;
+    let title = text_at(&v, "title")?;
+    let author = text_at(&v, "author_name").unwrap_or_default();
+    Some((title, author.trim_end_matches(" - Topic").trim().to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
