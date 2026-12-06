@@ -138,6 +138,38 @@ fn lossless_of(quality_options: &Value) -> bool {
     })
 }
 
+/// The extensions that asked for their verification again and have not had it since: (key, name). Saving reads it:
+/// songs only such an extension has wait for the verification, and the rest of the list goes on.
+static WAITING: Mutex<Vec<(String, &'static str)>> = Mutex::new(Vec::new());
+
+/// The words a verification need is told in (also how saving knows one: see `saving::save`).
+pub(crate) const VERIFY_WORDS: &str = "asks you to pass its verification first";
+
+/// The extensions waiting for their verification: (key, name).
+pub(crate) fn waits_verification() -> Vec<(String, &'static str)> {
+    WAITING.lock().unwrap().clone()
+}
+
+fn note_verify(key: &str, who: &'static str) {
+    let mut waiting = WAITING.lock().unwrap();
+    if !waiting.iter().any(|(k, _)| k == key) {
+        waiting.push((key.to_string(), who));
+    }
+}
+
+/// The extension `key` was verified (or signed out, or removed): it no longer waits.
+pub(crate) fn verified(key: &str) {
+    WAITING.lock().unwrap().retain(|(k, _)| k != key);
+}
+
+/// As [`trouble_of`], and a need for verification is remembered for the extension `key`.
+fn trouble_from(key: &str, who: &'static str, trouble: Trouble) -> AddonError {
+    if matches!(trouble, Trouble::Verify { .. }) {
+        note_verify(key, who);
+    }
+    trouble_of(who, trouble)
+}
+
 fn trouble_of(who: &'static str, trouble: Trouble) -> AddonError {
     let (code, retry_after) = match &trouble {
         Trouble::Failed(_) => (Code::Unavailable, None),
@@ -151,7 +183,7 @@ fn trouble_of(who: &'static str, trouble: Trouble) -> AddonError {
     };
     let message = match &trouble {
         Trouble::Verify { .. } => format!(
-            "{who} asks you to pass its verification first: Settings, Mornye extensions, {who}, Verify"
+            "{who} {VERIFY_WORDS}: Settings, Mornye extensions, {who}, Verify"
         ),
         other => format!("{who}: {}", other.message()),
     };
@@ -267,7 +299,7 @@ impl BuiltIn for Source {
             .mornye
             .packages
             .search(&self.key, query, limit.min(20) as usize)
-            .map_err(|t| trouble_of(self.who, t))?;
+            .map_err(|t| trouble_from(&self.key, self.who, t))?;
         Ok(found
             .into_iter()
             .filter_map(|t| track(t, self.lossless))
@@ -277,7 +309,7 @@ impl BuiltIn for Source {
     fn stream(&self, id: &str) -> Result<StreamInfo, AddonError> {
         self.mornye
             .prepare(&self.key, id)
-            .map_err(|t| trouble_of(self.who, t))
+            .map_err(|t| trouble_from(&self.key, self.who, t))
     }
 }
 
@@ -1189,6 +1221,8 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
             let key = key_of(&body).to_string();
             match mornye.packages.verify(&key) {
                 Ok(None) => {
+                    verified(&key);
+                    state.saving.ring();
                     state.reload_addons()?;
                     reply_json(200, json!({ "ready": true }))
                 }
@@ -1221,6 +1255,8 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
         "/api/mornye/callback" => match mornye.packages.callback(key_of(&body), text("url").trim())
         {
             Ok(said) => {
+                verified(key_of(&body));
+                state.saving.ring();
                 state.reload_addons()?;
                 reply_json(200, said)
             }

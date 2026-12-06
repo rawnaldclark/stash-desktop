@@ -45,6 +45,8 @@ pub(crate) struct Saving {
     held: Mutex<Option<Held>>,
     /// The listener paused saving: nothing is fetched, the song coming in is let go, and the list stays as it is.
     paused: AtomicBool,
+    /// The songs only an extension that waits for its verification has: they wait for it, and the rest go on.
+    parked: Mutex<std::collections::HashSet<i64>>,
     /// The song tried last, while it had trouble that may be its own and nothing came after it (a song saved, a song
     /// failed for its own reasons, trouble that is everyone's), and when: the next song with such trouble soon after
     /// makes a run (see [`Saving::unsure`]).
@@ -304,6 +306,18 @@ impl Saving {
         }
     }
 
+    fn park(&self, id: i64) {
+        self.parked.lock().unwrap().insert(id);
+    }
+
+    fn parked(&self, id: i64) -> bool {
+        self.parked.lock().unwrap().contains(&id)
+    }
+
+    fn parked_count(&self) -> usize {
+        self.parked.lock().unwrap().len()
+    }
+
     /// Whether the listener paused saving.
     pub(crate) fn paused(&self) -> bool {
         self.paused.load(Ordering::Relaxed)
@@ -346,6 +360,7 @@ pub(crate) fn run(state: &State, stop: &AtomicBool) {
         state.saving.paused.store(paused, Ordering::Relaxed);
     }
     let mut looked: Option<Instant> = None;
+    let mut parked_run = 0usize;
     while !stop.load(Ordering::Relaxed) {
         // Paused by the listener: the list waits as it is until Resume.
         if state.saving.paused() {
@@ -377,8 +392,25 @@ pub(crate) fn run(state: &State, stop: &AtomicBool) {
             looked = Some(Instant::now());
         }
         let next = state.library.lock().unwrap().next_download().ok().flatten();
+        // No extension waits for its verification any more: the songs that waited for one are tried again.
+        if crate::mornye::waits_verification().is_empty() {
+            state.saving.parked.lock().unwrap().clear();
+        }
         match next {
-            Some(id) => save(state, id, stop),
+            // A song that waits for an extension's verification goes to the back without being asked for, so the
+            // songs behind it are saved; once only such songs are left, saving rests until the verification.
+            Some(id) if state.saving.parked(id) => {
+                let _ = state.library.lock().unwrap().download_held(id, now_ms());
+                parked_run += 1;
+                if parked_run >= state.saving.parked_count() {
+                    parked_run = 0;
+                    state.saving.wait(Duration::from_secs(5));
+                }
+            }
+            Some(id) => {
+                parked_run = 0;
+                save(state, id, stop)
+            }
             None => state.saving.wait(Duration::from_secs(2)),
         }
     }
@@ -422,6 +454,15 @@ fn save(state: &State, id: i64, stop: &AtomicBool) {
         }
         // Everyone's: the song waits its turn again at the back of the line, and saving waits before it asks again (an
         // add-on whose allowance is spent is not asked for every song on the list). It never gives a song up.
+        // An extension asks for its verification again (Mornye's lapse every half hour or so): only the listener can
+        // give it, and the other sources still work. The song waits for it at the back; nothing else waits.
+        Err(Trouble::Held(why, _))
+            if why.contains(crate::mornye::VERIFY_WORDS) && !crate::mornye::waits_verification().is_empty() =>
+        {
+            state.saving.settled();
+            back();
+            state.saving.park(id);
+        }
         Err(Trouble::Held(why, after)) => {
             state.saving.settled();
             back();
@@ -855,6 +896,9 @@ pub(crate) fn route(
             "now": *state.saving.now.lock().unwrap(),
             "held": state.saving.held_json(),
             "paused": state.saving.paused(),
+            // The extensions that wait for their verification, and how many songs wait for one.
+            "verify": crate::mornye::waits_verification().into_iter().map(|(key, name)| json!({ "key": key, "name": name })).collect::<Vec<_>>(),
+            "verify_waiting": state.saving.parked_count(),
             "folder": folder(&library).to_string_lossy(),
         }))
     };

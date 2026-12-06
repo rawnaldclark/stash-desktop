@@ -913,6 +913,9 @@ export type Downloads = {
 	held?: { why: string; until_ms: number } | null;
 	/** The listener paused saving: the list waits as it is. */
 	paused?: boolean;
+	/** The extensions that ask for their verification again, and how many songs wait for one (the rest go on). */
+	verify?: { key: string; name: string }[];
+	verify_waiting?: number;
 	folder: string;
 	queued?: number;
 };

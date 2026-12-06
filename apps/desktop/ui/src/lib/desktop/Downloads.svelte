@@ -107,6 +107,28 @@
 			ui.toast(trouble(e));
 		}
 	}
+	/** Opens an extension's verification page (a window of its own); where that cannot open, Settings has the steps. */
+	let verifying = $state('');
+	async function verify(key: string, name: string) {
+		verifying = key;
+		try {
+			const r = await core.mornyeVerify(key);
+			if (r.ready) ui.toast(`${name} is verified: its songs go on`);
+			else if (!r.window) ui.toast(`Open Settings, Mornye extensions, ${name}, Verify`);
+			await read();
+		} catch (e) {
+			ui.toast(trouble(e));
+		} finally {
+			verifying = '';
+		}
+	}
+	// Said once when an extension starts to wait, wherever the list is looked at from.
+	let toldVerify = '';
+	$effect(() => {
+		const names = (d?.verify ?? []).map((v) => v.name).join(', ');
+		if (names && names !== toldVerify) ui.toast(`${names} needs verifying again: the other downloads go on`);
+		toldVerify = names;
+	});
 	async function pause(on: boolean) {
 		try {
 			d = await core.pauseSaving(on);
@@ -166,6 +188,14 @@
 			{/if}
 			{#if d.counts.failed || d.held}<button type="button" class="btn ghost" onclick={retry}>Try again</button>{/if}
 		</div>
+		{#each d.verify ?? [] as v (v.key)}
+			<ul class="dl-why" role="status">
+				<li>
+					{v.name} needs verifying again{d.verify_waiting ? `: ${d.verify_waiting} ${d.verify_waiting === 1 ? 'song waits' : 'songs wait'} for it` : ''}. The rest of the list goes on.
+					<button type="button" class="btn dl-verify" disabled={verifying === v.key} onclick={() => verify(v.key, v.name)}>Verify</button>
+				</li>
+			</ul>
+		{/each}
 		{#if d.paused}
 			<ul class="dl-why" role="status"><li>Saving is paused. The songs waiting stay on the list until you press Resume.</li></ul>
 		{:else if d.held}
@@ -198,6 +228,7 @@
 {/if}
 
 <style>
+	.dl-verify { margin-left: 10px; height: 30px; padding: 0 12px; vertical-align: middle; }
 	.dl-why { margin: 0 0 12px; padding: 10px 14px; border-radius: 10px; background: var(--wp-field); color: var(--wp-text-2); font: 400 13px/1.45 var(--font-body); list-style: none; }
 	.dl-why b { color: var(--wp-text); font-weight: 600; }
 	.dl-where { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 18px 0 0; color: var(--wp-text-2); font: 400 13px/1.4 var(--font-body); }
