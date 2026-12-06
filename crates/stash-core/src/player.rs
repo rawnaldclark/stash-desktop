@@ -38,6 +38,31 @@ pub const STANDARD_HZ: f64 = 440.0;
 pub const MIN_HZ: f64 = 392.0;
 pub const MAX_HZ: f64 = 494.0;
 
+/// Whether Tuning is offered at all in this build. It is off for the first PC release: mpv's own `pitch` is not a good
+/// enough tuner (it drifts between 432 and 440 on real music and runs about 2% slow), so until the phone's engine is
+/// in the player nothing writes `pitch`, the stored setting is kept but ignored, and the window hides Tuning.
+pub const TUNING_AVAILABLE: bool = false;
+
+/// Whether Tuning is available now: `TUNING_AVAILABLE`, or `STASH_TUNING=1` in a debug build (for development; a release
+/// build ignores it, so no setting or environment can bring a half-working Tuning back for a listener). Read once; when the
+/// override is on, one line says so.
+pub fn tuning_available() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::env::var("STASH_TUNING")
+            .map(|v| matches!(v.trim(), "1" | "true" | "on"))
+            .unwrap_or(false);
+        if asked && !TUNING_AVAILABLE {
+            if cfg!(debug_assertions) {
+                eprintln!("stash: STASH_TUNING is on: Tuning is available (development build)");
+            } else {
+                eprintln!("stash: STASH_TUNING is ignored in a release build: Tuning is not available yet");
+            }
+        }
+        TUNING_AVAILABLE || (asked && cfg!(debug_assertions))
+    })
+}
+
 /// A tuning within its limits, to a tenth of a hertz (anything that is not a number is the standard).
 pub fn tuning_hz(hz: f64) -> f64 {
     if !hz.is_finite() {
@@ -272,6 +297,9 @@ pub struct PlayerState {
     pub speed: f64,
     /// Tuning: the A songs are heard at, in Hz (440 as recorded); the speed is not changed by it.
     pub tuning: f64,
+    /// Whether this build offers Tuning (the switch alone); when false the window shows no Tuning. `tuning` is what the engine
+    /// is really set to, 440 while nothing writes the pitch.
+    pub tuning_available: bool,
     /// The equalizer of the output in use.
     pub eq: EqState,
     pub signal: Option<Signal>,
@@ -2040,13 +2068,27 @@ impl Player {
 
     /// Tuning: the A that songs are heard at, in Hz (`STANDARD_HZ` as recorded, 432 a little lower), within
     /// `MIN_HZ`..`MAX_HZ` (about two semitones either way) to a tenth. The speed stays where it is. Heard at once.
+    /// While Tuning is not available (`tuning_available`) this does nothing: `pitch` is never written and stays 1.0.
     pub fn set_tuning(&self, hz: f64) -> Result<()> {
+        if !tuning_available() {
+            return Ok(());
+        }
         let hz = tuning_hz(hz);
         self.ctx
             .engine
             .mpv()
             .set("pitch", &format!("{:.6}", hz / STANDARD_HZ))?;
         Ok(())
+    }
+
+    /// mpv's own `pitch` right now: 1.0 unless Tuning is available and set (for tests and diagnostics). `None` when mpv
+    /// does not say, which a test must not read as 1.0.
+    pub fn pitch(&self) -> Option<f64> {
+        self.ctx
+            .engine
+            .mpv()
+            .get("pitch")
+            .and_then(|v| v.parse::<f64>().ok())
     }
 
     /// What each output keeps, when the player starts: the equalizer of the output expected goes in.
@@ -2285,6 +2327,9 @@ impl Player {
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|s| s.is_finite())
             .unwrap_or(1.0);
+        // What the engine is really doing (mpv's pitch), not what is switched on: a pitch that leaked while Tuning is
+        // off shows here. Whether the window offers Tuning is the switch alone.
+        let tuning_available = tuning_available();
         let tuning = mpv
             .get("pitch")
             .and_then(|v| v.parse::<f64>().ok())
@@ -2401,6 +2446,7 @@ impl Player {
             replaygain,
             speed: (speed * 1000.0).round() / 1000.0,
             tuning,
+            tuning_available,
             eq,
             signal,
             error,

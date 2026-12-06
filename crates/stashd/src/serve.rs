@@ -77,11 +77,31 @@ pub struct Options {
     pub play_counts_between_seconds: Option<(f64, f64)>,
 }
 
-/// What the program around the core can be asked to show: the full window, or the mini player.
+/// What the program around the core can be asked to show: the full window, or the mini player. The window draws its own
+/// top bar (it has no system frame), so it asks for the frame's three buttons here too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Full,
     Mini,
+    /// The full window minimized.
+    Minimize,
+    /// The full window maximized, or back to its size when it already is.
+    Maximize,
+    /// The full window closed, as its frame's close button would (to the tray, when the listener keeps it playing there).
+    Close,
+}
+
+impl View {
+    /// The word the page asks with and is answered with.
+    pub fn word(self) -> &'static str {
+        match self {
+            View::Full => "full",
+            View::Mini => "mini",
+            View::Minimize => "minimize",
+            View::Maximize => "maximize",
+            View::Close => "close",
+        }
+    }
 }
 
 /// The program around the core that owns its windows (the desktop shell), when there is one. The page asks it for a
@@ -1476,8 +1496,11 @@ impl Core {
             if let Some(mode) = kept("replaygain") {
                 let _ = playing.set_replaygain(&mode);
             }
-            // Tuning holds between runs (the speed starts at 1 each time, as on Android).
-            if let Some(hz) = kept("tuning").and_then(|v| v.parse::<f64>().ok()) {
+            // Tuning holds between runs (the speed starts at 1 each time, as on Android). While Tuning is not
+            // available the kept value stays in the library but is not put to work: the pitch stays at 1.
+            if stash_core::player::tuning_available()
+                && let Some(hz) = kept("tuning").and_then(|v| v.parse::<f64>().ok())
+            {
                 let _ = playing.set_tuning(hz);
             }
             // Each output's equalizer, before the output is chosen again (which puts that output's in place).
@@ -2509,6 +2532,10 @@ fn player_route(state: &State, request: &mut Request, path: &str) -> Result<Opti
         }
         // Tuning, the speed kept: {"hz": 392 to 494}, 440 as recorded; it holds until changed.
         "/api/player/tuning" => {
+            // Not offered in this build: nothing is changed (the kept value stays for when it is).
+            if !stash_core::player::tuning_available() {
+                return Ok(Some(refuse(409, "Tuning is not available yet")));
+            }
             let Some(hz) = body.get("hz").and_then(Value::as_f64) else {
                 return Ok(Some(refuse(400, "hz is a number")));
             };
@@ -3728,14 +3755,19 @@ fn route(state: &State, request: &mut Request) -> Result<(Reply, bool)> {
             let view = match body_json(request)?.get("view").and_then(Value::as_str) {
                 Some("mini") => View::Mini,
                 Some("full") => View::Full,
-                _ => return Ok((refuse(400, "the view is \"mini\" or \"full\""), false)),
+                Some("minimize") => View::Minimize,
+                Some("maximize") => View::Maximize,
+                Some("close") => View::Close,
+                _ => {
+                    return Ok((
+                        refuse(400, "the view is \"mini\", \"full\", \"minimize\", \"maximize\" or \"close\""),
+                        false,
+                    ));
+                }
             };
             match &state.window {
                 None => refuse(404, "there is no window here to change"),
-                Some(shell) if shell(view) => reply_json(
-                    200,
-                    json!({ "view": if view == View::Mini { "mini" } else { "full" } }),
-                ),
+                Some(shell) if shell(view) => reply_json(200, json!({ "view": view.word() })),
                 Some(_) => refuse(503, "the window could not change"),
             }
         }

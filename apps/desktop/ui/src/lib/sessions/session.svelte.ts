@@ -17,7 +17,8 @@ import type { LibraryItem } from '../identity';
 import type { PlayerState } from '../api';
 import { LS, ui } from '../ui/state.svelte';
 import { createSessionsClient, sessionsMessage, SessionsProblem } from './client';
-import { isFace } from './faces';
+import { arrivals, noted, type Activity, type ActivityKind } from './activity';
+import { faceText, isFace } from './faces';
 import { Follower, songKey } from './follow';
 import { HostBridge } from './host';
 import { RoomSocket, type Frame, type RoomStatus, type SocketLike } from './room';
@@ -74,6 +75,10 @@ class SessionState {
 	queue = $state<SessionTrack[]>([]);
 	feed = $state<FeedLine[]>([]);
 	floats = $state<Float[]>([]);
+	/** What the room did this session, newest first (activity.ts): the booth's "The room, just now" and See all. */
+	activity = $state<Activity[]>([]);
+	/** Requests already in [activity], so a list that comes again adds nothing. */
+	private requestsSeen = new Set<string>();
 	waiting = $state<MyRequest[]>([]);
 	endedLine = $state<string | null>(null);
 	/** The song this listener saved (sent once a song). */
@@ -412,9 +417,12 @@ class SessionState {
 				this.follower?.welcome(st);
 				return;
 			}
-			case 'members':
-				this.members = this.cleanMembers(f.members);
+			case 'members': {
+				const now = this.cleanMembers(f.members);
+				for (const m of arrivals(this.members, now, [this.hostId, this.me])) this.note('join', m.id, '', m.name);
+				this.members = now;
 				return;
+			}
 			case 'session': {
 				const info = this.cleanInfo(f);
 				if (info) this.info = info;
@@ -442,15 +450,26 @@ class SessionState {
 				if (f.trackKey === this.trackKey) this.stats = this.cleanStats(f);
 				return;
 			case 'reaction':
-				if (typeof f.from === 'string' && typeof f.emoji === 'string' && isFace(f.emoji)) this.float(f.emoji, f.from);
+				if (typeof f.from === 'string' && typeof f.emoji === 'string' && isFace(f.emoji)) {
+					this.float(f.emoji, f.from);
+					this.note('face', f.from, faceText(f.emoji) ?? '');
+				}
 				return;
 			case 'said':
-				if (typeof f.from === 'string' && isPhrase(f.phrase)) this.said(f.from, f.phrase);
+				if (typeof f.from === 'string' && isPhrase(f.phrase)) {
+					this.said(f.from, f.phrase);
+					this.note('phrase', f.from, phraseText(f.phrase) ?? '');
+				}
 				return;
 			case 'requests': {
 				const list = Array.isArray(f.requests) ? f.requests : [];
 				if (this.role === 'host') {
 					this.requests = list.filter((r): r is Request => !!r && typeof r.id === 'string' && typeof r.from === 'string' && !!r.track && typeof r.track.t === 'string').slice(0, 30);
+					for (const r of this.requests) {
+						if (this.requestsSeen.has(r.id)) continue;
+						this.requestsSeen.add(r.id);
+						this.note('request', r.from, `${r.track.t} · ${r.track.a}`);
+					}
 					return;
 				}
 				this.waiting = list
@@ -532,6 +551,11 @@ class SessionState {
 		this.feed = [...this.feed, { key: `say:${now}:${from}`, who: from, color: personColor(from), text, at: now, count: 1, phrase }].slice(-FEED_MAX);
 	}
 
+	/** One more for [activity], under the name the room knows them by now (or [name], from the frame that brought them). */
+	private note(kind: ActivityKind, who: string, text: string, name?: string): void {
+		this.activity = noted(this.activity, kind, who, name || this.nameOf(who), text);
+	}
+
 	private line(key: string, who: string, text: string): void {
 		this.feed = [...this.feed, { key, who, color: personColor(who), text, at: Date.now(), count: 1 }].slice(-FEED_MAX);
 	}
@@ -584,6 +608,8 @@ class SessionState {
 		this.queue = [];
 		this.feed = [];
 		this.floats = [];
+		this.activity = [];
+		this.requestsSeen.clear();
 		this.waiting = [];
 		this.savedKey = null;
 		this.role = 'listener';

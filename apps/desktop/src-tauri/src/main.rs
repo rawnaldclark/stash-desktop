@@ -102,8 +102,11 @@ fn main() -> Result<()> {
     }
     if !measuring && own_library {
         // The window opens where it was closed, at the size it had. A measurement keeps the one size it is run at, and
-        // a library of its own (a test) leaves the listener's window where it was.
-        shell = shell.plugin(tauri_plugin_window_state::Builder::default().build());
+        // a library of its own (a test) leaves the listener's window where it was. Never its frame: the window draws its
+        // own title bar, and a frame saved by a version before it would bring the Windows one back over it (two bars).
+        use tauri_plugin_window_state::StateFlags;
+        let kept = StateFlags::all() - StateFlags::DECORATIONS;
+        shell = shell.plugin(tauri_plugin_window_state::Builder::default().with_state_flags(kept).build());
     }
     if !measuring {
         // Shortcuts that work in any app (the listener's choice, off unless switched on in Settings).
@@ -171,6 +174,10 @@ fn main() -> Result<()> {
                 .title("Stash")
                 .inner_size(1400.0, 900.0)
                 .min_inner_size(640.0, 400.0)
+                // No system frame: the page draws its own top bar (TitleBar.svelte), with the window's three buttons. The
+                // edges still resize it, and Windows still gives it its shadow.
+                .decorations(false)
+                .shadow(true)
                 .initialization_script(&script)
                 .build()?;
             app.manage(windows::PageScript(script));

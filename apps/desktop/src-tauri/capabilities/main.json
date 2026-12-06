@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-window",
+  "description": "The full window has no system frame: its own top bar moves the window (data-tauri-drag-region) and maximizes it on a double-click, and nothing else. Its buttons, and every other thing, go through the core's local API.",
+  "windows": ["main"],
+  "permissions": ["core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
+}

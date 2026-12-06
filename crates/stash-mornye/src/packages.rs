@@ -393,6 +393,8 @@ pub struct Packages {
     remembered: Mutex<Remembered>,
     forms: Mutex<HashMap<String, Form>>,
     ffmpeg: Mutex<Option<PathBuf>>,
+    /// Variables FFmpeg is started with, besides the process's own.
+    ffmpeg_env: Mutex<Vec<(String, String)>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -453,6 +455,7 @@ impl Packages {
             remembered: Mutex::default(),
             forms: Mutex::default(),
             ffmpeg: Mutex::new(None),
+            ffmpeg_env: Mutex::new(Vec::new()),
         };
         if changed {
             let index = lock(&packages.index);
@@ -472,6 +475,12 @@ impl Packages {
     /// FFmpeg, when the computer has it.
     pub fn set_ffmpeg(&self, path: Option<PathBuf>) {
         *lock(&self.ffmpeg) = path;
+    }
+
+    /// Variables FFmpeg is started with, besides the process's own: on Android the binary is one of the app's
+    /// unpacked libraries and needs `LD_LIBRARY_PATH` to find the others. Empty (the default) changes nothing.
+    pub fn set_ffmpeg_env(&self, env: Vec<(String, String)>) {
+        *lock(&self.ffmpeg_env) = env;
     }
 
     // ---- repositories
@@ -1272,6 +1281,10 @@ impl Packages {
         lock(&self.ffmpeg).clone()
     }
 
+    pub(crate) fn ffmpeg_env(&self) -> Vec<(String, String)> {
+        lock(&self.ffmpeg_env).clone()
+    }
+
     /// The add-on's own files folder, where its relative paths lead.
     pub(crate) fn files_root(&self, key: &str) -> PathBuf {
         self.root.join("data").join(key).join("files")
@@ -1461,6 +1474,7 @@ impl Packages {
             session: link.session.clone(),
             hooks,
             ffmpeg: self.ffmpeg(),
+            ffmpeg_env: self.ffmpeg_env(),
             app_version: self.app_version.clone(),
         });
         let engine = Arc::new(Engine::start(code, &config, host.bridge())?);

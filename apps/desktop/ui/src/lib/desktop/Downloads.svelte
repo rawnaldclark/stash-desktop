@@ -149,7 +149,8 @@
 {#if d}
 	{#if total}
 		<div class="lib-actions">
-			<button type="button" class="act-play" aria-label="Play your downloads" disabled={!items.length} onclick={() => play(0)}><Icon name="play_arrow" /></button>
+			<button type="button" class="act-play" aria-label="Play your downloads" disabled={!items.length} onclick={() => void player.playAll(items, { from: 'Downloads' })}><Icon name="play_arrow" /></button>
+			<button type="button" class="act-ib" aria-label="Shuffle your downloads" title="Shuffle" disabled={!items.length} onclick={() => void player.shuffleAll(items, { from: 'Downloads' })}><Icon name="shuffle" /></button>
 			<span class="lib-count">{summary}</span>
 			{#if d.counts.failed || d.held}<button type="button" class="btn ghost" onclick={retry}>Try again</button>{/if}
 		</div>

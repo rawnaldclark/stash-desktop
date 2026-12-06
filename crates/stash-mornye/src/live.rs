@@ -271,6 +271,63 @@ impl Growing {
         }
     }
 
+    /// [`Growing::read_at`], but gives up after `wait` with `Ok(None)` ("try again") when the bytes are not in yet,
+    /// so a player that seeks or is cancelled never waits out the 45 s stall. A failed or stalled download still
+    /// fails; 0 is the end.
+    pub fn read_at_for(
+        &self,
+        offset: u64,
+        buf: &mut [u8],
+        wait: Duration,
+    ) -> std::io::Result<Option<usize>> {
+        if offset >= self.total || buf.is_empty() {
+            return Ok(Some(0));
+        }
+        let until = Instant::now() + wait;
+        let end = self.total.min(offset.saturating_add(buf.len() as u64));
+        loop {
+            let (available, all_in) = {
+                let state = lock(&self.state);
+                if let Some(error) = &state.failed {
+                    return Err(std::io::Error::other(error.clone()));
+                }
+                if state.done {
+                    (self.total, true)
+                } else {
+                    (state.written, false)
+                }
+            };
+            if offset < available {
+                let want = (end.min(available) - offset) as usize;
+                let read = self.read_file(offset, &mut buf[..want])?;
+                if read > 0 {
+                    return Ok(Some(read));
+                }
+            }
+            let state = lock(&self.state);
+            if let Some(error) = &state.failed {
+                return Err(std::io::Error::other(error.clone()));
+            }
+            if all_in {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "Mornye stream ended before the declared length",
+                ));
+            }
+            if state.last_movement.elapsed() > self.stall {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "Mornye stream stalled",
+                ));
+            }
+            let now = Instant::now();
+            if now >= until {
+                return Ok(None);
+            }
+            let _ = self.moved.wait_timeout(state, POLL.min(until - now));
+        }
+    }
+
     /// Reads from the open handle, opening the file first: the final one once all is in, else the `.part`. Nothing
     /// is read (0) while neither can be opened yet.
     fn read_file(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {

@@ -1,5 +1,6 @@
-<!-- Header: back/forward, the search box (Settings is in the navigation, as on Android), and with Stash accounts the
-     account's pill at its end (lib/account/AccountPill.svelte). -->
+<!-- Header: back/forward, the search box (the one way to search: the navigation has no Search of its own), with Stash
+     accounts the account's pill (lib/account/AccountPill.svelte), and Settings at its end (the owner, 12-02: out of the
+     navigation, to the top right by Sign in). -->
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -57,4 +58,5 @@
 	{#if ui.local}<a class="hd-dev hd-off" href="/settings?c=general" aria-label="Stash plays only your own music files. Change it in Settings" title="Only your own music files: Stash stays off the internet. Click to change"><Icon name="folder" /><span class="hd-dt">My files</span></a>
 	{:else if ui.offline}<button type="button" class="hd-dev hd-off" aria-label="Offline: only what is on this computer plays. Go back online" title="Offline: only what is on this computer plays. Click to go back online" onclick={() => void goOffline(false)}><Icon name="download" /><span class="hd-dt">Offline</span></button>{/if}
 	<AccountPill />
+	<a class="hd-circ hd-set" href="/settings" aria-label="Settings" title={withKeys('Settings', K.settings)} aria-current={page.url.pathname.startsWith('/settings') ? 'page' : undefined}><Icon name="settings" /></a>
 </header>

@@ -56,6 +56,20 @@ describe('verdict', () => {
 		expect(verdict(sig({ codec: 'aac', mode: 'exclusive' }))?.word).toBe('Lossy');
 		expect(verdict(sig({ codec: 'opus', resampled: true }))?.word).toBe('Lossy');
 	});
+	it('a speed other than 1 rules out Bit-perfect, as the EQ does', () => {
+		expect(verdict(sig({ mode: 'exclusive' }), 1)?.word).toBe('Bit-perfect');
+		expect(verdict(sig({ mode: 'exclusive' }), 1.25)).toEqual({ word: 'Lossless', color: '#93C5FD' });
+		expect(verdict(sig({ mode: 'exclusive' }), 0.5)?.word).toBe('Lossless');
+		// The other verdicts stand as they were.
+		expect(verdict(sig({ codec: 'mp3' }), 1.25)?.word).toBe('Lossy');
+		expect(verdict(sig({ resampled: true }), 1.25)?.word).toBe('Resampled');
+		expect(verdict(sig({ mode: 'exclusive', equalized: true }), 1.25)?.word).toBe('Lossless + your EQ');
+	});
+	it('the panel says Lossless, not Bit-perfect, at a speed other than 1', () => {
+		const at = (speed: number) => pathRows({ signal: sig({ mode: 'exclusive' }), speed }).find((r) => r.label === 'Sound')?.value;
+		expect(at(1)).toBe('Bit-perfect');
+		expect(at(1.5)).toBe('Lossless');
+	});
 	it('nothing when there is no signal', () => {
 		expect(verdict(null)).toBeNull();
 	});

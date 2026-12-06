@@ -32,6 +32,8 @@
 	import { L, LS, ui } from '../../lib/ui/state.svelte';
 	import { dayLabel, songs } from '../../lib/ui/format';
 
+	/** The songs tab's list (the table or the list with covers): its Play and Shuffle. */
+	let songList = $state<{ playAll(shuffle: boolean): unknown }>();
 	const TABS = ['songs', 'likes', 'playlists', 'albums', 'artists', 'genres', 'folders', 'youtube', 'downloads', 'notfound', 'history'] as const;
 	type Tab = (typeof TABS)[number];
 	const tab = $derived<Tab>(TABS.find((t) => t === page.url.searchParams.get('tab')) ?? 'songs');
@@ -244,16 +246,22 @@
 
 	{#if tab === 'songs'}
 		<!-- While the window measures itself, the header's search box filters this list in place. -->
+		{#if !measuring && (L.counts?.tracks ?? 0) > 0}
+			<div class="lib-actions">
+				<button type="button" class="act-play" aria-label="Play your library" onclick={() => void songList?.playAll(false)}><Icon name="play_arrow" /></button>
+				<button type="button" class="act-ib" aria-label="Shuffle your library" title="Shuffle" onclick={() => void songList?.playAll(true)}><Icon name="shuffle" /></button>
+			</div>
+		{/if}
 		{#if songsTable && !measuring}
-			<SongTable query={q} here={songsHere} />
+			<SongTable query={q} here={songsHere} bind:this={songList} />
 		{:else}
-			<Songs query={measuring ? ui.q : q} here={songsHere && !measuring} bind:hereTotal />
+			<Songs query={measuring ? ui.q : q} here={songsHere && !measuring} bind:hereTotal bind:this={songList} />
 		{/if}
 	{:else if tab === 'likes'}
 		{#if L.likes.length}
 			<div class="lib-actions">
-				<button type="button" class="act-play" aria-label="Play your likes" disabled={!likes.length} onclick={() => play(likes)}><Icon name="play_arrow" /></button>
-				<button type="button" class="act-ib" aria-label="Shuffle your likes" title="Shuffle" disabled={!likes.length} onclick={() => { player.setShuffle(true); play(likes); }}><Icon name="shuffle" /></button>
+				<button type="button" class="act-play" aria-label="Play your likes" disabled={!likes.length} onclick={() => void player.playAll(likes, { from: 'Your likes' })}><Icon name="play_arrow" /></button>
+				<button type="button" class="act-ib" aria-label="Shuffle your likes" title="Shuffle" disabled={!likes.length} onclick={() => void player.shuffleAll(likes, { from: 'Your likes' })}><Icon name="shuffle" /></button>
 				<DownloadSwitch list="liked" name="Liked songs" count={L.likes.length} />
 				<button type="button" class="act-ib" aria-label="Save your likes as a playlist file" title="Save as a playlist file (.m3u8)" onclick={() => void savePlaylistFile(null)}><Icon name="ios_share" /></button>
 				<span class="lib-count">{needle ? `${likes.length} of ${songs(L.likes.length)}` : songs(L.likes.length)}</span>

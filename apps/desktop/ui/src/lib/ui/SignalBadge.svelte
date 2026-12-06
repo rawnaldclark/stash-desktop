@@ -4,6 +4,7 @@
      player's small badge), 'fs' the Now playing one. The panel is the speed panel's kind: Escape and a click outside close it. -->
 <script lang="ts">
 	import { formatLabel, pathRows, verdict } from './signal';
+	import { shownTuning } from './speed';
 	import { L, S } from './state.svelte';
 
 	let { kind = 'bar' }: { kind?: 'bar' | 'fs' } = $props();
@@ -14,14 +15,14 @@
 	let pos = $state({ x: 0, y: 0 });
 
 	const fmt = $derived(formatLabel(S.v.signal, S.v.sourceBitDepth));
-	const says = $derived(verdict(S.v.signal));
+	const says = $derived(verdict(S.v.signal, S.v.speed ?? 1));
 	const tuned = $derived(S.v.signal?.equalized && S.v.eq.describe ? `. Your equalizer: ${S.v.eq.describe}.` : '');
 	const title = $derived(fmt ? `Playing as ${fmt}${says ? ` · ${says.word}` : ''}${tuned}` : undefined);
 	const addonName = $derived.by(() => {
 		const id = S.v.servedBy;
 		return id ? (L.sources.find((a) => a.id === id)?.name ?? 'An add-on') : null;
 	});
-	const rows = $derived(pathRows({ signal: S.v.signal, sourceBitDepth: S.v.sourceBitDepth, addonName, tier: S.v.tier, eq: S.v.eq.describe, speed: S.v.speed, tuning: S.v.tuning }));
+	const rows = $derived(pathRows({ signal: S.v.signal, sourceBitDepth: S.v.sourceBitDepth, addonName, tier: S.v.tier, eq: S.v.eq.describe, speed: S.v.speed, tuning: shownTuning(S.v.tuning, S.v.tuningAvailable) }));
 
 	/** The panel lives in the window's frame (its colours are set there): the player bar clips what is inside it. */
 	function above(node: HTMLElement) {

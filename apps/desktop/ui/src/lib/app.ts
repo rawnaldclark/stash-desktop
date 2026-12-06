@@ -400,6 +400,7 @@ function take(a: core.CorePlayer): void {
 		replaygain: a.replaygain ?? 'off',
 		speed: a.speed ?? 1,
 		tuning: a.tuning ?? 440,
+		tuningAvailable: a.tuning_available ?? false,
 		eq: same(state.eq, a.eq) ? state.eq : a.eq,
 		station: same(state.station, a.station ?? null) ? state.station : (a.station ?? null),
 		listenHeld: !!listening && listenHeld,
@@ -494,6 +495,8 @@ function command(call: () => Promise<core.CorePlayer>, own = false): Promise<voi
 }
 
 const entriesOf = (items: LibraryItem[]) => items.map(entryOf).filter((e): e is core.PlayEntry => e !== null);
+/** A place in a list of `n`, picked at random (0 for an empty list). */
+const anyPlace = (n: number) => (n > 0 ? Math.floor(Math.random() * n) : 0);
 
 const player: PlayerAPI = {
 	state: ro(playerState),
@@ -506,6 +509,15 @@ const player: PlayerAPI = {
 		const entries = entriesOf(items);
 		if (!entries.length) return Promise.resolve();
 		return command(() => core.playEntries(entries, Math.min(start, entries.length - 1), opts?.from));
+	},
+	playAll(items, opts) {
+		return player.playItems(items, state.shuffle ? anyPlace(items.length) : 0, opts);
+	},
+	shuffleAll(items, opts) {
+		if (refusedWhileListening('queue')) return Promise.resolve();
+		// Asked in the commands' order: shuffle is on in the core before the queue is put in place.
+		void command(() => core.setShuffle(true));
+		return player.playItems(items, anyPlace(items.length), opts);
 	},
 	playLibrary: (offset, opts) => (refusedWhileListening('pick') ? Promise.resolve() : command(() => core.playLibrary(offset, opts?.from, opts?.here, opts?.id))),
 	playRows(ids, startIndex = 0, opts) {
@@ -1369,8 +1381,11 @@ const browse: BrowseAPI = {
 				topTracks: a.songs.map(tubeTrack),
 				albums: a.albums.map(tubeArtistAlbum),
 				singles: a.singles.map(tubeArtistAlbum),
-				related: a.related.map((r) => ({ id: r.id, name: r.name, ...(artOf(r.art) ? { artwork: artOf(r.art) } : {}) })),
+				related: a.related.map((r) => ({ id: r.id, name: r.name, ...(artOf(r.art) ? { artwork: artOf(r.art) } : {}), ...(r.audience ? { listenersText: r.audience } : {}) })),
 				more: { albums: a.albums_more, singles: a.singles_more, ...(a.songs_all ? { songs: a.songs_all } : {}) },
+				...(a.audience ? { listenersText: a.audience } : {}),
+				...(artOf(a.banner ?? null) ? { banner: artOf(a.banner ?? null) } : {}),
+				...(a.bio?.text ? { bio: { text: a.bio.text, ...(a.bio.credit ? { credit: a.bio.credit } : {}), ...(a.bio.credit_url ? { creditUrl: a.bio.credit_url } : {}) } } : {}),
 				...(artOf(a.art) ? { artwork: artOf(a.art) } : {})
 			};
 		}

@@ -10,6 +10,12 @@ describe("go to artist, for a song that came as its words only (a session's song
 		expect(await artistPage('Beyonce', async () => ({ artists: [yt('UC3', 'Beyoncé')] }))).toEqual({ sourceId: 'youtube', id: 'UC3' });
 	});
 
+	it("finds the artist the search puts in its top card, where the artists row leaves them out", async () => {
+		const search = vi.fn(async () => ({ artists: [yt('UCt', 'Thom Yorke')], topPick: { kind: 'artist', artist: yt('UCr', 'Radiohead') } }));
+		expect(await artistPage('Radiohead', search)).toEqual({ sourceId: 'youtube', id: 'UCr' });
+		expect(await artistPage('Radiohead', async () => ({ artists: [], topPick: { kind: 'track' } }))).toBeNull();
+	});
+
 	it('a credit of several goes to the first of them; a name with a comma in it is asked whole first', async () => {
 		const asked: string[] = [];
 		const search = async (q: string) => (asked.push(q), { artists: q === 'Besomorph' ? [yt('UCb', 'Besomorph')] : [] });

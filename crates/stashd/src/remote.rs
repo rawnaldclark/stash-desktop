@@ -251,6 +251,17 @@ impl<'s> Session<'s> {
                     self.catch_up(epoch);
                 }
                 self.due = Some(Instant::now());
+                // (Re)connected: whatever another device changed while this socket was away is fetched now.
+                if self.state.link.accounts_on() {
+                    self.state.mirror.soon();
+                }
+            }
+            // Another device of the account added to the log (a like, a playlist, plays): the mirror runs now, so the change
+            // shows here within a second or two instead of at the mirror's next turn.
+            "changed" => {
+                if self.state.link.accounts_on() {
+                    self.state.mirror.soon();
+                }
             }
             "peer" => {
                 let device = f["device"].as_str().unwrap_or_default().to_string();

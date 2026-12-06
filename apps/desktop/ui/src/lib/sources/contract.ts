@@ -33,11 +33,17 @@ export type Artist = {
 	withOthers?: Track[];
 	/** Singles and EPs, when the source tells them from albums; and artists their listeners also play. */
 	singles?: ArtistAlbum[];
-	related?: { id: string; name: string; artwork?: Artwork[] }[];
+	related?: { id: string; name: string; artwork?: Artwork[]; listenersText?: string }[];
+	/** Their audience as the source words it ("65.9M monthly audience"), a wide header picture, and their biography. */
+	listenersText?: string;
+	banner?: Artwork[];
+	bio?: ArtistBio;
 	/** More than the page shows: all their albums, all their singles and EPs (`BrowseAPI.discography`), and a playlist of all their songs (its id). */
 	more?: { albums?: boolean; singles?: boolean; songs?: string };
 };
 /** All of an artist's albums, or all their singles and EPs. `whole`: false when the source gave only part of the list. */
+/** A short biography: plain text (paragraphs split by a blank line), and its credit, shown with it wherever it is shown. */
+export type ArtistBio = { text: string; credit?: string; creditUrl?: string };
 export type Discography = { id: string; name: string; kind: 'albums' | 'singles'; albums: ArtistAlbum[]; whole: boolean };
 
 export type Descriptor = { title: string; artist: string; album?: string; durationMs?: number; isrc?: string };

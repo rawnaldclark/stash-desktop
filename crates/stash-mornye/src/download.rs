@@ -562,7 +562,7 @@ fn finish(
             Some(ffmpeg) => {
                 reporter.message("Decrypting audio\u{2026}");
                 let target = work.join(format!("decrypted{extension}"));
-                convert(&ffmpeg, &file, &target, &key_hex, &request.cancel)
+                convert(&ffmpeg, &packages.ffmpeg_env(), &file, &target, &key_hex, &request.cancel)
                     .map_err(Trouble::Failed)?;
                 file = target;
             }
@@ -784,15 +784,16 @@ fn decryption(result: &Map<String, Value>) -> Result<Option<(String, String)>, T
 /// not copy into its container, encoded to FLAC again (still lossless).
 fn convert(
     ffmpeg: &Path,
+    env: &[(String, String)],
     input: &Path,
     output: &Path,
     key: &str,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     let flac = extension_lowercase(output).as_deref() == Some("flac");
-    match run_ffmpeg(ffmpeg, input, output, "copy", key, cancel)? {
+    match run_ffmpeg(ffmpeg, env, input, output, "copy", key, cancel)? {
         None => Ok(()),
-        Some(_) if flac => match run_ffmpeg(ffmpeg, input, output, "flac", key, cancel)? {
+        Some(_) if flac => match run_ffmpeg(ffmpeg, env, input, output, "flac", key, cancel)? {
             None => Ok(()),
             Some(said) => Err(ffmpeg_failure(&said)),
         },
@@ -812,6 +813,7 @@ fn ffmpeg_failure(said: &str) -> String {
 /// `Err` when it could not run, was cancelled, or took more than 3 minutes.
 fn run_ffmpeg(
     ffmpeg: &Path,
+    env: &[(String, String)],
     input: &Path,
     output: &Path,
     codec: &str,
@@ -823,6 +825,7 @@ fn run_ffmpeg(
     }
     let _ = fs::remove_file(output);
     let mut command = Command::new(ffmpeg);
+    command.envs(env.iter().map(|(name, value)| (name, value)));
     command
         .args([
             "-nostdin",

@@ -113,7 +113,8 @@
 				{/each}
 			</div>
 		</div>
-		<!-- Tuning (Android's Settings › Audio): the A songs are heard at; any other value is set from the speed button. -->
+		<!-- Tuning (Android's Settings › Audio): the A songs are heard at; any other value is set from the speed button. Not shown while the core does not offer it. -->
+		{#if S.v.tuningAvailable}
 		<div class="set-row">
 			<div class="set-lab">
 				<span class="set-name" id="tune-l">Tuning</span>
@@ -125,6 +126,7 @@
 				{/each}
 			</div>
 		</div>
+		{/if}
 	</div>
 
 	<div class="set-card">

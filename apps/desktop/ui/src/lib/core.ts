@@ -623,7 +623,7 @@ export const addonUse = (since: number) => get<{ addons: Record<string, AddonUse
 export const YOUTUBE = 'youtube';
 export type TubeSong = { id: string; title: string; artist: string; album: string | null; duration_ms: number | null; art: string | null; explicit: boolean; artist_id: string | null; album_id: string | null };
 export type TubeAlbum = { id: string; title: string; artist: string; artist_id: string | null; year: number | null; single: boolean; art: string | null };
-export type TubeArtist = { id: string; name: string; art: string | null };
+export type TubeArtist = { id: string; name: string; art: string | null; audience?: string | null };
 export type TubePlaylist = { id: string; title: string; author: string; art: string | null };
 export type TubeFound = {
 	top: { kind: 'artist'; artist: TubeArtist } | { kind: 'album'; album: TubeAlbum } | { kind: 'song'; song: TubeSong } | null;
@@ -632,7 +632,8 @@ export type TubeFound = {
 	playlists: TubePlaylist[];
 };
 export type TubeAlbumPage = TubeAlbum & { songs: TubeSong[] };
-export type TubeArtistPage = TubeArtist & { songs: TubeSong[]; albums: TubeAlbum[]; singles: TubeAlbum[]; related: TubeArtist[]; albums_more: boolean; singles_more: boolean; songs_all: string | null };
+/** `banner`: the header's wide picture; `audience`: "65.9M monthly audience"; `bio`: their biography and its credit. */
+export type TubeArtistPage = TubeArtist & { banner?: string | null; bio?: { text: string; credit: string | null; credit_url: string | null } | null; songs: TubeSong[]; albums: TubeAlbum[]; singles: TubeAlbum[]; related: TubeArtist[]; albums_more: boolean; singles_more: boolean; songs_all: string | null };
 /** All of an artist's albums or singles; `whole` false when YouTube Music gave only part of the list. */
 export type TubeDiscography = { id: string; name: string; albums: TubeAlbum[]; whole: boolean };
 export type TubePlaylistPage = TubePlaylist & { songs: TubeSong[]; more: boolean };
@@ -810,6 +811,8 @@ export type CorePlayer = {
 	speed?: number;
 	/** Tuning: the A songs are heard at, in Hz (440 as recorded); the speed stays. */
 	tuning?: number;
+	/** Whether this core offers Tuning; a core that does not say, does not. */
+	tuning_available?: boolean;
 	/** The equalizer of the output in use. */
 	eq: CoreEq;
 	shuffle: boolean;
@@ -976,7 +979,8 @@ export const openLastfm = () => post<{ opened?: boolean; url?: string }>('/api/r
 export const windowSettings = () => get<{ tray: boolean }>('/api/settings/window');
 /** Whether there is a mini player to switch to (only inside the desktop window), and the switch between it and the full window. */
 export const windowInfo = () => get<{ mini: boolean }>('/api/window');
-export const showView = (view: 'mini' | 'full') => post<{ view: string }>('/api/window', { view });
+/** The mini player or the full window; or the window minimized, maximized (or back from it), or closed (the window's own top bar). */
+export const showView = (view: 'mini' | 'full' | 'minimize' | 'maximize' | 'close') => post<{ view: string }>('/api/window', { view });
 export const setWindowSettings = (tray: boolean) => post<{ tray: boolean }>('/api/settings/window', { tray });
 /** Whether lyrics are looked up on LRCLIB when no add-on has them. */
 export const lyricsSettings = () => get<{ lrclib: boolean }>('/api/settings/lyrics');

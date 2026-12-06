@@ -37,3 +37,10 @@ function read(text: string, min: number, max: number, places: number): Entry {
 export const readSpeed = (text: string) => read(text, MIN_SPEED, MAX_SPEED, 2);
 /** A tuning of 392 to 494 Hz, one decimal at most. */
 export const readTuning = (text: string) => read(text, MIN_HZ, MAX_HZ, 1);
+
+/** What the bar's speed button says: the speed and, only when Tuning is on offer, the tuning ("1.25x · A432"). */
+export const barMark = (speed: number, hz: number, tuningAvailable: boolean) =>
+	[speedMark(speed), tuningAvailable ? tuningMark(hz) : null].filter(Boolean).join(' · ');
+
+/** The tuning the signal-path panel may show: none while the core does not offer Tuning, whatever is kept. */
+export const shownTuning = (hz: number, tuningAvailable: boolean) => (tuningAvailable ? hz : undefined);

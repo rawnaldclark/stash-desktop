@@ -9,11 +9,13 @@
 	import type { Track } from '../../../../lib/sources/contract';
 	import BrowseMsg from '../../../../lib/ui/BrowseMsg.svelte';
 	import Card from '../../../../lib/ui/Card.svelte';
-	import Cover from '../../../../lib/ui/Cover.svelte';
 	import Icon from '../../../../lib/ui/Icon.svelte';
 	import { R } from '../../../../lib/desktop/radio.svelte';
 	import { ui } from '../../../../lib/ui/state.svelte';
 	import TrackRow from '../../../../lib/ui/TrackRow.svelte';
+	import ArtistHero from '../../../../lib/ui/artist/ArtistHero.svelte';
+	import ArtistAbout from '../../../../lib/ui/artist/ArtistAbout.svelte';
+	import { audienceLine, audienceWords, heroOf, initials, type HeroArt } from '../../../../lib/ui/artist/artist-page';
 	import type { PickList } from '../../../../lib/ui/pick.svelte';
 	import { songs } from '../../../../lib/ui/format';
 
@@ -23,6 +25,8 @@
 	// A library artist's page in the catalogue (YouTube Music, else an extension that keeps one): all their albums and
 	// singles, not only the ones you have.
 	let tube = $state.raw<(Artist & { sourceId: string }) | null>(null);
+	/** Whether the catalogue has answered for a library artist (the hero waits for its banner rather than swapping in). */
+	let tubeAsked = $state(false);
 	let status = $state<'loading' | 'ok' | 'missing' | 'failed'>('loading');
 	let seq = 0;
 
@@ -32,6 +36,7 @@
 		status = 'loading';
 		artist = null;
 		tube = null;
+		tubeAsked = false;
 		browse.artist(s, i).then(
 			(a) => {
 				if (mine !== seq) return;
@@ -39,7 +44,10 @@
 				status = 'ok';
 				if (s === LIBRARY_SOURCE)
 					void browse.catalogueArtist(a.name).then((t) => {
-						if (mine === seq) tube = t;
+						if (mine === seq) {
+							tube = t;
+							tubeAsked = true;
+						}
 					});
 			},
 			(e) => {
@@ -82,8 +90,12 @@
 			return artist?.name;
 		}
 	};
-	// What the header counts: all their albums when the catalogue has them.
-	const told = $derived(tube ?? artist);
+	// The page with the banner, the audience and the bio: YouTube Music's own, or for a library artist the catalogue's page of
+	// them. The hero and About as the web player's (the owner's blueprint, 12-02).
+	const rich = $derived(sid === LIBRARY_SOURCE ? tube : artist);
+	const line = $derived(audienceLine(rich?.listenersText, (sid === LIBRARY_SOURCE ? tube?.sourceId : sid) === YOUTUBE ? 'YouTube' : undefined));
+	const photo = $derived(tube?.artwork ?? artist?.artwork);
+	const hero = $derived<HeroArt>(sid === LIBRARY_SOURCE && !tubeAsked ? { kind: 'none' } : heroOf(rich?.banner, (rich ?? artist)?.albums ?? [], photo));
 	const albumSub = (a: Artist['albums'][number]) => [a.year, a.trackCount !== undefined ? songs(a.trackCount) : ''].filter(Boolean).join(' · ');
 
 	// The artist a follow is for: YouTube Music's own page, or (a library artist) the one it has of that name. Their new
@@ -111,17 +123,10 @@
 	{#if status !== 'ok' || !artist}
 		<BrowseMsg kind="artist" state={status === 'ok' ? 'loading' : status} retry={load} />
 	{:else}
-		<div class="alb-top">
-			<div class="alb-cover art-round"><Cover artwork={artist.artwork ?? tube?.artwork} seed={artist.name} min={300} class="cv" eager /></div>
-			<div class="alb-txt">
-				<p class="caps">Artist</p>
-				<h1 class="alb-title">{artist.name}</h1>
-				{#if told && told.albums.length}<p class="alb-meta"><b>{told.more?.albums ? `${told.albums.length}+ albums` : told.albums.length === 1 ? '1 album' : `${told.albums.length} albums`}</b></p>{/if}
-			</div>
-		</div>
+		<ArtistHero name={artist.name} {line} {hero} />
 		<div class="alb-act">
-			<button type="button" class="act-play" aria-label="Play {artist.name}" disabled={!items.length} onclick={() => play()}><Icon name="play_arrow" /></button>
-			<button type="button" class="act-ib" aria-label="Shuffle {artist.name}" title="Shuffle" disabled={!items.length} onclick={() => { player.setShuffle(true); play(); }}><Icon name="shuffle" /></button>
+			<button type="button" class="act-play" aria-label="Play {artist.name}" disabled={!items.length} onclick={() => void player.playAll(items, { from: artist?.name })}><Icon name="play_arrow" /></button>
+			<button type="button" class="act-ib" aria-label="Shuffle {artist.name}" title="Shuffle" disabled={!items.length} onclick={() => void player.shuffleAll(items, { from: artist?.name })}><Icon name="shuffle" /></button>
 			{#if followable}
 				{#if followed}
 					<button type="button" class="act-ib act-on" aria-label="Stop following {artist.name}" title="Following: stop following" disabled={following} onclick={() => void follow()}><Icon name="how_to_reg" /></button>
@@ -200,7 +205,7 @@
 				<div class="shelf-w" use:shelf>
 					<div class="shelf shelf-artists">
 						{#each tube.related as r (r.id)}
-							<Card title={r.name} artwork={r.artwork} href={artistHref({ sourceId: tsid, id: r.id })} ini={r.name.slice(0, 2).toUpperCase()} />
+							<Card title={r.name} sub={audienceWords(r.listenersText)} artwork={r.artwork} href={artistHref({ sourceId: tsid, id: r.id })} ini={initials(r.name)} />
 						{/each}
 					</div>
 				</div>
@@ -212,7 +217,7 @@
 			<div class="shelf-w" use:shelf>
 				<div class="shelf shelf-artists">
 					{#each artist.related as r (r.id)}
-						<Card title={r.name} artwork={r.artwork} href={artistHref({ sourceId: sid, id: r.id })} ini={r.name.slice(0, 2).toUpperCase()} />
+						<Card title={r.name} sub={audienceWords(r.listenersText)} artwork={r.artwork} href={artistHref({ sourceId: sid, id: r.id })} ini={initials(r.name)} />
 					{/each}
 				</div>
 			</div>
@@ -227,6 +232,9 @@
 		{/if}
 		{#if !items.length && !artist.albums.length && !withItems.length && !tube}
 			<p class="s-hint">There is nothing to show for this artist yet.</p>
+		{/if}
+		{#if rich?.bio || photo?.length || line}
+			<ArtistAbout name={artist.name} {photo} bio={rich?.bio} {line} />
 		{/if}
 	{/if}
 </div>

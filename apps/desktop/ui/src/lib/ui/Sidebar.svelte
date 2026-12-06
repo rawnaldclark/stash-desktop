@@ -23,12 +23,10 @@
 	import type { IconName } from './icons';
 	import { GROUPS_KEY, isMix, mixesWord, parseOpen, pileCovers, serializeOpen, type GroupKey } from './sidebar-groups';
 
-	// As Stash for Android's tab bar has them (Sync is the phone's own).
+	// Home and Library (the owner, 12-02: Search is the header's box, Settings the header's button at its end).
 	const nav: [string, string, NavIconName][] = [
 		['/', 'Home', 'home'],
-		['/library', 'Library', 'library'],
-		['/search', 'Search', 'search'],
-		['/settings', 'Settings', 'settings']
+		['/library', 'Library', 'library']
 	];
 	/** The collections are rows of their own below (Liked songs, History…): on theirs, Library is not lit too. */
 	const onTab = (t: string) => page.url.pathname === '/library' && page.url.searchParams.get('tab') === t;

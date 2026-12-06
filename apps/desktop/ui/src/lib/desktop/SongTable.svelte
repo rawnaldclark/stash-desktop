@@ -171,6 +171,17 @@
 			if (!only) P.toggle(pick, i, item);
 		}
 	}
+	/**
+	 * The list's Play and Shuffle (the library page's buttons): its songs in the table's order and filters, up to 1000; shuffled,
+	 * the thousand from a random place, started anywhere in them.
+	 */
+	export async function playAll(shuffle: boolean) {
+		if (!count) return;
+		const from = shuffle ? Math.floor(Math.random() * Math.max(1, count - 999)) : 0;
+		const items = await pick.between(from, Math.min(count - 1, from + 999));
+		if (!items.length) return;
+		void (shuffle ? player.shuffleAll(items, { from: FROM }) : player.playAll(items, { from: FROM }));
+	}
 	async function play(i: number) {
 		if (count === null) return;
 		const items = await pick.between(i, Math.min(count - 1, i + 499));

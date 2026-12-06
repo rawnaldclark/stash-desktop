@@ -73,6 +73,8 @@ export interface PlayerState {
 	speed: number;
 	/** Tuning: the A songs are heard at, in Hz (440 as recorded); the speed stays. */
 	tuning: number;
+	/** Whether Tuning is offered at all (off for the first PC release): when false the window shows no Tuning. */
+	tuningAvailable: boolean;
 	/** The equalizer of the output in use (Settings › Sound). */
 	eq: CoreEq;
 	/** The station growing the queue (a radio, or autoplay), when one is. */
@@ -99,6 +101,13 @@ export interface PlayerAPI {
 	position(): number;
 	/** Replaces the queue and plays from `startIndex`. */
 	playItems(items: LibraryItem[], startIndex?: number, opts?: PlayOptions): Promise<void>;
+	/**
+	 * A list's own Play button: the queue is the list. With shuffle on, it starts on a song picked at random (the core keeps a
+	 * start it is given first, so starting at the top would always open on the first song).
+	 */
+	playAll(items: LibraryItem[], opts?: PlayOptions): Promise<void>;
+	/** A list's Shuffle button: shuffle on, and the list plays from a song picked at random. */
+	shuffleAll(items: LibraryItem[], opts?: PlayOptions): Promise<void>;
 	/** Replaces the queue with the whole library in title order and plays from row `offset` (the list is too long to hand over song by song). */
 	playLibrary(offset: number, opts?: PlayOptions): Promise<void>;
 	/** Replaces the queue with these rows of the library, in this order, and plays from `startIndex` (Statistics' lists). */
@@ -329,6 +338,7 @@ export const INITIAL_PLAYER_STATE: PlayerState = {
 	replaygain: 'off',
 	speed: 1,
 	tuning: 440,
+	tuningAvailable: false,
 	eq: NO_EQ,
 	station: null,
 	listening: null,

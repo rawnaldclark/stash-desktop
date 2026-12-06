@@ -4,6 +4,9 @@
 //! As with the rows of a search ([`super::parse`]), a part is read by what it links to (a page's kind) before what
 //! it says, and what cannot be read is left out. A shelf's title is never relied on: YouTube renames them.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
 use serde_json::Value;
 
 use super::parse::{
@@ -32,6 +35,8 @@ pub struct ArtistCard {
     pub id: String,
     pub name: String,
     pub art: Option<String>,
+    /// Their monthly audience as the card words it ("4.2M monthly audience"); never a subscriber count.
+    pub audience: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -168,6 +173,7 @@ pub(super) fn opening_row(item: &Value) -> Option<Opens> {
             id,
             name: title,
             art,
+            audience: monthly_audience(line),
         }),
         "PLAYLIST" => Opens::Playlist(PlaylistCard {
             id,
@@ -203,6 +209,7 @@ pub(super) fn opening_card(card: &Value) -> Option<Opens> {
             id,
             name: title,
             art,
+            audience: monthly_audience(line),
         }),
         "PLAYLIST" => Opens::Playlist(PlaylistCard {
             id,
@@ -238,6 +245,7 @@ fn top(card: &Value) -> Option<Top> {
                 id,
                 name: title,
                 art,
+                audience: monthly_audience(line),
             })),
             "ALBUM" => {
                 let (single, artist, artist_id, year) = album_line(line);
@@ -416,7 +424,14 @@ pub fn album(answer: &Value, id: &str) -> Option<AlbumPage> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArtistPage {
     pub name: String,
+    /// Their square photo (the page's own, large), else the header's picture as before.
     pub art: Option<String>,
+    /// The header's wide picture (about 2.4:1), asked for at 2160 px wide; none when the header's picture is not wide.
+    pub banner: Option<String>,
+    /// Their monthly audience as the page words it ("65.9M monthly audience"); never a subscriber count (the app's rule).
+    pub audience: Option<String>,
+    /// Their biography (YouTube's is Wikipedia's), with its credit.
+    pub bio: Option<Bio>,
     /// Their most played songs.
     pub songs: Vec<Song>,
     /// Their albums, then their singles and EPs, each in YouTube's order (the newest first).
@@ -437,6 +452,145 @@ pub struct ArtistPage {
 pub struct More {
     pub id: String,
     pub params: String,
+}
+
+/// An artist's biography: the text, and where it is from (YouTube's: "From Wikipedia (…) under Creative Commons …").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bio {
+    pub text: String,
+    /// The credit as written (a sentence), when the text came with one.
+    pub credit: Option<String>,
+    /// The article it is from, when the credit links one.
+    pub credit_url: Option<String>,
+}
+
+/// The longest biography kept (in characters), as the web player's.
+const BIO_MAX: usize = 5_000;
+
+/// "65.9M monthly audience", "1.53M monthly listeners".
+static MONTHLY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\d[\d.,]*\s*[KMB]?\s+monthly\s+(?:audience|listeners?)").unwrap()
+});
+/// A paragraph that credits where a biography is from.
+static CREDIT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)wikipedia|creative commons|\bcc[- ]by").unwrap());
+
+/// The monthly audience some runs of text name, as they word it; never a subscriber count.
+fn monthly_audience(runs: Option<&Vec<Value>>) -> Option<String> {
+    let all: String = runs?.iter().map(run_text).collect();
+    MONTHLY.find(&all).map(|found| {
+        found
+            .as_str()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
+/// The largest of a list of pictures (`thumbnails`): its address and size.
+fn largest(pictures: Option<&Value>) -> Option<(&str, u64, u64)> {
+    let list = pictures?.as_array()?;
+    let best = list
+        .iter()
+        .max_by_key(|p| p.get("width").and_then(Value::as_u64).unwrap_or(0))?;
+    let url = best.get("url")?.as_str()?;
+    let width = best.get("width").and_then(Value::as_u64).unwrap_or(0);
+    let height = best.get("height").and_then(Value::as_u64).unwrap_or(0);
+    (url.starts_with("https://") && url.len() <= 2_048).then_some((url, width, height))
+}
+
+/// Google's picture servers take the size in the address (`=w1080-h450…`, `=s544`): the same picture at `w`×`h`.
+fn at_size(url: &str, w: u64, h: u64) -> String {
+    static SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"=(?:w\d+-h\d+|s\d+)").unwrap());
+    if SIZE.is_match(url) {
+        SIZE.replace(url, format!("=w{w}-h{h}").as_str())
+            .into_owned()
+    } else {
+        url.to_string()
+    }
+}
+
+/// The header's wide picture, at 2160 px wide (the server scales to any size asked); none when it is not wide.
+fn banner(head: &Value) -> Option<String> {
+    let (url, width, height) =
+        largest(head.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"))?;
+    if width == 0 || height == 0 || (width as f64) / (height as f64) < 1.6 {
+        return None;
+    }
+    Some(at_size(url, 2_160, (2_160 * height).div_ceil(width)))
+}
+
+/// The page's square photo of the artist (its microformat's), large.
+fn square_photo(answer: &Value) -> Option<String> {
+    let (url, _, _) =
+        largest(answer.pointer("/microformat/microformatDataRenderer/thumbnail/thumbnails"))?;
+    Some(at_size(url, 1_080, 1_080))
+}
+
+/// A biography from its runs of text: the text without its last paragraph when that is the credit, and the credit
+/// (with the article it links). Nothing when there is no text.
+fn bio(description: Option<&Value>) -> Option<Bio> {
+    let runs = description?.get("runs")?.as_array()?;
+    let mut links = Vec::new();
+    let full: String = runs
+        .iter()
+        .map(|run| {
+            if let Some(url) = run
+                .pointer("/navigationEndpoint/urlEndpoint/url")
+                .and_then(Value::as_str)
+            {
+                links.push(url.to_string());
+            }
+            run_text(run)
+        })
+        .collect::<String>()
+        .replace("\r\n", "\n");
+    let paragraphs: Vec<&str> = full
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let (body, credit) = match paragraphs.split_last() {
+        None => return None,
+        Some((last, rest)) if !rest.is_empty() && CREDIT.is_match(last) => {
+            (rest.join("\n\n"), Some(last.to_string()))
+        }
+        // The credit run on at the end of the last paragraph ("… festival. From Wikipedia (…) under …").
+        Some((last, rest)) => match last.rfind("From ") {
+            Some(at) if at > 0 && CREDIT.is_match(&last[at..]) => {
+                let mut kept: Vec<&str> = rest.to_vec();
+                kept.push(last[..at].trim());
+                (kept.join("\n\n"), Some(last[at..].to_string()))
+            }
+            _ => (paragraphs.join("\n\n"), None),
+        },
+    };
+    if body.is_empty() {
+        return None;
+    }
+    let text = if body.chars().count() > BIO_MAX {
+        let cut: String = body.chars().take(BIO_MAX).collect();
+        let at = cut.rfind(' ').unwrap_or(cut.len());
+        format!("{}…", cut[..at].trim_end())
+    } else {
+        body
+    };
+    let credit_url = credit.as_ref().and_then(|_| {
+        links
+            .iter()
+            .find(|l| l.contains("wikipedia.org/"))
+            .map(|l| l.replacen("http://", "https://", 1))
+            .filter(|l| l.starts_with("https://"))
+    });
+    // The credit's links are written into it in brackets ("From Wikipedia (https://…) under … (http://…)"): the words alone.
+    static LINK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\s*\(\s*https?://[^)]*\)").unwrap());
+    let credit = credit.map(|c| LINK.replace_all(&c, "").trim().to_string());
+    Some(Bio {
+        text,
+        credit,
+        credit_url,
+    })
 }
 
 /// What a shelf's "More" opens, when it is a list of the artist's records.
@@ -462,8 +616,25 @@ pub fn artist(answer: &Value) -> Option<ArtistPage> {
     .iter()
     .find_map(|name| answer.get("header")?.get(name))?;
     let name = text(head.pointer("/title/runs/0/text"))?;
+    let audience = ["monthlyListenerCount", "subtitle", "secondSubtitle"]
+        .iter()
+        .find_map(|at| {
+            monthly_audience(
+                head.pointer(&format!("/{at}/runs"))
+                    .and_then(Value::as_array),
+            )
+        });
+    let bio = bio(head.get("description")).or_else(|| {
+        sections(answer)
+            .find_map(|section| bio(section.pointer("/musicDescriptionShelfRenderer/description")))
+    });
     let mut page = ArtistPage {
-        art: picture(head, "thumbnail").or_else(|| picture(head, "foregroundThumbnail")),
+        art: square_photo(answer)
+            .or_else(|| picture(head, "thumbnail"))
+            .or_else(|| picture(head, "foregroundThumbnail")),
+        banner: banner(head),
+        audience,
+        bio,
         name,
         songs: Vec::new(),
         albums: Vec::new(),

@@ -1,11 +1,12 @@
-<!-- Playback speed and Tuning, as Android's speed sheet has them: speeds from 0.25x to 2x (or any from 0.1x to 4x), and
-     the A songs are heard at (440 as recorded, 432, 444, or any from 392 to 494 Hz). Speed keeps the pitch; Tuning keeps
-     the speed. The button says what is not as recorded ("1.25x", "A432"). -->
+<!-- Playback speed, as Android's speed sheet has it: 0.25x to 2x (or any from 0.1x to 4x); the pitch is kept. The button says
+     what is not as recorded ("1.25x"). Tuning (the A songs are heard at: 440, 432, 444, or 392 to 494 Hz) is in the same panel
+     and on the button ("A432") only while the core offers it (`tuningAvailable`); it is off for the first PC release, and
+     the panel is speed alone. -->
 <script lang="ts">
 	import { player } from '../app';
 	import Icon from './Icon.svelte';
 	import { S } from './state.svelte';
-	import { SPEEDS, TUNINGS, MIN_HZ, MAX_HZ, MIN_SPEED, MAX_SPEED, speedLabel, speedMark, tuningHeading, tuningMark, readSpeed, readTuning } from './speed';
+	import { SPEEDS, TUNINGS, MIN_HZ, MAX_HZ, MIN_SPEED, MAX_SPEED, speedLabel, barMark, tuningHeading, readSpeed, readTuning } from './speed';
 
 	let { class: cls = 'bar-ib', up = true }: { class?: string; up?: boolean } = $props();
 	let open = $state(false);
@@ -17,7 +18,8 @@
 
 	const speed = $derived(S.v.speed ?? 1);
 	const hz = $derived(S.v.tuning ?? 440);
-	const mark = $derived([speedMark(speed), tuningMark(hz)].filter(Boolean).join(' · '));
+	const tunable = $derived(S.v.tuningAvailable === true);
+	const mark = $derived(barMark(speed, hz, tunable));
 	const customSpeed = $derived(!SPEEDS.includes(speed));
 	const customHz = $derived(!TUNINGS.includes(hz));
 	const speedEntry = $derived(readSpeed(speedText));
@@ -87,7 +89,7 @@
 </button>
 
 {#if open}
-	<div class="spd-p" use:above role="dialog" aria-label="Playback speed and tuning" bind:this={panel} style="left: {pos.x}px; top: {pos.y}px">
+	<div class="spd-p" use:above role="dialog" aria-label={tunable ? 'Playback speed and tuning' : 'Playback speed'} bind:this={panel} style="left: {pos.x}px; top: {pos.y}px">
 		<div class="spd-h"><b>Playback speed</b><span>{speedLabel(speed)}</span></div>
 		<div class="spd-g" role="group" aria-label="Speed">
 			{#each SPEEDS as v (v)}
@@ -102,6 +104,7 @@
 		</form>
 		<p class="spd-say" id="spd-say" class:wrong={speedEntry.wrong}>{speedEntry.wrong ? `A speed from ${MIN_SPEED}x to ${MAX_SPEED}x` : 'The pitch stays as it is.'}</p>
 
+		{#if tunable}
 		<div class="spd-h spd-h2"><b>{tuningHeading(hz)}</b></div>
 		<div class="spd-g spd-t" role="group" aria-label="Tuning">
 			{#each TUNINGS as v (v)}
@@ -116,6 +119,7 @@
 			<button type="submit" class="btn btn-q" disabled={hzEntry.value === null}>Set</button>
 		</form>
 		<p class="spd-say" id="hz-say" class:wrong={hzEntry.wrong}>{hzEntry.wrong ? `Any value from ${MIN_HZ} to ${MAX_HZ} Hz` : 'The speed stays as it is.'}</p>
+		{/if}
 	</div>
 {/if}
 
