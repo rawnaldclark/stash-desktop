@@ -8,8 +8,13 @@
 	import Card from '../ui/Card.svelte';
 	import { songs } from '../ui/format';
 	import { shelf } from '../ui/shelf';
+	import { LIBRARY_SOURCE } from '../identity';
 	import { L } from '../ui/state.svelte';
 	import { statTiles } from './local-home';
+	import HomePins from '../home/HomePins.svelte';
+	import { H, pinMenu } from '../home/pins.svelte';
+	import type { AlbumMeta, PinRef } from '../home/pins';
+	import { atEvent } from './playlist-folders';
 
 	let home = $state.raw<core.LocalHome | null>(null);
 	let failure = $state<string | null>(null);
@@ -50,6 +55,8 @@
 		const url = core.artUrl(a.art);
 		return url ? [{ url }] : undefined;
 	};
+	/** Home's pin button on a card. */
+	const pinOf = (r: PinRef, meta?: AlbumMeta) => ({ on: H.has(r), toggle: () => H.toggle(r, meta) });
 	const play = (items: LibraryItem[], i: number, from: string) => void player.playItems(items, i, { from });
 </script>
 
@@ -77,12 +84,16 @@
 			{/each}
 		</ul>
 
+		<HomePins />
+
 		{#if home.added.length}
 			<h2 class="vh2">Recently added <a class="vh2-more" href="/library?tab=songs">Show all</a></h2>
 			<div class="shelf-w" use:shelf>
 				<div class="shelf">
 					{#each home.added as a (a.id)}
-						<Card title={a.title} sub={[a.year, a.artist].filter(Boolean).join(' · ')} artwork={art(a)} href="/album/library/{a.id}" />
+						{@const ref = { kind: 'album', source: LIBRARY_SOURCE, id: String(a.id) } satisfies PinRef}
+						{@const meta = { title: a.title, artist: a.artist, artwork: art(a) }}
+						<Card title={a.title} sub={[a.year, a.artist].filter(Boolean).join(' · ')} artwork={art(a)} href="/album/library/{a.id}" pin={pinOf(ref, meta)} oncontext={(e) => { e.preventDefault(); pinMenu(ref, a.title, atEvent(e), meta); }} />
 					{/each}
 				</div>
 			</div>
@@ -124,7 +135,7 @@
 			<div class="shelf-w" use:shelf>
 				<div class="shelf">
 					{#each L.playlists.slice(0, 8) as p (p.id)}
-						<Card title={p.name} sub={songs(p.items.length)} items={p.items} href="/playlist/{p.id}" kept={p.download} />
+						<Card title={p.name} sub={songs(p.items.length)} items={p.items} href="/playlist/{p.id}" kept={p.download} pin={pinOf({ kind: 'playlist', id: p.id })} />
 					{/each}
 				</div>
 			</div>

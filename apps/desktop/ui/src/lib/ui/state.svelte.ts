@@ -9,6 +9,7 @@ import type { Counts, Descriptor, FollowedArtist, HistoryEntry, LibraryItem, New
 import type { IconName } from './icons';
 import type { PlayerState } from '../api';
 import type { AccountView } from '../account/account-client';
+import { clampQueue, clampSide, fit, readWidth } from './widths';
 
 /**
  * The player state, with the position split from the rest. A fresh state object is published about four times a second while a
@@ -140,6 +141,8 @@ export type Choice = {
 	checked?: boolean;
 	danger?: boolean;
 	ask?: { value?: string; placeholder: string; submit: string; make: (name: string) => void };
+	/** A heading over this entry: it starts a part of the menu ("View as"). */
+	head?: string;
 };
 /** A menu of choices (a playlist's, a folder's): `label` names it for a screen reader, `title` heads it. */
 export type ChoicesState = { x: number; y: number; label: string; title?: string; choices: Choice[]; anchor?: HTMLElement | null; up?: boolean };
@@ -179,6 +182,23 @@ class UIState {
 	foldSide(folded: boolean) {
 		this.sideFolded = folded;
 		LS.set('stash.sideFolded', folded ? '1' : '0');
+	}
+	/** The widths the listener dragged the sidebar and the queue panel to (kept on this computer); null: the default. */
+	sideW = $state<number | null>(readWidth(LS.get('stash.sideW'), clampSide));
+	queueW = $state<number | null>(readWidth(LS.get('stash.queueW'), clampQueue));
+	setSideW(w: number | null) {
+		this.sideW = w;
+		if (w === null) LS.del('stash.sideW');
+		else LS.set('stash.sideW', String(w));
+	}
+	setQueueW(w: number | null) {
+		this.queueW = w;
+		if (w === null) LS.del('stash.queueW');
+		else LS.set('stash.queueW', String(w));
+	}
+	/** The widths in use now (the shell's --sw and --qw): what was dragged to, less what this window has no room for. */
+	get cols() {
+		return fit({ w: this.w, sideW: this.sideW, queueW: this.queueW, folded: this.sideFolded, small: this.size === 'm', panelOpen: this.panelOpen });
 	}
 	/** The command palette (Ctrl+K) is open. */
 	palette = $state(false);

@@ -280,7 +280,7 @@ fn top(card: &Value) -> Option<Top> {
 }
 
 /// Everything a search's answer holds: the card it puts first, and its rows by what each is. Episodes of podcasts,
-/// podcasts and people's channels are left out.
+/// podcasts and people's channels are left out. A card that is an album is also the first of the albums.
 pub fn found(answer: &Value) -> Found {
     let mut found = Found::default();
     for shelf in shelves(answer) {
@@ -337,7 +337,24 @@ pub fn found(answer: &Value) -> Found {
             }
         }
     }
+    // The album the card is about is the first of the albums found, once. The rows need not list it again, and the card
+    // alone would lose it wherever the card is not the one shown (the window shows another, or none).
+    if let Some(Top::Album(album)) = &found.top {
+        found.albums.retain(|known| known.id != album.id);
+        found.albums.insert(0, album.clone());
+    }
     found
+}
+
+/// The most albums read from a search with YouTube Music's "Albums" filter: its first are the ones that answer it.
+pub const FILTERED_ALBUMS: usize = 10;
+
+/// The albums of an answer to a search with the "Albums" filter, in its order, at most [`FILTERED_ALBUMS`]. Its rows are
+/// read as a search for everything reads its albums.
+pub fn filtered_albums(answer: &Value) -> Vec<AlbumCard> {
+    let mut albums = found(answer).albums;
+    albums.truncate(FILTERED_ALBUMS);
+    albums
 }
 
 /// The header of an album's or a playlist's page.

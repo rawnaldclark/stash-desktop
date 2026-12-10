@@ -579,6 +579,163 @@ fn a_search_for_everything_is_sorted_by_what_each_row_opens() {
 }
 
 #[test]
+fn the_album_a_search_puts_first_is_the_first_of_its_albums() {
+    use stash_core::youtube::pages::{self, Top};
+    // Cut down by hand in the shape of found_live.json (the card links an album, not an artist); ids and pictures made up.
+    // The card is a compilation's; the rows list another album, then the card's album again.
+    let album_card = recorded("found_album_card.json");
+    let found = pages::found(&album_card);
+    let Some(Top::Album(card)) = &found.top else {
+        panic!("the card is the album: {:?}", found.top);
+    };
+    assert_eq!(
+        (
+            card.id.as_str(),
+            card.title.as_str(),
+            card.artist.as_str(),
+            card.year
+        ),
+        (
+            "MPREb_cardAlbum0001",
+            "Love, Poetry And Revolution",
+            "Various Artists",
+            Some(2013)
+        )
+    );
+    let albums = |found: &pages::Found| {
+        found
+            .albums
+            .iter()
+            .map(|a| (a.id.clone(), a.title.clone(), a.artist.clone(), a.year))
+            .collect::<Vec<_>>()
+    };
+    let listed = [
+        (
+            "MPREb_cardAlbum0001".to_string(),
+            "Love, Poetry And Revolution".to_string(),
+            "Various Artists".to_string(),
+            Some(2013),
+        ),
+        (
+            "MPREb_rowAlbum00002".to_string(),
+            "Revolution".to_string(),
+            "An Artist".to_string(),
+            Some(1998),
+        ),
+    ];
+    // First, and once: the row that lists it again is not a second card.
+    assert_eq!(albums(&found), listed);
+    assert!(found.albums[0].art.is_some());
+
+    // Only the card names it: it is listed all the same.
+    let mut card_only = album_card.clone();
+    card_only
+        .pointer_mut("/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .and_then(Value::as_array_mut)
+        .unwrap()
+        .truncate(2);
+    assert_eq!(albums(&pages::found(&card_only)), listed);
+
+    // A card that is an artist adds no album (the recorded "Daft Punk" card alone, with its songs).
+    let mut artist_card = recorded("found_live.json");
+    artist_card
+        .pointer_mut("/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .and_then(Value::as_array_mut)
+        .unwrap()
+        .truncate(1);
+    let found = pages::found(&artist_card);
+    assert!(matches!(found.top, Some(Top::Artist(_))));
+    assert!(found.albums.is_empty(), "{:?}", found.albums);
+
+    // The real YouTube's answer to "love poetry and revolution", signed out (12-10), cut down to its card and its album
+    // rows: the card is the compilation, and no row lists it.
+    let found = pages::found(&recorded("found_album_card_live.json"));
+    let Some(Top::Album(card)) = &found.top else {
+        panic!("the card is the album: {:?}", found.top);
+    };
+    assert_eq!(card.id, "MPREb_EWFYPI5IQ4q");
+    let listed: Vec<_> = found
+        .albums
+        .iter()
+        .map(|a| (a.id.as_str(), a.artist.as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("MPREb_EWFYPI5IQ4q", "Various Artists"),
+            ("MPREb_Ho7Zg4HmNIz", "Los News"),
+            ("MPREb_DfncBfQFUDR", "Modern Rock Revolution"),
+            ("MPREb_NNKzipjDRsM", "Albert Michael Ward"),
+        ]
+    );
+}
+
+#[test]
+fn a_search_with_the_albums_filter_lists_its_first_albums() {
+    use stash_core::youtube::pages::{self, FILTERED_ALBUMS};
+    // The filter is the one YouTube Music's own "Albums" chip sends (recorded with the search for "Daft Punk").
+    let chips = recorded("found_live.json");
+    let chip = chips
+        .pointer("/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/header/chipCloudRenderer/chips")
+        .and_then(Value::as_array)
+        .and_then(|chips| {
+            chips.iter().find(|chip| {
+                chip.pointer("/chipCloudChipRenderer/text/runs/0/text")
+                    .and_then(Value::as_str)
+                    == Some("Albums")
+            })
+        })
+        .and_then(|chip| {
+            chip.pointer("/chipCloudChipRenderer/navigationEndpoint/searchEndpoint/params")
+                .and_then(Value::as_str)
+        });
+    assert_eq!(chip, Some(youtube::ALBUMS_ONLY));
+
+    // The real YouTube's answer to "love poetry and revolution" with that filter, signed out (12-10): one shelf of
+    // albums, cut down to its first twelve rows. The compilation leads.
+    let answer = recorded("search_albums_live.json");
+    assert_eq!(pages::found(&answer).albums.len(), 12);
+    let albums = pages::filtered_albums(&answer);
+    assert_eq!(albums.len(), FILTERED_ALBUMS);
+    let first = &albums[0];
+    assert_eq!(
+        (
+            first.id.as_str(),
+            first.title.as_str(),
+            first.artist.as_str(),
+            first.year,
+            first.single
+        ),
+        (
+            "MPREb_EWFYPI5IQ4q",
+            "Love, Poetry And Revolution: A Journey Through The British Psychedelic And Underground Scenes 1966 - 1972",
+            "Various Artists",
+            Some(2013),
+            false
+        )
+    );
+    // An EP says so, and names no year.
+    let ep = albums
+        .iter()
+        .find(|a| a.id == "MPREb_DfncBfQFUDR")
+        .unwrap();
+    assert_eq!(
+        (ep.title.as_str(), ep.artist.as_str(), ep.year, ep.single),
+        (
+            "Amplified Revolutionaries",
+            "Modern Rock Revolution",
+            None,
+            true
+        )
+    );
+    assert!(albums.iter().all(|a| a.id.starts_with("MPREb_")
+        && !a.title.is_empty()
+        && !a.artist.is_empty()
+        && a.art.is_some()));
+    assert!(pages::filtered_albums(&json!({})).is_empty());
+}
+
+#[test]
 fn the_pages_of_an_album_an_artist_and_a_playlist_are_read() {
     use stash_core::youtube::pages;
     // An album: its rows name no artist and no album of their own; two of its tracks are one video.

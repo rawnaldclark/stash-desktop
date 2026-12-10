@@ -1,6 +1,7 @@
 <!-- A card in a shelf: a cover, a mosaic or the Likes tile, a title and a line under it. A link when `href` is given (`onclick` then runs before the router follows it), else a button.
      A card that plays something and has a menu (`song`, or `menu` for a group) is a box with an invisible full-size play button and a "more"
-     button on the picture's corner (on hover or focus with a mouse, always on touch), plus right-click, the menu key and a long press. -->
+     button on the picture's corner (on hover or focus with a mouse, always on touch), plus right-click, the menu key and a long press.
+     `pin` adds a pin button on the picture's other corner (Home's pins: shown on hover or focus, and always while pinned). -->
 <script lang="ts">
 	import type { Artwork, LibraryItem } from '../api';
 	import Cover from './Cover.svelte';
@@ -21,7 +22,8 @@
 		menu,
 		ini,
 		kept = false,
-		oncontext
+		oncontext,
+		pin
 	}: {
 		title: string;
 		sub?: string;
@@ -41,6 +43,8 @@
 		kept?: boolean;
 		/** a right-click (or the menu key) on a card that is a link: its own menu (a playlist's) */
 		oncontext?: (e: MouseEvent) => void;
+		/** Home's pin button: whether this is pinned, and what pressing it does */
+		pin?: { on: boolean; toggle: () => void };
 	} = $props();
 
 	const args = $derived<SongMenuArgs>(menu ?? (song ? { item: song } : null));
@@ -56,23 +60,39 @@
 	{#if sub || kept}<i>{#if kept}<Icon name="download" class="kept-mk" label="On this computer" />{/if}{sub ?? ''}</i>{/if}
 {/snippet}
 
-{#if href && args}
-	<div class="card card-m" use:songMenu={args}>
+{#snippet pinBtn()}
+	{#if pin}
+		<button type="button" class="more card-pin" class:on={pin.on} aria-label={pin.on ? `Unpin ${title} from Home` : `Pin ${title} to Home`} aria-pressed={pin.on} title={pin.on ? 'Unpin from Home' : 'Pin to Home'} onclick={pin.toggle}>
+			<Icon name="push_pin" />
+		</button>
+	{/if}
+{/snippet}
+
+{#if href && (args || pin)}
+	<!-- svelte-ignore a11y_no_static_element_interactions (the right-click and menu key reach here from the card's own link or button) -->
+	<div class="card card-m" use:songMenu={args} oncontextmenu={args ? undefined : oncontext}>
 		{@render inner()}
 		<a class="card-hit" {href} aria-label={label ?? title} {onclick}></a>
-		<button type="button" class="more card-more" aria-label="More for {title}" aria-haspopup="menu" onclick={(e) => openSongMenu(args, e.currentTarget)}>
-			<Icon name="more_horiz" />
-		</button>
+		{#if args}
+			<button type="button" class="more card-more" aria-label="More for {title}" aria-haspopup="menu" onclick={(e) => openSongMenu(args, e.currentTarget)}>
+				<Icon name="more_horiz" />
+			</button>
+		{/if}
+		{@render pinBtn()}
 	</div>
 {:else if href}
 	<a class="card" {href} aria-label={label} {onclick} oncontextmenu={oncontext}>{@render inner()}</a>
-{:else if args}
-	<div class="card card-m" use:songMenu={args}>
+{:else if args || pin}
+	<!-- svelte-ignore a11y_no_static_element_interactions (the right-click and menu key reach here from the card's own link or button) -->
+	<div class="card card-m" use:songMenu={args} oncontextmenu={args ? undefined : oncontext}>
 		{@render inner()}
 		<button type="button" class="card-hit" {onclick} aria-label={label ?? title}></button>
-		<button type="button" class="more card-more" aria-label="More for {title}" aria-haspopup="menu" onclick={(e) => openSongMenu(args, e.currentTarget)}>
-			<Icon name="more_horiz" />
-		</button>
+		{#if args}
+			<button type="button" class="more card-more" aria-label="More for {title}" aria-haspopup="menu" onclick={(e) => openSongMenu(args, e.currentTarget)}>
+				<Icon name="more_horiz" />
+			</button>
+		{/if}
+		{@render pinBtn()}
 	</div>
 {:else}
 	<button type="button" class="card" {onclick} aria-label={label}>{@render inner()}</button>

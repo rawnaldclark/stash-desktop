@@ -16,6 +16,8 @@
 	import type { IconName } from './icons';
 	import { L, S, ui } from './state.svelte';
 	import { requestSong } from './request';
+	import { H, S as SidePins } from '../home/pins.svelte';
+	import type { PinRef } from '../home/pins';
 
 	/** The main entries; the playlists to add to; or, before saved files are deleted, the question. */
 	let view = $state<'main' | 'playlists' | 'remove'>('main');
@@ -34,6 +36,11 @@
 	const artists = $derived(m && !isGroup ? knownParts(m.item.artist).slice(0, 4) : []);
 	/** Every picked song is one the listener chose not to play (by itself). */
 	const allBlocked = $derived(picked && targets.every((t) => L.blockedOf(t) === 'song'));
+	/** An album's group (a Home album card): its pin, when its songs know their album page. */
+	const albumPin = $derived.by((): PinRef | null => {
+		const link = m && isGroup && !picked ? albumLink(m.item) : null;
+		return link ? { kind: 'album', source: link.sourceId, id: link.id } : null;
+	});
 	const allLiked = $derived(targets.length > 0 && targets.every((t) => L.isLiked(t)));
 	/** A song no add-on could find: to Library › Not found, opened on it (back on the list if it was set aside). */
 	function findIt(row: string) {
@@ -230,10 +237,16 @@
 			{#if !picked && albumLink(m.item) && m.item.album}
 				{@render entry('album', 'Go to album', () => run(() => go(albumHref(albumLink(m.item)!))))}
 			{/if}
+			{#if albumPin}
+				{@const pinned = H.has(albumPin)}
+				{@const item = m.item}
+				{@render entry('push_pin', pinned ? 'Unpin from Home' : 'Pin to Home', () => run(() => H.toggle(albumPin, { title: item.album ?? '', artist: item.artist, artwork: item.artwork })))}
+				{@render entry('push_pin', SidePins.has(albumPin) ? 'Unpin from the sidebar' : 'Pin to the sidebar', () => run(() => SidePins.toggle(albumPin, { title: item.album ?? '', artist: item.artist, artwork: item.artwork })))}
+			{/if}
 			{#if isGroup}
-				{@render entry(allLiked ? 'favorite' : 'favorite_border', allLiked ? 'Remove from Likes' : `Like all ${targets.length}`, () => run(likeAll))}
+				{@render entry(allLiked ? 'check_circle' : 'add_circle_outline', allLiked ? 'Remove from Likes' : `Like all ${targets.length}`, () => run(likeAll))}
 			{:else}
-				{@render entry(L.isLiked(m.item) ? 'favorite' : 'favorite_border', L.isLiked(m.item) ? 'Remove from Likes' : 'Like', () => run(() => L.toggleLike(m.item)))}
+				{@render entry(L.isLiked(m.item) ? 'check_circle' : 'add_circle_outline', L.isLiked(m.item) ? 'Remove from Likes' : 'Like', () => run(() => L.toggleLike(m.item)))}
 			{/if}
 			{#if m.downloads}
 				<!-- Picked on Downloads: each song by its own state. -->

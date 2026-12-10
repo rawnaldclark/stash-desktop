@@ -4,7 +4,9 @@
 <script lang="ts">
 	import * as core from '../core';
 	import Card from '../ui/Card.svelte';
-	import { fold } from '../identity';
+	import { fold, LIBRARY_SOURCE } from '../identity';
+	import { pinMenu } from '../home/pins.svelte';
+	import { atEvent } from './playlist-folders';
 	import { more } from './more';
 	import { GROUPINGS, groupAlbums, isGroupBy, upToCards, type GroupBy } from './album-groups';
 
@@ -97,7 +99,7 @@
 			<h2 class="ag-h">{g.label} <span>{count(groups.find((x) => x.key === g.key)?.albums.length ?? g.albums.length)}</span></h2>
 			<div class="cards">
 				{#each g.albums as a (a.id)}
-					<Card title={a.title} sub={sub(a)} artwork={art(a)} href="/album/library/{a.id}" />
+					<Card title={a.title} sub={sub(a)} artwork={art(a)} href="/album/library/{a.id}" oncontext={(e) => { e.preventDefault(); pinMenu({ kind: 'album', source: LIBRARY_SOURCE, id: String(a.id) }, a.title, atEvent(e), { title: a.title, artist: a.artist, artwork: art(a) }); }} />
 				{/each}
 			</div>
 		</section>

@@ -26,7 +26,9 @@
 .wp.framed { --tb-h: 32px; }
 .wp.framed > .wp-g { top: var(--tb-h); }
 .wp-g {
-	position: absolute; inset: 0; display: grid; grid-template-columns: 216px minmax(0, 1fr) 340px; grid-template-rows: 56px minmax(0, 1fr);
+	position: absolute; inset: 0; display: grid; grid-template-columns: var(--sw) minmax(0, 1fr) var(--qw); grid-template-rows: 56px minmax(0, 1fr);
+	/* the columns: the layout sets --sw-u and --qw-u from what the listener dragged to (ui/widths.ts); the rail and a shut panel override */
+	--sw: var(--sw-u, 216px); --qw: var(--qw-u, 340px);
 	--lyr-max: 24px; --lyr-pad: 20px; --anchor-pct: 18; --bar-clear: 100px; --fs-head: 148px; --fs-foot: 134px; --tabs-h: 0px;
 }
 .wp-g:not(.has-bar) { --bar-clear: 0px; }
@@ -36,12 +38,11 @@
 .panel { grid-column: 3; grid-row: 1 / -1; }
 
 @container wp (max-width: 1099.98px) {
-	.wp-g { grid-template-columns: 72px minmax(0, 1fr) 280px; --bar-clear: 92px; }
+	.wp-g { --sw: 72px; --qw: var(--qw-u, 280px); --bar-clear: 92px; }
 	.wp-g:not(.has-bar) { --bar-clear: 0px; }
 }
 /* the panel collapses: its column goes to 0 and the bar (floating over the whole width) spans the freed space */
-.wp-g.pn-none:not(.np) { grid-template-columns: 216px minmax(0, 1fr) 0px; }
-@container wp (max-width: 1099.98px) { .wp-g.pn-none:not(.np) { grid-template-columns: 72px minmax(0, 1fr) 0px; } }
+.wp-g.pn-none:not(.np) { --qw: 0px; }
 
 /* ----- the sidebar (L labelled) and the rail (M) */
 .side { display: flex; flex-direction: column; min-width: 0; padding: 16px 12px; background: var(--wp-side); border-right: 1px solid var(--wp-line); overflow: hidden auto; }
@@ -71,6 +72,8 @@
 .sb-t b { overflow: clip; text-overflow: ellipsis; white-space: nowrap; font: 600 14px/1.25 var(--font-body); color: var(--wp-text); }
 .sb-t i { overflow: clip; text-overflow: ellipsis; white-space: nowrap; font: 400 12px/1.3 var(--font-body); color: var(--wp-text-2); }
 /* A list kept on this computer: a small arrow before the line under its name (the sidebar's and the Library's cards). */
+.pin-mk { transform: rotate(40deg); }
+.sb-rec .tile > .cv { display: block; width: 100%; height: 100%; border-radius: inherit; }
 .kept-mk { display: inline-block; width: 13px; height: 13px; margin-right: 3px; vertical-align: -2px; fill: currentColor; color: var(--acc-text); }
 @media (hover: hover) and (pointer: fine) { .sb-rec:hover { background: var(--acc-wash); } }
 .sb-rec.on { background: var(--wp-hover); }
@@ -88,15 +91,6 @@
 /* "Create": Namida's dense button in its accent palette (radius 20, 36 high, a hairline border, a wash of the accent) */
 .sb-new { display: flex; align-items: center; gap: 4px; min-height: 34px; margin: -5px 0 -2px 8px; padding: 6px 12px 6px 6px; border-radius: 20px; border: .5px solid color-mix(in srgb, var(--acc) 40%, transparent); background: color-mix(in srgb, var(--acc) 12%, transparent); color: var(--acc-text); white-space: nowrap; font: 500 14px/20px var(--font-body); }
 .sb-new .ni { width: 20px; height: 20px; flex: none; }
-/* a group under Your library: led by its covers, its name and count, a chevron; shut until opened */
-.ag { display: flex; align-items: center; gap: 12px; width: 100%; height: 60px; padding: 6px 8px 6px 6px; border-radius: 12px; flex: none; text-align: left; color: inherit; transition: background-color 150ms var(--ease-standard); }
-.ag .sb-t b { font-size: 15px; }
-.ag.open { background: var(--wp-hover); }
-.ag.holds .sb-t b { color: var(--acc-text); }
-.ag[aria-expanded="false"] .sb-chev { transform: rotate(-90deg); }
-@media (hover: hover) and (pointer: fine) { .ag:hover { background: var(--acc-wash); } }
-.ag:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.ag-b { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; padding: 4px 0 10px 8px; }
 @media (hover: hover) and (pointer: fine) { .sb-new:hover { background: color-mix(in srgb, var(--acc) 18%, transparent); } }
 /* a playlist carried onto a folder: the place under it lights up, a chip with its name follows the pointer */
 .drop-on { background: var(--acc-wash); box-shadow: inset 0 0 0 2px var(--acc); }
@@ -124,18 +118,25 @@ body.carrying, body.carrying * { cursor: grabbing !important; user-select: none;
 	.sb-rec { width: 48px; height: 48px; padding: 4px; justify-content: center; }
 	.sb-rec.on { background: none; }
 	.sb-rec.on .tile { outline: 2px solid var(--acc); outline-offset: 2px; }
-	.sb-new, .sb-chev, .nav-n, .ag .ag-t { display: none; }
-	.ag { width: 56px; height: 58px; padding: 6px 0; justify-content: center; }
-	.ag.open { background: var(--wp-hover); }
-	.ag-b { padding: 4px 0 6px; justify-items: center; }
+	.sb-new, .sb-chev, .nav-n { display: none; }
 	.sb-more { margin-top: 2px; }
 	.sb-folder, .sb-loose { justify-items: center; }
 	.sb-folder > a.sb-rec { padding-left: 4px; }
 	.sb-folder > a.sb-rec .tile { width: 32px; height: 32px; }
 }
 /* folded by the listener (the button by the wordmark): the same rail at any width */
-.wp-g.rail { grid-template-columns: 72px minmax(0, 1fr) 340px; }
-.wp-g.rail.pn-none:not(.np) { grid-template-columns: 72px minmax(0, 1fr) 0px; }
+.wp-g.rail { --sw: 72px; }
+/* the handles on the sidebar's and the panel's inner edge (Resizer.svelte): a 6 px grip over the line, an accent line while hovered or dragged */
+.rz { position: absolute; top: 0; bottom: 0; z-index: 12; width: 6px; cursor: col-resize; touch-action: none; outline: none; }
+.rz-side { left: calc(var(--sw) - 3px); }
+.rz-queue { right: calc(var(--qw) - 3px); }
+.rz::after { content: ''; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; border-radius: 1px; background: var(--acc); opacity: 0; transition: opacity 150ms var(--ease-standard); }
+@media (hover: hover) and (pointer: fine) { .rz:hover::after { opacity: .6; } }
+.rz.drag::after, .rz:focus-visible::after { opacity: 1; }
+.wp-g.pn-none .rz-queue { display: none; }
+@container wp (max-width: 1099.98px) { .rz-side { display: none; } }
+body.resizing, body.resizing * { cursor: col-resize !important; user-select: none; }
+@media (prefers-reduced-motion: reduce) { .rz::after { transition: none; } }
 .wp-g.rail .side { align-items: center; padding: 16px 0; }
 .wp-g.rail .sb-brand { justify-content: center; padding-left: 0; }
 .wp-g.rail .sb-brand { display: flex; }
@@ -156,9 +157,7 @@ body.carrying, body.carrying * { cursor: grabbing !important; user-select: none;
 .wp-g.rail .sb-rec { width: 48px; height: 48px; padding: 4px; justify-content: center; }
 .wp-g.rail .sb-rec.on { background: none; }
 .wp-g.rail .sb-rec.on .tile { outline: 2px solid var(--acc); outline-offset: 2px; }
-.wp-g.rail .sb-new, .wp-g.rail .sb-chev, .wp-g.rail .nav-n, .wp-g.rail .ag .ag-t { display: none; }
-.wp-g.rail .ag { width: 56px; height: 58px; padding: 6px 0; justify-content: center; }
-.wp-g.rail .ag-b { padding: 4px 0 6px; justify-items: center; }
+.wp-g.rail .sb-new, .wp-g.rail .sb-chev, .wp-g.rail .nav-n { display: none; }
 .wp-g.rail .sb-folder, .wp-g.rail .sb-loose { justify-items: center; }
 .wp-g.rail .sb-folder > a.sb-rec { padding-left: 4px; }
 .wp-g.rail .sb-folder > a.sb-rec .tile { width: 32px; height: 32px; }
@@ -293,8 +292,19 @@ body.carrying, body.carrying * { cursor: grabbing !important; user-select: none;
 .vol:hover .vol-s::-moz-range-thumb, .vol-s:focus-visible::-moz-range-thumb { opacity: 1; }
 
 /* the heart: filled red with a 1 -> 1.2 -> .95 -> 1 pop */
-.heart.on { color: var(--red); }
-@media (prefers-reduced-motion: no-preference) { .heart.on .ic { animation: pop var(--dur-med) var(--ease-standard); } }
+/* The like button (LikeButton.svelte): a plus in a circle; liked, the circle fills with the record's colour and the plus turns
+   into a check. Everything moves by transition, so a liked song's button does not play when a list is first drawn. */
+.heart .lk { fill: none; overflow: visible; }
+.lk-c { fill: transparent; stroke: currentColor; stroke-width: 1.8; transition: fill var(--dur-med) var(--ease-standard), stroke var(--dur-med) var(--ease-standard); }
+.lk-m { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.lk-p { transform-origin: 12px 12px; transition: opacity var(--dur-short), transform var(--dur-med) var(--ease-standard); }
+.lk-k { stroke-dasharray: 14; stroke-dashoffset: 14; transition: stroke-dashoffset var(--dur-short); }
+.heart.on { color: var(--acc); }
+.heart.on .lk-c { fill: var(--acc); stroke: var(--acc); }
+.heart.on .lk-p { opacity: 0; transform: rotate(90deg); }
+.heart.on .lk-k { stroke: var(--acc-ink); stroke-dashoffset: 0; transition: stroke-dashoffset var(--dur-med) 80ms var(--ease-standard); }
+@media (hover: hover) and (pointer: fine) { .heart.on:hover { color: var(--acc); } }
+@media (prefers-reduced-motion: reduce) { .lk-c, .lk-p, .lk-k, .heart.on .lk-k { transition: none; } }
 @keyframes pop { 0% { transform: scale(1); } 40% { transform: scale(1.2); } 70% { transform: scale(.95); } 100% { transform: scale(1); } }
 
 /* ----- main + the wash behind the views */
@@ -435,6 +445,7 @@ body.carrying, body.carrying * { cursor: grabbing !important; user-select: none;
 .mi-danger, .mi-danger .ic { color: var(--red); }
 .mi-on .ic { color: var(--acc-text); }
 .mh { padding: 8px 10px 6px; font: 600 11px/1.2 var(--font-body); letter-spacing: .08em; text-transform: uppercase; color: var(--wp-text-2); }
+.mh-sep { margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--wp-line); }
 .mnew { display: flex; gap: 8px; padding: 6px; }
 .mnew input { flex: 1; min-width: 0; height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--wp-line-2); background: var(--wp-main); color: var(--wp-text); font: 400 14px/1 var(--font-body); }
 .mnew button { height: 36px; padding: 0 12px; border-radius: 8px; background: var(--acc); color: var(--acc-ink); font: 600 13px/1 var(--font-body); }

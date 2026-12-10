@@ -93,7 +93,7 @@
 <div class="set-card">
 	<div class="set-row">
 		<div class="set-lab">
-			<span class="set-name">Music folders</span>
+			<span class="set-name" id="folders-l">Music folders</span>
 			{#if folders.list.length}
 				{#each folders.list as f (f)}<span class="set-sub set-path" title={f}>{f}</span>{/each}
 			{:else}
@@ -111,7 +111,7 @@
 	</div>
 	<div class="set-row">
 		<div class="set-lab">
-			<span class="set-name">Missing tags</span>
+			<span class="set-name" id="tags-l">Missing tags</span>
 			<span class="set-sub">Look up the album, year, track number and genre of files that do not say</span>
 		</div>
 		<div class="set-ctl">
@@ -154,7 +154,7 @@
 <div class="set-card">
 	<div class="set-row">
 		<div class="set-lab">
-			<span class="set-name">Transfer library</span>
+			<span class="set-name" id="xfer-l">Transfer library</span>
 			<span class="set-sub">Likes, playlists and plays, across devices</span>
 			{#if fileNotice}<span class="set-sub" class:set-trouble={fileNotice.trouble} role="status">{fileNotice.text}</span>{/if}
 		</div>
@@ -166,7 +166,7 @@
 	<FromPhone />
 	<div class="set-row">
 		<div class="set-lab">
-			<span class="set-name">Import a playlist</span>
+			<span class="set-name" id="m3u-l">Import a playlist</span>
 			<span class="set-sub">M3U files from other players</span>
 		</div>
 		<div class="set-ctl">

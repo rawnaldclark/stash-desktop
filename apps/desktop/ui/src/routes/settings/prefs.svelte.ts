@@ -10,13 +10,15 @@ type Prefs = {
 	autoplay: boolean | null;
 	lrclib: boolean | null;
 	tray: boolean | null;
+	/** Whether this computer can hold keys system-wide (null until the core says). */
+	shortcutsOk: boolean | null;
 	/** Songs kept as they were played: how much room they may take. */
 	room: core.PlayedRoom | null;
 	/** What each add-on was asked for today, when it last gave a song, its last trouble. */
 	used: Record<string, core.AddonUse>;
 };
 
-export const prefs = $state<Prefs>({ outs: null, autoplay: null, lrclib: null, tray: null, room: null, used: {} });
+export const prefs = $state<Prefs>({ outs: null, autoplay: null, lrclib: null, tray: null, shortcutsOk: null, room: null, used: {} });
 
 /** The outputs, read again whenever the window comes back to the front (one may have been plugged in). */
 export const readOuts = () =>

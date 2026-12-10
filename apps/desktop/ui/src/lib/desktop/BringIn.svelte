@@ -407,7 +407,7 @@
 			{#each likes as l (l.service)}
 				{@const on = shownOn(`likes:${l.service}`)}
 				<button type="button" class="bi-card" class:on data-key="likes:{l.service}" aria-pressed={on} disabled={busy} onclick={() => toggle(`likes:${l.service}`)}>
-					<span class="tile bi-art"><span class="tile-liked bi-lk-{l.service}"><Icon name="favorite" /></span></span>
+					<span class="tile bi-art"><span class="tile-liked bi-lk-{l.service}"><Icon name="check" /></span></span>
 					{@render badge(on)}
 					<b>{LIKE_NAME[l.service] ?? 'Liked songs'}</b>
 					<i>{picks.onlyHere ? `${n(l.downloaded)} downloaded songs` : `${n(l.songs)} songs · ${n(l.downloaded)} downloaded`}</i>

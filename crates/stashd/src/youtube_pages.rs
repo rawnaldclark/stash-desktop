@@ -2,7 +2,8 @@
 //! playlists, and what it puts first), the pages of an album, an artist and a playlist, the home page, and the
 //! library of a listener who signed in (see `youtube_account`).
 //!
-//! `GET /api/youtube/search?q=`, `/api/youtube/album?id=`, `/api/youtube/artist?id=`, `/api/youtube/playlist?id=`,
+//! `GET /api/youtube/search?q=`, `/api/youtube/albums?q=` (what its "Albums" filter finds, the first ten),
+//! `/api/youtube/album?id=`, `/api/youtube/artist?id=`, `/api/youtube/playlist?id=`,
 //! `/api/youtube/home`, `/api/youtube/library?kind=playlists|albums|artists`, and
 //! `/api/youtube/discography?id=&kind=albums|singles` (all of an artist's albums, or singles and EPs).
 //! Each asks YouTube once (a long playlist: once for every hundred songs; a discography: the artist's page, then the
@@ -122,6 +123,9 @@ pub(crate) fn route(
                 "playlists": found.playlists.iter().map(playlist).collect::<Vec<_>>(),
             })
         }),
+        "/api/youtube/albums" => youtube
+            .albums(&param("q").unwrap_or_default())
+            .map(|albums| json!({ "albums": albums.iter().map(album).collect::<Vec<_>>() })),
         "/api/youtube/album" => youtube.album(&id).map(|page| {
             json!({
                 "id": id,

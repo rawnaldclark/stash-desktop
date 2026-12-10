@@ -124,7 +124,7 @@
 					{#if track}
 						<div class="ss-song">
 							<div><b class="ssf-t" dir="auto">{track.t}</b><i class="ssf-a" dir="auto"><ArtistJump name={track.a} /></i></div>
-							<button type="button" class="ss-heart" aria-pressed={liked} aria-label={liked ? 'Saved to Liked songs' : 'Save to Liked songs'} onclick={heart}><Icon name={liked ? 'favorite' : 'favorite_border'} /></button>
+							<button type="button" class="ss-heart" aria-pressed={liked} aria-label={liked ? 'Saved to Liked songs' : 'Save to Liked songs'} onclick={heart}><Icon name={liked ? 'check_circle' : 'add_circle_outline'} /></button>
 						</div>
 						<div class="ss-pickline">
 							{#if track.by && track.by !== session.hostId}<span class="ss-pick"><span class="ss-pp" style="background: {personColor(track.by)}">{initialOf(session.nameOf(track.by))}</span>{track.by === session.me ? 'Your pick' : `${session.nameOf(track.by)}’s pick`}</span>{/if}

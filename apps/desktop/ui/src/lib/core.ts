@@ -646,6 +646,8 @@ export type TubeDiscography = { id: string; name: string; albums: TubeAlbum[]; w
 export type TubePlaylistPage = TubePlaylist & { songs: TubeSong[]; more: boolean };
 const tube = (what: string, id: string) => `/api/youtube/${what}?id=${encodeURIComponent(id)}`;
 export const tubeSearch = (query: string, signal?: AbortSignal) => get<TubeFound>(`/api/youtube/search?q=${encodeURIComponent(query)}`, signal);
+/** What YouTube Music's "Albums" filter finds (its first ten): albums its search for everything does not list. */
+export const tubeAlbums = (query: string, signal?: AbortSignal) => get<{ albums: TubeAlbum[] }>(`/api/youtube/albums?q=${encodeURIComponent(query)}`, signal).then((r) => r.albums);
 export const tubeAlbum = (id: string) => get<TubeAlbumPage>(tube('album', id));
 export const tubeArtist = (id: string) => get<TubeArtistPage>(tube('artist', id));
 export const tubePlaylist = (id: string) => get<TubePlaylistPage>(tube('playlist', id));

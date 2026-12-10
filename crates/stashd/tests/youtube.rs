@@ -148,6 +148,10 @@ fn youtube() -> (String, Asked) {
                 ("application/json", recorded(name))
             } else if path.starts_with("/youtubei/v1/search") && body.get("params").is_none() {
                 ("application/json", recorded("found_live.json"))
+            } else if path.starts_with("/youtubei/v1/search")
+                && asked_for("params") == stash_core::youtube::ALBUMS_ONLY
+            {
+                ("application/json", recorded("search_albums_live.json"))
             } else if path.starts_with("/youtubei/v1/search") {
                 let row = json!({ "musicResponsiveListItemRenderer": {
                     "playlistItemData": { "videoId": "testtone001" },
@@ -426,6 +430,25 @@ fn youtube_music_is_the_last_of_the_listener_s_sources() {
         ),
         (Some(3), Some(3), Some(5))
     );
+    // What its "Albums" filter finds: asked with that filter, the first ten.
+    asked.lock().unwrap().clear();
+    let (status, albums) = client.get("/api/youtube/albums?q=love%20poetry%20and%20revolution");
+    assert_eq!(status, 200, "{albums}");
+    assert_eq!(
+        (
+            albums["albums"].as_array().map(Vec::len),
+            albums["albums"][0]["id"].as_str(),
+            albums["albums"][0]["artist"].as_str(),
+            albums["albums"][0]["year"].as_u64()
+        ),
+        (
+            Some(10),
+            Some("MPREb_EWFYPI5IQ4q"),
+            Some("Various Artists"),
+            Some(2013)
+        )
+    );
+    assert_eq!(asked.lock().unwrap().len(), 1);
     let (status, album) = client.get("/api/youtube/album?id=MPREb_DYSzDJvUSDu");
     assert_eq!(status, 200, "{album}");
     assert_eq!(
@@ -492,6 +515,7 @@ fn youtube_music_is_the_last_of_the_listener_s_sources() {
         "{nothing}"
     );
     assert_eq!(client.get("/api/youtube/search?q=daft%20punk").0, 404);
+    assert_eq!(client.get("/api/youtube/albums?q=daft%20punk").0, 404);
     assert!(asked.lock().unwrap().is_empty());
     let later = core(&dir.join("library.db"), &api, None);
     assert_eq!(

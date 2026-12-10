@@ -52,7 +52,7 @@
 	const kindName = (t: string) => (t === 'phone' ? 'Phone' : t === 'desktop' ? 'Computer' : 'Browser');
 </script>
 
-<div class="set-card yp">
+<div class="set-card yp" id="phone-remote">
 	{#if !view}
 		<div class="set-row"><span class="set-sub">{failure ?? 'Reading…'}</span></div>
 	{:else if inAccount}

@@ -97,6 +97,7 @@
 	<div class="menu" role="menu" aria-label={c.label} tabindex="-1" bind:this={el} style="left:{pos.x}px;top:{pos.y}px" onkeydown={onkey}>
 		{#if c.title}<p class="mh">{c.title}</p>{/if}
 		{#each c.choices as choice, i (i)}
+			{#if choice.head}<p class="mh" class:mh-sep={i > 0}>{choice.head}</p>{/if}
 			{#if asking === i && choice.ask}
 				<form class="mnew" onsubmit={(e) => { e.preventDefault(); named(choice); }}>
 					<input aria-label={choice.ask.placeholder} placeholder={choice.ask.placeholder} bind:value={name} use:focusNow maxlength="80" />
