@@ -34,6 +34,9 @@ pub const ID: &str = "youtube";
 
 /// What a search for songs sends as `params`: YouTube Music's own "Songs" filter.
 const SONGS_ONLY: &str = "EgWKAQIIAWoKEAoQAxAJEAQQBQ%3D%3D";
+/// What a search for albums sends as `params`: YouTube Music's own "Albums" filter, as the "Albums" chip of its search
+/// page sends it (the chip is in tests/fixtures/youtube/found_live.json; search_albums_live.json is its answer).
+pub const ALBUMS_ONLY: &str = "EgWKAQIYAWoSEAUQCRADEAQQEBAKEBUQDhAR";
 /// The longest search sent.
 const QUERY_CAP: usize = 200;
 /// How many answers a playlist is read through: a hundred songs each.
@@ -222,6 +225,22 @@ impl YouTube {
             .line
             .call(&WEB_REMIX, "search", json!({ "query": query }))?;
         Ok(pages::found(&answer))
+    }
+
+    /// The albums YouTube Music's "Albums" filter finds for `query`, in its order, at most
+    /// [`pages::FILTERED_ALBUMS`]: more than a search for everything lists beside its songs (a compilation it shows
+    /// only as its card, or not at all).
+    pub fn albums(&self, query: &str) -> Result<Vec<AlbumCard>, AddonError> {
+        let query: String = query.chars().take(QUERY_CAP).collect();
+        if query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let answer = self.line.call(
+            &WEB_REMIX,
+            "search",
+            json!({ "query": query, "params": ALBUMS_ONLY }),
+        )?;
+        Ok(pages::filtered_albums(&answer))
     }
 
     /// The page `id` of the kind whose ids start with one of `starts`, as YouTube answers it.

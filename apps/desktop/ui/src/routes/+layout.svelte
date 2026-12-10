@@ -15,6 +15,7 @@
 	import Panel from '../lib/ui/Panel.svelte';
 	import PlayerBar from '../lib/ui/PlayerBar.svelte';
 	import Sidebar from '../lib/ui/Sidebar.svelte';
+	import Resizer from '../lib/ui/Resizer.svelte';
 	import TitleBar from '../lib/ui/TitleBar.svelte';
 	import CommandPalette from '../lib/ui/CommandPalette.svelte';
 	import KeysSheet from '../lib/ui/KeysSheet.svelte';
@@ -267,7 +268,7 @@
 <div class="wp stage wp-frame" class:framed style="{paletteStyle(palette, ui.light)};--wm-ink:{wmInk}" data-size={size}>
 	<a class="skip" href="#main">Skip to content</a>
 	{#if framed}<TitleBar />{/if}
-	<div class="wp-g" class:np class:pn-none={panelCollapsed && !np} class:has-bar={hasBar} class:rail={ui.sideFolded}>
+	<div class="wp-g" class:np class:pn-none={panelCollapsed && !np} class:has-bar={hasBar} class:rail={ui.sideFolded} style="--sw-u:{ui.cols.side}px;--qw-u:{ui.cols.queue}px">
 		{#if !np}<Sidebar />{/if}
 		{#if !np}<Header bind:this={header} />{/if}
 		<main class="main" id="main" tabindex="-1" bind:this={mainEl}>
@@ -278,6 +279,7 @@
 			</div>
 		</main>
 		<Panel />
+		{#if !np}<Resizer edge="side" /><Resizer edge="queue" />{/if}
 		{#if np}{#if roomFull}{#if RoomFull}{@const R = RoomFull}<R />{/if}{:else}<NowPlaying />{/if}{/if}
 		{#if !np}<PlayerBar />{/if}
 	</div>

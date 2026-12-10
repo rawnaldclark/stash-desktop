@@ -35,6 +35,39 @@
 .card-m:hover .card-more, .card-m:focus-within .card-more { opacity: 1; }
 @media (hover: hover) and (pointer: fine) { .wp .card-more:hover { color: #fff; background: rgb(0 0 0 / .72); } }
 @media (hover: none) { .card-m .card-more { opacity: 1; } }
+/* Home's pin on a card's picture (top left; "more" has the right): on hover or focus, and always while pinned */
+.card-m .card-pin { position: absolute; top: 18px; left: 18px; z-index: 2; width: 32px; height: 32px; color: #fff; background: rgb(0 0 0 / .5); opacity: 0; transition: opacity 150ms; }
+.card-pin .ic { width: 16px; height: 16px; transform: rotate(40deg); }
+.card-m:hover .card-pin, .card-m:focus-within .card-pin, .card-m .card-pin.on { opacity: 1; }
+.card-m .card-pin.on { color: var(--acc-text); }
+@media (hover: hover) and (pointer: fine) { .wp .card-pin:hover { color: #fff; background: rgb(0 0 0 / .72); } .wp .card-pin.on:hover { color: var(--acc-text); } }
+@media (hover: none) { .card-m .card-pin { opacity: 1; } }
+
+/* Home's quick grid (lib/home/HomePins.svelte): four across, two down; a tile is a square cover and a name; play and pin show on hover or focus */
+.hp-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 12px; margin: 0 0 4px; padding: 0; list-style: none; } /* (the next heading brings its own 32 px) */
+@container main (max-width: 699.98px) { .hp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.hp-t { position: relative; display: flex; align-items: center; gap: 12px; min-width: 0; height: 64px; padding-right: 8px; border-radius: 8px; overflow: clip; background: color-mix(in srgb, var(--wp-text) 7%, transparent); transition: background-color 150ms var(--ease-standard); }
+@media (hover: hover) and (pointer: fine) { .hp-t:hover { background: color-mix(in srgb, var(--wp-text) 12%, transparent); } }
+.hp-t > .cv, .hp-t > .tile { width: 64px; height: 64px; flex: none; }
+.hp-t .tile-liked .ic { width: 26px; height: 26px; }
+.hp-t > b { flex: 1; min-width: 0; overflow: clip; text-overflow: ellipsis; white-space: nowrap; font: 600 14px/1.3 var(--font-body); color: var(--wp-text); }
+.hp-hit { position: absolute; inset: 0; border-radius: inherit; z-index: 1; }
+.wp .hp-hit:focus-visible { outline-offset: -2px; }
+/* The buttons lie over the tile, so showing them never changes how much of the name fits: the pin over the cover, play at the
+   right edge over a fade of the tile's own colour. */
+.hp-pin, .hp-play { display: none; position: absolute; z-index: 2; }
+.hp-pin { left: 17px; top: 17px; width: 30px; height: 30px; border-radius: 50%; background: rgb(0 0 0 / .6); color: #fff; }
+.hp-play { right: 10px; top: 14px; }
+.hp-t::after { content: ''; position: absolute; inset: 0 0 0 auto; width: 84px; border-radius: 0 8px 8px 0; background: linear-gradient(90deg, transparent, var(--bg) 55%); opacity: 0; pointer-events: none; }
+.hp-t:hover::after, .hp-t:focus-within::after { opacity: .9; }
+@media (hover: none) { .hp-t { padding-right: 56px; } .hp-pin { display: none !important; } }
+.hp-pin .ic { width: 16px; height: 16px; transform: rotate(40deg); }
+.hp-pin.on { color: var(--acc-text); }
+.hp-play { width: 36px; height: 36px; box-shadow: 0 6px 14px rgb(0 0 0 / .45); }
+.hp-play .ic { width: 20px; height: 20px; }
+.hp-t:hover .hp-pin, .hp-t:hover .hp-play, .hp-t:focus-within .hp-pin, .hp-t:focus-within .hp-play { display: grid; }
+@media (hover: none) { .hp-pin, .hp-play { display: grid; } }
+@media (prefers-reduced-motion: reduce) { .hp-t { transition: none; } }
 
 /* a shelf: one horizontal row that scrolls and snaps, never wraps */
 .shelf { --card-w: 176px; display: flex; flex-wrap: nowrap; gap: 12px; margin: -6px -12px 0; padding: 6px 12px 10px; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; scroll-padding-inline: 12px; overscroll-behavior-x: contain; }

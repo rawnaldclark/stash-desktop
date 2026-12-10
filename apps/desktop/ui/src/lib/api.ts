@@ -171,7 +171,8 @@ export interface SearchAPI {
 	/**
 	 * Per-source sections ("Your library", then each add-on) plus a merged "Top results"; `failed` lists add-ons that did not answer.
 	 * The library answers at once and an add-on can take seconds: `onLibrary` is handed the library's part as soon as it is there
-	 * (only when add-ons are still being asked).
+	 * (only when add-ons are still being asked); and again YouTube Music's answer, when it comes before its "Albums" filter's
+	 * (whose albums the last answer adds).
 	 */
 	search(q: string, opts?: { signal?: AbortSignal; onLibrary?: (r: SearchResult) => void }): Promise<SearchResult>;
 }
@@ -204,6 +205,8 @@ export type Playlist = {
 	download?: boolean;
 	/** The folder it is in (`PlaylistFolder`). */
 	folder?: number;
+	/** The id it had where it was brought in from ("spotify-37i9…", "youtube-RD…", "stash-mix-…"), as the core keeps it. */
+	external?: string;
 };
 
 /** A folder of playlists: this computer's own grouping (the phone and the web player have none). */

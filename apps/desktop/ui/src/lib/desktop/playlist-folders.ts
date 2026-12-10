@@ -7,6 +7,7 @@ import { goto } from '$app/navigation';
 import { library } from '../app';
 import type { Playlist, PlaylistFolder } from '../api';
 import { L, ui, type Choice } from '../ui/state.svelte';
+import { pinChoices } from '../home/pins.svelte';
 
 /** Where a menu opens: a point, and the element focus goes back to. */
 export type At = { x: number; y: number; anchor?: HTMLElement | null; up?: boolean };
@@ -37,9 +38,11 @@ export function moveTo(p: Pick<Playlist, 'id' | 'name' | 'folder'>, folder: numb
 	);
 }
 
-/** A playlist's menu: the folder it is in (or none), and a new folder for it. */
-export function playlistMenu(p: Playlist, at: At): void {
-	const choices: Choice[] = L.folders.map((f) => ({ icon: 'folder', label: f.name, checked: p.folder === f.id, run: () => moveTo(p, f.id) }));
+/** A playlist's menu: the folder it is in (or none), and a new folder for it. `pin`: with "Pin to Home" first (a right-click's menu;
+ * the folder button's menu is only about folders). */
+export function playlistMenu(p: Playlist, at: At, pin = false): void {
+	const choices: Choice[] = pin ? pinChoices({ kind: 'playlist', id: p.id }) : [];
+	choices.push(...L.folders.map((f): Choice => ({ icon: 'folder', label: f.name, checked: p.folder === f.id, run: () => moveTo(p, f.id) })));
 	choices.push({ icon: 'library_music', label: 'Not in a folder', checked: !p.folder, run: () => moveTo(p, null) });
 	choices.push({
 		icon: 'create_new_folder',
@@ -50,7 +53,7 @@ export function playlistMenu(p: Playlist, at: At): void {
 			make: (name) => void library.createFolder(name, p.id).then(() => ui.toast(`Moved ${p.name} to ${name}`), () => {})
 		}
 	});
-	ui.openChoices({ ...at, label: `Folder for ${p.name}`, title: 'Move to folder', choices });
+	ui.openChoices({ ...at, label: pin ? `Options for ${p.name}` : `Folder for ${p.name}`, title: pin ? p.name : 'Move to folder', choices });
 }
 
 /** Deletes a folder; its playlists stay, out of any folder. Said with a way back: the folder again, with them in it. */

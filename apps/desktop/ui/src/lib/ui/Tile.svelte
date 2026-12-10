@@ -22,7 +22,7 @@
 
 <span class="tile" aria-hidden="true">
 	{#if liked}
-		<span class="tile-liked"><Icon name="favorite" /></span>
+		<span class="tile-liked"><Icon name="check" /></span>
 	{:else if covers.length >= 4}
 		<span class="mos">{#each covers as c, n (n)}<Cover artwork={c.artwork} seed={c.title} min={60} />{/each}</span>
 	{:else if covers.length > 0}

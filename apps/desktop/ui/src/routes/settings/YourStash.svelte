@@ -355,7 +355,7 @@
 			</div>
 		{/if}
 
-		<h3 class="set-h st-h">Devices</h3>
+		<h3 class="set-h st-h" id="st-devices">Devices</h3>
 		<div class="set-card">
 			<ul class="dev-list" aria-label="Devices signed in to your Stash">
 				{#each devices as d (d.id)}
@@ -392,7 +392,7 @@
 				<li class="set-row">
 					<div class="st-lab">
 						{@render glyph('add')}
-						<span class="set-lab"><span class="set-name">Add a device</span><span class="set-sub">Sign in there with your Stash name and password. Up to 3 phones and 7 browsers or computers.</span></span>
+						<span class="set-lab"><span class="set-name" id="st-add">Add a device</span><span class="set-sub">Sign in there with your Stash name and password. Up to 3 phones and 7 browsers or computers.</span></span>
 					</div>
 				</li>
 			</ul>
@@ -412,7 +412,7 @@
 		<h3 class="set-h st-h">Signing in</h3>
 		<div class="set-card">
 			<div class="set-row">
-				<div class="st-lab">{@render glyph('lock')}<span class="set-lab"><span class="set-name">Change password</span><span class="set-sub">Other devices stay signed in</span></span></div>
+				<div class="st-lab">{@render glyph('lock')}<span class="set-lab"><span class="set-name" id="st-pw">Change password</span><span class="set-sub">Other devices stay signed in</span></span></div>
 				<div class="set-ctl"><button type="button" class="btn ghost" aria-expanded={open === 'password'} onclick={() => show('password')}>Change</button></div>
 			</div>
 			{#if open === 'password'}
@@ -425,12 +425,12 @@
 				</form>
 			{/if}
 			<div class="set-row">
-				<div class="st-lab">{@render glyph('key')}<span class="set-lab"><span class="set-name">Recovery code</span><span class="set-sub">{av.recovery ? 'Saved. Make a new one any time.' : 'None yet. Make one in case you forget your password.'}</span></span></div>
+				<div class="st-lab">{@render glyph('key')}<span class="set-lab"><span class="set-name" id="st-rec">Recovery code</span><span class="set-sub">{av.recovery ? 'Saved. Make a new one any time.' : 'None yet. Make one in case you forget your password.'}</span></span></div>
 				<div class="set-ctl"><button type="button" class="btn ghost" aria-expanded={open === 'code'} onclick={() => show('code')}>New code</button></div>
 			</div>
 			{#if open === 'code'}{@render codeCard(saveNewCode, working ? 'Saving…' : "I've saved it", cancelCode)}{/if}
 			<div class="set-row">
-				<div class="st-lab">{@render glyph('out')}<span class="set-lab"><span class="set-name">Sign out everywhere</span><span class="set-sub">If someone else knows your password</span></span></div>
+				<div class="st-lab">{@render glyph('out')}<span class="set-lab"><span class="set-name" id="st-all">Sign out everywhere</span><span class="set-sub">If someone else knows your password</span></span></div>
 				<div class="set-ctl"><button type="button" class="btn ghost" aria-expanded={open === 'everywhere'} onclick={() => show('everywhere')}>Sign out everywhere</button></div>
 			</div>
 			{#if open === 'everywhere'}

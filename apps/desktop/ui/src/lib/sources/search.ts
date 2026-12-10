@@ -33,6 +33,34 @@ export type SearchResult = {
 
 export const TOP_LIMIT = 10;
 
+/**
+ * What `ask` answers, or `instead` when it fails or has not answered within `ms` (it is then let go through its signal).
+ * Never rejects: what is asked this way can only add to a search, never hold it up or fail it. `outer` (the search's own
+ * signal) lets it go too.
+ */
+export function inTime<T>(ask: (signal: AbortSignal) => Promise<T>, ms: number, instead: T, outer?: AbortSignal): Promise<T> {
+	const stop = new AbortController();
+	const drop = () => stop.abort();
+	outer?.addEventListener('abort', drop, { once: true });
+	return new Promise<T>((resolve) => {
+		// Whichever comes first: the answer, a failure, the time running out, or the search letting go (then never asked).
+		const timer = setTimeout(drop, ms);
+		const done = (value: T) => {
+			clearTimeout(timer);
+			resolve(value);
+		};
+		if (outer?.aborted) return done(instead);
+		stop.signal.addEventListener('abort', () => done(instead), { once: true });
+		let asked: Promise<T>;
+		try {
+			asked = ask(stop.signal);
+		} catch {
+			asked = Promise.resolve(instead);
+		}
+		asked.then(done, () => done(instead));
+	}).finally(() => outer?.removeEventListener('abort', drop));
+}
+
 export const emptySearch = (failed: SearchResult['failed'] = []): SearchResult => ({ top: [], artists: [], albums: [], playlists: [], topPick: { kind: 'track' }, bySource: [], failed, pending: [] });
 
 /**
