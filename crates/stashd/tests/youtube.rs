@@ -375,17 +375,31 @@ fn youtube_music_is_the_last_of_the_listener_s_sources() {
             (Some("Test Tone"), Some("low"), true),
             "{playing}"
         );
-        // Searched for, asked where it plays from, its end asked for, and then read through the relay.
-        let paths: Vec<String> = asked
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(path, _)| path.clone())
-            .collect();
+        // Searched for, asked where it plays from, its end asked for, and then read through the relay. "Playing" is
+        // said once the song is handed to the engine, a moment before the engine's read reaches YouTube (on a busy
+        // computer, tens of milliseconds): that read is waited for, not taken to be there already.
+        let tone = |paths: &[String]| paths.iter().filter(|p| p.starts_with("/file/tone")).count();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let paths = loop {
+            let paths: Vec<String> = asked
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect();
+            if tone(&paths) >= 2 {
+                break paths;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the song was never read through the relay: {paths:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
         assert!(paths[0].starts_with("/youtubei/v1/search"), "{paths:?}");
         assert!(paths[1].starts_with("/youtubei/v1/player"), "{paths:?}");
         assert!(
-            paths.iter().filter(|p| p.starts_with("/file/tone")).count() >= 2,
+            paths[2..].iter().all(|p| p.starts_with("/file/tone")),
             "{paths:?}"
         );
         client.post("/api/player/stop", json!({}));
