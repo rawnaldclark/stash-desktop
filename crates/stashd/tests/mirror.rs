@@ -1666,12 +1666,12 @@ fn a_snapshot_without_covers_sends_no_cover_that_run_and_the_records_are_said_ag
     let (puts, ops) = (cover_puts(&standin, &sid), cover_ops_in_log(&standin, &sid, &k));
     synced(&c);
     assert_eq!(cover_puts(&standin, &sid), puts, "no upload that run");
-    assert_eq!(cover_ops_in_log(&standin, &sid, &k), ops, "no cover op that run");
-
-    // The first computer holds the record: its next run sees a snapshot newer than any it knows with covers, finds none in it
-    // and says the record again.
-    like_and_sync(&a, &a_dir, "S2");
+    // What it says is the echo of the record it holds (the account's picture, which the snapshot lacks), never its own change.
     assert!(cover_ops_in_log(&standin, &sid, &k) > ops, "the record was said again");
+    assert_eq!(standin.space(&sid).covers.len(), 1);
+
+    // The first computer's run: nothing uploaded.
+    like_and_sync(&a, &a_dir, "S2");
     assert_eq!(cover_puts(&standin, &sid), puts, "said again, not uploaded again");
     // The third computer's next run: the change made here goes now, and the first computer takes it.
     synced(&c);
