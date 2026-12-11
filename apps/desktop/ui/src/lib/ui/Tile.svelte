@@ -1,10 +1,15 @@
-<!-- A playlist tile: a 2x2 mosaic of its songs' covers, a single cover, or the Likes heart tile. -->
+<!-- A playlist tile: its own cover when one was picked, a 2x2 mosaic of its songs' covers, a single cover, or the Likes heart tile. -->
 <script lang="ts">
 	import type { LibraryItem } from '../api';
 	import Cover from './Cover.svelte';
 	import Icon from './Icon.svelte';
 
-	let { items = [], liked = false, seed = '' }: { items?: LibraryItem[]; liked?: boolean; seed?: string } = $props();
+	import { coreUrl } from '../core';
+
+	let { items = [], liked = false, seed = '', cover }: { items?: LibraryItem[]; liked?: boolean; seed?: string; /** a playlist's own cover (an address of the core's) */ cover?: string } = $props();
+
+	/** The URL that failed to load: the songs' covers show instead (a picture the core no longer has). */
+	let failed = $state<string>();
 
 	const covers = $derived.by(() => {
 		const seen = new Set<string>();
@@ -23,6 +28,8 @@
 <span class="tile" aria-hidden="true">
 	{#if liked}
 		<span class="tile-liked"><Icon name="check" /></span>
+	{:else if cover && failed !== cover}
+		{#key cover}<img class="cv" crossorigin={coreUrl && cover.startsWith(`${coreUrl}/`) ? 'anonymous' : undefined} src={cover} alt="" decoding="async" draggable="false" onerror={() => (failed = cover)} />{/key}
 	{:else if covers.length >= 4}
 		<span class="mos">{#each covers as c, n (n)}<Cover artwork={c.artwork} seed={c.title} min={60} />{/each}</span>
 	{:else if covers.length > 0}

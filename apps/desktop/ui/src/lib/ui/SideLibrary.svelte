@@ -452,7 +452,7 @@
 	{#if o.t === 'liked'}
 		<Tile liked />
 	{:else if o.t === 'playlist'}
-		<Tile items={o.p.items} seed={e.name} />
+		<Tile items={o.p.items} cover={o.p.cover} seed={e.name} />
 	{:else if o.t === 'mix'}
 		<Tile items={o.items} seed={e.name} />
 	{:else if o.t === 'album'}

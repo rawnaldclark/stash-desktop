@@ -16,7 +16,7 @@
 	import { fillSlots, recentAlbums, resolvePins, type AlbumMeta, type PinRef } from './pins';
 
 	/** What a tile needs to draw and to play: `items` (a playlist's songs) draw a mosaic, `artwork` one cover, `liked` the heart. */
-	type Shown = { title: string; href: string; liked?: boolean; items?: LibraryItem[]; artwork?: Artwork[]; album?: AlbumMeta };
+	type Shown = { title: string; href: string; liked?: boolean; items?: LibraryItem[]; cover?: string; artwork?: Artwork[]; album?: AlbumMeta };
 
 	const albumShown = (r: Extract<PinRef, { kind: 'album' }>, m: AlbumMeta): Shown => ({ title: m.title, href: albumHref({ sourceId: r.source, id: r.id }), artwork: m.artwork, album: m });
 
@@ -26,7 +26,7 @@
 				return { title: 'Liked songs', href: '/library?tab=likes', liked: true };
 			case 'playlist': {
 				const p = L.playlists.find((x) => x.id === r.id);
-				return p && { title: p.name, href: `/playlist/${p.id}`, items: p.items };
+				return p && { title: p.name, href: `/playlist/${p.id}`, items: p.items, cover: p.cover };
 			}
 			case 'mix': {
 				// Stash's own mixes are YouTube Music songs: not on offer offline or on local files only.
@@ -79,7 +79,7 @@
 		{#each slots as s (s.key)}
 			<li class="hp-t" class:pinned={s.pinned}>
 				{#if s.found.items || s.found.liked}
-					<Tile items={s.found.items} liked={s.found.liked} seed={s.found.title} />
+					<Tile items={s.found.items} cover={s.found.cover} liked={s.found.liked} seed={s.found.title} />
 				{:else}
 					<Cover artwork={s.found.artwork} seed={s.found.title} min={120} class="cv" />
 				{/if}

@@ -207,6 +207,8 @@ export type Playlist = {
 	folder?: number;
 	/** The id it had where it was brought in from ("spotify-37i9…", "youtube-RD…", "stash-mix-…"), as the core keeps it. */
 	external?: string;
+	/** Its own cover (an address the window loads), shown in place of the mosaic of its songs' covers. */
+	cover?: string;
 };
 
 /** A folder of playlists: this computer's own grouping (the phone and the web player have none). */
@@ -246,6 +248,8 @@ export interface LibraryAPI {
 	createSmartPlaylist(name: string, rules: SmartRules): Promise<Playlist>;
 	setPlaylistRules(id: string, rules: SmartRules): Promise<void>;
 	renamePlaylist(id: string, name: string): Promise<void>;
+	/** Gives a playlist its own cover (`jpeg`: the picture's bytes in base64, 512 px at quality 85), or takes it away (null). */
+	setPlaylistCover(id: string, jpeg: string | null): Promise<void>;
 	deletePlaylist(id: string): Promise<void>;
 	addToPlaylist(id: string, items: LibraryItem[]): Promise<void>;
 	/** Puts songs found elsewhere (an album of YouTube Music's, of an extension's) in the library: they are its songs from then on. */
