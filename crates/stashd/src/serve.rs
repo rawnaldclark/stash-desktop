@@ -1191,6 +1191,8 @@ pub(crate) struct State {
     pub(crate) sign_in: Option<SignInShell>,
     /// Sessions: where the share service is, and the queue autoplay leaves alone (see [`crate::sessions`]).
     pub(crate) sessions: crate::sessions::Sessions,
+    /// The tip jar's supporters for Home's ticker (`None`: switched off here).
+    pub(crate) supporters: Option<stash_core::supporters::Supporters>,
     /// Stash accounts' mirror: likes, plays and playlists kept alike with the account's other devices (see [`crate::mirror`]).
     pub(crate) mirror: crate::mirror::Mirror,
 }
@@ -1551,6 +1553,7 @@ impl Core {
                 away: crate::away::Away::default(),
                 tidal,
                 sessions: crate::sessions::Sessions::from_env(),
+                supporters: crate::supporters::from_env(),
                 mirror: crate::mirror::Mirror::default(),
             },
         })
@@ -1633,6 +1636,12 @@ impl Core {
 
     /// Sessions through the share service at `base` (`off`: none) in place of the one `STASH_SHARE_URL` names or
     /// stashfm.app: a test's, or one run on this computer (see [`crate::sessions`]).
+    /// The supporters list read from the tip jar at `base` (`off`: none) in place of the live one: a test's stand-in.
+    pub fn with_supporters(mut self, base: &str) -> Self {
+        self.state.supporters = crate::supporters::at(Some(base));
+        self
+    }
+
     pub fn with_share(mut self, base: &str) -> Self {
         self.state.sessions = crate::sessions::Sessions::at(Some(base));
         self
@@ -3500,6 +3509,9 @@ fn route(state: &State, request: &mut Request) -> Result<(Reply, bool)> {
         return Ok((response, false));
     }
     if let Some(response) = player_route(state, request, &path)? {
+        return Ok((response, false));
+    }
+    if let Some(response) = crate::supporters::route(state, request, &path)? {
         return Ok((response, false));
     }
     if let Some(response) = crate::sessions::route(state, request, &path)? {

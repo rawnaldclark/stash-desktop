@@ -991,6 +991,10 @@ export const startRadio = (body: RadioStart) => post<{ station: Station | null }
 export const stopRadio = () => post<{ removed: number }>('/api/radio/stop', {});
 /** Opens the station's seed on Last.fm: the window's shell opens it (`opened`), else the page is given the address. */
 export const openLastfm = () => post<{ opened?: boolean; url?: string }>('/api/radio/lastfm', {});
+/** The Ko-fi supporters for Home's ticker (the core asks the tip jar and keeps the answer ten minutes); refused offline. */
+export const supporters = () => get<{ supporters: { name: string; amountUsd: number; message: string }[] }>('/api/supporters');
+/** Opens the support page: the window's shell opens it (`opened`), else the page is given the address. The core takes no address. */
+export const openSupport = () => post<{ opened?: boolean; url?: string }>('/api/support/open', {});
 /** Whether closing the window keeps Stash playing in the tray. */
 export const windowSettings = () => get<{ tray: boolean }>('/api/settings/window');
 /** Whether there is a mini player to switch to (only inside the desktop window), and the switch between it and the full window. */
