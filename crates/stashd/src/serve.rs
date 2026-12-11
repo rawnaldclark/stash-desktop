@@ -2862,6 +2862,12 @@ fn addons_route(
                 }
                 Some(reply_json(200, json!({ "addons": out })))
             }
+            // One album of an add-on's, with its songs (`addon`, `id`): Stash's Tidal's.
+            "/api/addons/album" => Some(crate::tidal::album_reply(
+                state,
+                &param("addon").unwrap_or_default(),
+                &param("id").unwrap_or_default(),
+            )),
             // `q`, and optionally `addon` (ask only that one) and `limit`.
             "/api/addons/search" => {
                 if offline(state) {

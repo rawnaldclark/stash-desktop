@@ -338,8 +338,10 @@ export const createPlaylist = (name: string) => post<Changed>('/api/playlists', 
 export const followTube = (id: string) => post<Changed & { changed?: boolean }>('/api/youtube/follow', { id });
 /** A pasted Spotify or YouTube Music link, read: what it is and its songs. Nothing is changed. */
 export type LinkSong = { title: string; artist: string; album: string | null; duration_ms: number | null; art: string | null };
+/** A Tidal link: it opens an album page (`album` is the id the source's album page takes). */
+export type LinkOpen = { kind: 'open'; source: string; album: string; track: string | null };
 export type LinkRead = { kind: 'playlist' | 'album' | 'song'; name: string; byline: string | null; cover: string | null; service: string; partial: boolean; songs: LinkSong[] };
-export const readLink = (text: string) => post<LinkRead>('/api/links/read', { text });
+export const readLink = (text: string) => post<LinkRead | LinkOpen>('/api/links/read', { text });
 /** Brings a pasted link into the library (a playlist or album becomes a playlist) and, with `download`, onto the downloads list. */
 export type LinkAdded = Changed & { playlist: number | null; kind: LinkRead['kind']; name: string; songs: number; queued: number };
 export const addLink = (text: string, download: boolean) => post<LinkAdded>('/api/links/add', { text, download });
@@ -708,6 +710,23 @@ export type TubeFallback = {
 export const tubeFallback = () => get<TubeFallback>('/api/youtube/ytdlp');
 export const setTubeFallback = (on: boolean) => post<TubeFallback>('/api/youtube/ytdlp', { on });
 export const fetchTubeFallback = () => post<TubeFallback>('/api/youtube/ytdlp/install', {});
+
+/** An album of Stash's Tidal: its songs in the album's order, each with its number and disc. */
+export type AddonAlbumTrack = FoundTrack & { isrc: string | null; album_id: string | null; number: number | null; volume: number | null };
+export type AddonAlbum = {
+	id: string;
+	title: string;
+	artist: string;
+	year: number | null;
+	release_date: string | null;
+	art: string | null;
+	explicit: boolean;
+	track_count: number | null;
+	volume_count: number;
+	complete: boolean;
+	tracks: AddonAlbumTrack[];
+};
+export const addonAlbum = (addon: string, id: string) => get<AddonAlbum>(`/api/addons/album?addon=${encodeURIComponent(addon)}&id=${encodeURIComponent(id)}`);
 
 /** Asks one add-on for tracks. */
 export const searchAddon = (id: string, query: string, limit: number, signal?: AbortSignal) =>

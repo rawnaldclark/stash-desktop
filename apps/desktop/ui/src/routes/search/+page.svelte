@@ -15,6 +15,7 @@
 	import { requestSong } from '../../lib/ui/request';
 	import { goto } from '$app/navigation';
 	import LinkPanel from '../../lib/desktop/LinkPanel.svelte';
+	import { mayOpen, searchUrl } from '../../lib/desktop/link-open';
 
 	const q = $derived((page.url.searchParams.get('q') ?? '').trim());
 	let result = $state.raw<SearchResult | null>(null);
@@ -33,7 +34,7 @@
 		if (!link) return;
 		pasting = false;
 		pasted = '';
-		void goto(`/search?q=${encodeURIComponent(link)}`);
+		void goto(searchUrl(link, true));
 	};
 	/** Opens the field, with what is on the clipboard already in it when that is a link (the window may not be allowed to read it). */
 	async function startPasting() {
@@ -134,20 +135,20 @@
 
 <div class="view view-in view-search">
 	{#if isLink}
-		<LinkPanel text={q} />
+		<LinkPanel text={q} auto={mayOpen(page.url.searchParams)} />
 	{:else if !q}
 		{#if !ui.offline}
 			<div class="lk-opt">
 				{#if pasting}
 					<form class="lk-form" onsubmit={(e) => { e.preventDefault(); openLink(pasted); }}>
 						<span class="rs-pic"><Icon name="link" /></span>
-						<input bind:this={pasteBox} bind:value={pasted} class="lk-input" type="url" placeholder="Paste a Spotify or YouTube Music link" aria-label="A link to a playlist, an album or a song" onkeydown={(e) => { if (e.key === 'Escape') { pasting = false; pasted = ''; } }} />
+						<input bind:this={pasteBox} bind:value={pasted} class="lk-input" type="url" placeholder="Paste a Spotify, YouTube Music or Tidal link" aria-label="A link to a playlist, an album or a song" onkeydown={(e) => { if (e.key === 'Escape') { pasting = false; pasted = ''; } }} />
 						<button type="submit" class="btn" disabled={!pasted.trim()}>Open</button>
 					</form>
 				{:else}
 					<button type="button" class="rs-main lk-open" onclick={startPasting}>
 						<span class="rs-pic"><Icon name="link" /></span>
-						<span class="rs-txt"><b>Links</b><i>Paste a Spotify or YouTube Music link to add or download a playlist, an album or a song</i></span>
+						<span class="rs-txt"><b>Links</b><i>Paste a Spotify or YouTube Music link to add or download a playlist, an album or a song, or a Tidal link to open an album</i></span>
 					</button>
 				{/if}
 			</div>

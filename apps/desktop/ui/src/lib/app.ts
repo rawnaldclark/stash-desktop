@@ -1384,6 +1384,25 @@ const browse: BrowseAPI = {
 			const p = await core.tubePlaylist(id);
 			return { id, title: p.title, artist: p.author, kind: 'playlist', more: p.more, tracks: p.songs.map(tubeTrack), ...(artOf(p.art) ? { artwork: artOf(p.art) } : {}) };
 		}
+		if (sourceId === core.STASH_TIDAL) {
+			// Stash's Tidal's album page: every song numbered on its disc (a Tidal link opens it).
+			const a = await core.addonAlbum(sourceId, id);
+			const art = artOf(a.art);
+			const tracks: Track[] = a.tracks.map((t) => ({
+				id: t.id,
+				title: t.title,
+				artist: t.artist,
+				...(t.album ? { album: t.album } : {}),
+				...(t.album_id ? { albumId: t.album_id } : {}),
+				...(t.duration_ms ? { durationMs: t.duration_ms } : {}),
+				...(t.isrc ? { isrc: t.isrc } : {}),
+				...(t.explicit ? { explicit: true } : {}),
+				...(artOf(t.art) ? { artwork: artOf(t.art) } : {}),
+				...(t.number ? { trackNumber: t.number } : {}),
+				...(t.volume ? { volumeNumber: t.volume } : {})
+			}));
+			return { id, title: a.title, artist: a.artist, kind: 'album', tracks, volumeCount: a.volume_count, complete: a.complete, ...(a.track_count ? { trackCount: a.track_count } : {}), ...(a.year ? { year: a.year } : {}), ...(art ? { artwork: art } : {}) };
+		}
 		const key = core.mornyeKey(sourceId);
 		if (key !== null) {
 			const a = await core.catAlbum(key, id);

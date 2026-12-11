@@ -8,6 +8,10 @@
 //!   brings it up to date); a song is added on its own. With `download`, its songs go on the downloads list. The answer carries the
 //!   library's lists, like any change to them, with `playlist`, `songs` and `queued`.
 //!
+//! A Tidal link is not read into songs: it opens Tidal's album page (`kind: "open"`, with the album's id in Stash's
+//! Tidal, and the song the link named). A link to a Tidal playlist, artist, mix or video is
+//! answered in words, as is Tidal not being added or Stash being offline.
+//!
 //! A link names nothing private, but reading one asks Spotify or YouTube Music for it: only when the listener
 //! pastes one, and never while Stash is offline.
 
@@ -56,7 +60,7 @@ fn read(state: &State, text: &str) -> std::result::Result<Read, Trouble> {
         return Err(trouble(
             400,
             if links::looks_like_link(text) {
-                "Stash reads Spotify and YouTube Music links: a playlist, an album or a song"
+                "Stash reads Spotify and YouTube Music links (a playlist, an album or a song) and Tidal album and song links"
             } else {
                 "that is not a link"
             },
@@ -108,6 +112,10 @@ fn read_link(state: &State, link: MusicLink) -> std::result::Result<Read, Troubl
                 follows: None,
             })
         }
+        // A Tidal link opens an album page instead of being read into songs (see `route`).
+        MusicLink::TidalAlbum { .. } | MusicLink::TidalTrack(_) | MusicLink::TidalOther(_) => {
+            Err(trouble(400, "a Tidal link opens an album page"))
+        }
         MusicLink::YouTubeSong { video, .. } => {
             let youtube = youtube(state)?;
             // YouTube Music has no "song by its id": the video's own title and channel are searched for, and the
@@ -140,6 +148,42 @@ fn read_link(state: &State, link: MusicLink) -> std::result::Result<Read, Troubl
             })
         }
     }
+}
+
+/// A Tidal id as the add-on writes it.
+fn tidal_ref(digits: &str) -> String {
+    format!("td:{digits}")
+}
+
+/// What a Tidal link opens: `{kind: "open", source, album, track}` (`track`: the song the link named, which the album's
+/// page marks), or the words for why it does not.
+fn open_tidal(state: &State, link: MusicLink) -> std::result::Result<Value, Trouble> {
+    if let MusicLink::TidalOther(what) = link {
+        return Err(trouble(
+            400,
+            &format!("Tidal {what} links are not supported yet: open an album or a song link."),
+        ));
+    }
+    // Stash's Tidal has to be there (added, on, and Stash online) before anything is opened.
+    let loaded = crate::tidal::asked(state)?;
+    let (album, track) = match link {
+        MusicLink::TidalAlbum { id, track } => (tidal_ref(&id), track.map(|t| tidal_ref(&t))),
+        MusicLink::TidalTrack(id) => {
+            let Some(source) = loaded.usable() else {
+                return Err(trouble(503, crate::tidal::NOT_AT_HAND));
+            };
+            let song = source
+                .track_page(&tidal_ref(&id))
+                .map_err(|e| crate::tidal::page_trouble(&e, "song"))?;
+            let album = song
+                .album_id
+                .filter(|a| stash_core::links::tidal_ref(a))
+                .ok_or_else(|| trouble(404, "Tidal gives no album for that song."))?;
+            (album, Some(tidal_ref(&id)))
+        }
+        _ => return Err(trouble(400, "that is not a Tidal link")),
+    };
+    Ok(json!({ "kind": "open", "source": crate::tidal::ID, "album": album, "track": track }))
 }
 
 fn youtube(state: &State) -> std::result::Result<std::sync::Arc<stash_core::youtube::YouTube>, Trouble> {
@@ -376,6 +420,16 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
     }
     let body = body_json(request)?;
     let text = body.get("text").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    // A Tidal link opens an album page; there is nothing to add from it.
+    if let Some(link) = links::find(&text).filter(MusicLink::is_tidal) {
+        if path != "/api/links/read" {
+            return Ok(Some(refuse(400, "A Tidal link opens its album: add it to your library from there.")));
+        }
+        return Ok(Some(match open_tidal(state, link) {
+            Ok(opened) => reply_json(200, opened),
+            Err((status, words)) => refuse(status, &words),
+        }));
+    }
     let read = match read(state, &text) {
         Ok(read) => read,
         Err((status, words)) => return Ok(Some(refuse(status, &words))),

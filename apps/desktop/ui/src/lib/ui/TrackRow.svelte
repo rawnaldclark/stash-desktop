@@ -27,8 +27,9 @@
 		on,
 		hit,
 		pick,
-		at
-	}: { item: LibraryItem; num?: number; cover?: boolean; album?: boolean; /** a drag handle for reordering (the list wires it with the reorder action) */ handle?: boolean; onplay: () => void; extra?: Partial<MenuState>; /** a small label before the artist (what an add-on says a track's best quality is: "Lossless") */ tag?: string; /** History: the device of the listener's Stash it was played on ("on Pixel 6"), said in the line's own words */ on?: string; /** what the row does, when it is not playing the song */ hit?: string; /** the list the row is in, so its songs can be picked (Ctrl or Shift+click, Ctrl+A) */ pick?: PickList; /** the row's place in that list */ at?: number } = $props();
+		at,
+		mark
+	}: { item: LibraryItem; num?: number; cover?: boolean; album?: boolean; /** a drag handle for reordering (the list wires it with the reorder action) */ handle?: boolean; onplay: () => void; extra?: Partial<MenuState>; /** a small label before the artist (what an add-on says a track's best quality is: "Lossless") */ tag?: string; /** History: the device of the listener's Stash it was played on ("on Pixel 6"), said in the line's own words */ on?: string; /** what the row does, when it is not playing the song */ hit?: string; /** the list the row is in, so its songs can be picked (Ctrl or Shift+click, Ctrl+A) */ pick?: PickList; /** the row's place in that list */ at?: number; /** the song a pasted link pointed at: its row is marked with these words ("From your link") */ mark?: string } = $props();
 	/** No add-on could find it: drawn dimmed (Library › Not found fixes it). */
 	const off = $derived(NF.has(item));
 	/** Offline, a song that is not on this computer is drawn dimmed, and is not played. */
@@ -105,7 +106,9 @@
 	}
 </script>
 
-<div class="trk-row" class:requesting class:cur={current} class:off class:away class:blk={!!blocked} class:pk={picked} class:picking class:has-num={num !== undefined} class:has-cv={cover} class:has-al={album} class:has-rd={handle} use:songMenu={menuArgs} bind:this={rowEl} role="presentation" title={off ? 'Not found on your add-ons' : away ? 'Not on this computer: Stash is offline' : blocked ? 'You chose not to play this' : undefined}>
+<!-- The marked row (a pasted link's song) takes focus by script only, so a screen reader says which song the link meant. -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+<div class="trk-row" class:mk={!!mark} data-mark={mark ? 'true' : undefined} aria-current={mark ? 'true' : undefined} aria-label={mark ? `${item.title}, ${mark}` : undefined} tabindex={mark ? -1 : undefined} class:requesting class:cur={current} class:off class:away class:blk={!!blocked} class:pk={picked} class:picking class:has-num={num !== undefined} class:has-cv={cover} class:has-al={album} class:has-rd={handle} use:songMenu={menuArgs} bind:this={rowEl} role={mark ? 'group' : 'presentation'} title={off ? 'Not found on your add-ons' : away ? 'Not on this computer: Stash is offline' : blocked ? 'You chose not to play this' : undefined}>
 	{#if handle}<button type="button" class="rd-h" aria-label="Reorder {item.title}" title="Drag to reorder, or press Arrow Up or Down" aria-keyshortcuts="ArrowUp ArrowDown"><Icon name="drag_indicator" /></button>{/if}
 	<!-- A click anywhere on the row plays it (except on the names that link away); the button inside is the keyboard and screen-reader way in: its Enter or Space click bubbles to the row. -->
 	<!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -119,7 +122,7 @@
 			<span class="tr-n">{#if current}<i class="eq" class:still={!playing} aria-hidden="true"><b></b><b></b><b></b></i>{:else}{num}{/if}</span>
 		{/if}
 		{#if cover}<Cover artwork={item.artwork} seed={item.title} min={80} class="cv trk-cv" />{/if}
-		<span class="tr-t"><b>{item.title}</b><i>{#if item.saved}<Icon name="check_circle" class="kept-mk" label="On this computer" />{/if}{#if tag}<span class="fmt tr-tag">{tag}</span>{/if}<Credit credit={item.artist} to={artistTo} cls="nl" />{#if on}{' · '}<span class="tr-on">on {playedOn(on)}</span>{/if}</i></span>
+		<span class="tr-t"><b>{item.title}</b><i>{#if mark}<span class="tr-mk">{mark}{' · '}</span>{/if}{#if item.saved}<Icon name="check_circle" class="kept-mk" label="On this computer" />{/if}{#if tag}<span class="fmt tr-tag">{tag}</span>{/if}<Credit credit={item.artist} to={artistTo} cls="nl" />{#if on}{' · '}<span class="tr-on">on {playedOn(on)}</span>{/if}</i></span>
 		{#if album}<span class="tr-al">{#if albumTo && item.album}<a class="nl" href={albumHref(albumTo)}>{item.album}</a>{:else}{item.album ?? ''}{/if}</span>{/if}
 		<span class="tr-d">{item.durationMs ? mmss(item.durationMs) : ''}</span>
 	</div>
