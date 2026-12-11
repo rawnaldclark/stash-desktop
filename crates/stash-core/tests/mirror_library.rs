@@ -109,7 +109,7 @@ fn v29_copies_the_library_first_then_works_every_stored_key_out_again() {
     // The safety copy, beside the library, as it was (version 28, its rows, its stale keys).
     let copy = stash_core::db::safety_copy_of(&db, stash_core::db::SCHEMA_VERSION);
     // Named for the version this build brings it up to.
-    assert_eq!(copy.file_name().unwrap(), "library.before-v30.db");
+    assert_eq!(copy.file_name().unwrap(), "library.before-v31.db");
     let old = rusqlite::Connection::open(&copy).unwrap();
     let (version, stale): (i64, i64) = old
         .query_row("SELECT (SELECT user_version FROM pragma_user_version), (SELECT COUNT(*) FROM tracks WHERE words_key = 'stale|key')", [], |r| Ok((r.get(0)?, r.get(1)?)))

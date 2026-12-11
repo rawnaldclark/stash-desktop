@@ -6,7 +6,7 @@ use crate::{Error, Result};
 
 /// The schema this build writes. A database with a higher number was written by a newer build and is refused:
 /// a library is never opened by code that does not know its shape.
-pub const SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = 31;
 
 /// The first version whose migration makes a safety copy of the library before it changes anything (see [`open`]): V29
 /// rewrites stored identity keys, which an earlier build can't put back.
@@ -566,6 +566,19 @@ const V29: &str = "
     ) WITHOUT ROWID;
 ";
 
+/// Version 31: a playlist's own cover picture (`playlist_covers`, one JPEG a playlist, as the Stash account's mirror carries it:
+/// sync-v1 §12). `sha` is base64url(SHA-256(jpeg)), what the mirror's records name the picture by; `w` and `h` are its size. It
+/// goes with its playlist.
+const V31: &str = "
+    CREATE TABLE IF NOT EXISTS playlist_covers(
+        playlist_id  INTEGER PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE,
+        jpeg         BLOB NOT NULL,
+        sha          TEXT NOT NULL,
+        w            INTEGER NOT NULL,
+        h            INTEGER NOT NULL
+    );
+";
+
 /// Every stored identity key worked out again with [`crate::identity::fold`] as it now is (the web player's, step for step):
 /// each song's `words_key`, and each blocked song's and artist's key. A rare title keys differently than with the fold before
 /// (a featuring credit glued to what follows it, a symbol that isn't a letter), and a key a reader can no longer find is a
@@ -873,6 +886,12 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         let tx = conn.transaction()?;
         crate::link::mirror::library::drop_own_mirrored_plays(&tx)?;
         tx.pragma_update(None, "user_version", 30)?;
+        tx.commit()?;
+    }
+    if found < 31 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(V31)?;
+        tx.pragma_update(None, "user_version", 31)?;
         tx.commit()?;
     }
     Ok(())
