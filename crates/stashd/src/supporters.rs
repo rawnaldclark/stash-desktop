@@ -6,33 +6,43 @@
 //! web player does.
 //!
 //! `POST /api/support/open` → `{ "opened": true }` when the shell opened the support page ([`SUPPORT_URL`], Ko-fi) in the
-//! browser, else `{ "url" }` for the page to open. It takes no address: only that page can be asked for. `STASH_SUPPORTERS_URL` points it elsewhere (a test's stand-in); `off` or empty switches it off.
+//! browser, else `{ "url" }` for the page to open. It takes no address: only that page can be asked for.
+//!
+//! The list comes from the tip jar Stash is built with (`STASH_TIPJAR_URL`, the address the supporter claim uses: given
+//! when Stash is built, never in the source, since the repository is public). A build without one has no list, and the
+//! window shows its early supporters. `STASH_SUPPORTERS_URL` points it elsewhere (a test's stand-in); `off` or empty
+//! switches it off.
 
 use anyhow::Result;
 use serde_json::json;
-use stash_core::supporters::{DEFAULT_URL, SUPPORT_URL, Supporters};
+use stash_core::supporters::{SUPPORT_URL, Supporters};
 use tiny_http::{Method, Request};
 
 use crate::serve::{Reply, State, offline, refuse, reply_json};
 
 const ENV: &str = "STASH_SUPPORTERS_URL";
+/// The tip jar Stash was built with, if any (see the module's note).
+const BUILT: Option<&str> = option_env!("STASH_TIPJAR_URL");
 
-/// The tip jar at `named` (`None`: the live one; `off` or empty, or an address that is not allowed: none).
+/// The tip jar at `named` (`None`: the one Stash was built with, if any; `off` or empty, or an address that is not
+/// allowed: none).
 pub(crate) fn at(named: Option<&str>) -> Option<Supporters> {
     let named = named.map(str::trim);
     if matches!(named, Some("") | Some("off")) {
         return None;
     }
-    match Supporters::new(named.unwrap_or(DEFAULT_URL)) {
+    let url = named.or(BUILT.map(str::trim).filter(|u| !u.is_empty()))?;
+    match Supporters::new(url) {
         Ok(tip) => Some(tip),
+        // Never the address: the build's is private.
         Err(why) => {
-            eprintln!("{ENV}: {why}: the supporters list is off");
+            eprintln!("the supporters list: {why}: it is off");
             None
         }
     }
 }
 
-/// As `STASH_SUPPORTERS_URL` says, else the live tip jar.
+/// As `STASH_SUPPORTERS_URL` says, else the tip jar Stash was built with (none: no list).
 pub(crate) fn from_env() -> Option<Supporters> {
     at(std::env::var(ENV).ok().as_deref())
 }

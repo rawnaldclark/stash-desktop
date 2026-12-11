@@ -2,6 +2,9 @@
 //! (`worker/support.ts` there: `GET` the tip jar's root, no key, no parameters), then cleaned the same way and kept in
 //! memory for ten minutes (the web's edge cache time). Network only; a failure is an error, never kept, so the next ask
 //! tries again. The window falls back to the early supporters it carries when this fails.
+//!
+//! The tip jar's address is never in the source (the repository is public): the caller names it, and stashd takes the
+//! one Stash is built with (`STASH_TIPJAR_URL`, the supporter claim's).
 
 use std::net::Ipv4Addr;
 use std::sync::Mutex;
@@ -11,8 +14,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::{Host, Url};
 
-/// Where the tip jar answers.
-pub const DEFAULT_URL: &str = "https://stash-tipjar.rawnaldclark.workers.dev/";
 /// How long an answer is kept, as the web's edge cache keeps it.
 pub const FRESH: Duration = Duration::from_secs(600);
 /// The most supporters kept, and the longest name and message (as the web).
@@ -223,7 +224,8 @@ mod tests {
 
     #[test]
     fn only_https_or_this_computer_is_asked() {
-        assert!(Supporters::new(DEFAULT_URL).is_ok());
+        assert!(Supporters::new("https://tipjar.example/").is_ok());
+        assert!(Supporters::new("https://tipjar.example").is_ok());
         assert!(Supporters::new("http://127.0.0.1:9/").is_ok());
         for bad in ["http://tipjar.example/", "ftp://x/", "https://u:p@x.example/", "https://x.example/?a=1", "nonsense"] {
             assert!(Supporters::new(bad).is_err(), "{bad}");
