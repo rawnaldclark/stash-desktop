@@ -221,7 +221,7 @@
 			})}
 			{#if R.ready && !isGroup && !S.v.listening && player.canRadio(m.item)}
 				{@const item = m.item}
-				{@render entry('radio', 'Start radio', () => run(() => player.startRadio(item)))}
+				{@render entry('sensors', 'Start radio', () => run(() => player.startRadio(item)))}
 			{/if}
 			{#if picked}
 				<!-- Songs picked in a list: no one artist or album. -->

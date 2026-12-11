@@ -49,7 +49,7 @@
 			list.push({ id: 'now', group: 'Commands', icon: 'open_in_full', label: 'Now playing', run: go('/now') });
 			if (R.ready && player.canRadio(s.current)) {
 				const current = s.current;
-				list.push({ id: 'radio', group: 'Commands', icon: 'radio', label: 'Start radio from the song playing', sub: current.title, run: () => void player.startRadio(current) });
+				list.push({ id: 'radio', group: 'Commands', icon: 'sensors', label: 'Start radio from the song playing', sub: current.title, run: () => void player.startRadio(current) });
 			}
 		}
 		if (s.station) {
