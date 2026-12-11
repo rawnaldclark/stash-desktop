@@ -165,6 +165,8 @@ pub fn apply_batch(view: &SpaceView, device: &str, seq: i64, ops: &[MirrorOp], f
                 plays_changed = true;
                 play_ids = None;
             }
+            // Covers are not part of the view: `covers.rs` keeps them, beside it.
+            MirrorOp::Cover(_) => {}
             MirrorOp::Joined { kind, since } => {
                 let m = join_mark(*kind, *since, device);
                 if !joined.contains(&m) {
@@ -245,6 +247,7 @@ pub fn since_filter(view: &SpaceView, c: &MirrorConfig) -> SpaceView {
 pub fn state_of(view: &SpaceView, upto_seq: i64) -> MirrorState {
     MirrorState {
         upto_seq,
+        covers: None,
         likes: view.likes.iter().map(|l| StateLike { s: l.s.clone(), on: l.on, at: l.at.clone() }).collect(),
         plays: view.plays.iter().map(|p| StatePlay { s: p.s.clone(), played_at: p.played_at, device: p.device.clone() }).collect(),
         plays_cleared_before: view.cleared_before,

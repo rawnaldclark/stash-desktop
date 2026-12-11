@@ -136,7 +136,7 @@
 			<div class="shelf-w" use:shelf>
 				<div class="shelf">
 					{#each L.playlists.slice(0, 8) as p (p.id)}
-						<Card title={p.name} sub={songs(p.items.length)} items={p.items} href="/playlist/{p.id}" kept={p.download} pin={pinOf({ kind: 'playlist', id: p.id })} />
+						<Card title={p.name} sub={songs(p.items.length)} items={p.items} cover={p.cover} href="/playlist/{p.id}" kept={p.download} pin={pinOf({ kind: 'playlist', id: p.id })} />
 					{/each}
 				</div>
 			</div>

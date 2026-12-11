@@ -8,11 +8,13 @@
 //! - [`view`]: the space as read from the log (`mirror-view.ts`).
 //! - [`merge`]: likes, plays and playlists merges, and the hashes (`merge.ts`, `hash.ts`).
 //! - [`first`]: the first merge's counts, names and wait (`first-merge.ts`).
+//! - [`covers`]: playlist covers (sync-v1 §12: the records, their merge, the decision, the JPEG check; `mirror-covers.ts`).
 //! - [`library`]: the library as the mirror reads and writes it.
 //! - [`engine`]: the run: pull, apply, join, push, compact.
 //! - [`record`]: what the mirror keeps, in the library file.
 
 pub mod clock;
+pub mod covers;
 pub mod engine;
 pub mod first;
 pub mod library;

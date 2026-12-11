@@ -137,6 +137,8 @@ export type PlaylistRow = {
 	/** The list of a source's it follows ("youtube:VL…"), and when that was last read. */
 	follows?: string;
 	follows_checked_ms?: number;
+	/** Its own cover picture, when it has one: the picture's hash (it changes with the picture). */
+	cover?: string;
 };
 
 /** A playlist folder (the core's `folders.rs`). */
@@ -479,6 +481,10 @@ export const removeScrobbling = (id: number) => post<Targets>(`/api/scrobbling/$
 /** Asks a service again now, though it was left a while after it could not take plays. */
 export const scrobbleAgain = (id: number) => post<Targets>(`/api/scrobbling/${id}/again`, {});
 export const renamePlaylist = (id: number, name: string) => post<Changed>(`/api/playlists/${id}/rename`, { name });
+/** Gives a playlist its own cover (`jpeg`: the picture's bytes in base64), or takes it away (null). */
+export const setPlaylistCover = (id: number, jpeg: string | null) => post<Changed>(`/api/playlists/${id}/cover`, { jpeg });
+/** Where the core serves a playlist's own cover; `v` (the picture's hash) makes a new picture a new address. */
+export const playlistCoverUrl = (id: number, v: string) => at(`/api/art/playlist/${id}?v=${encodeURIComponent(v)}`);
 export const deletePlaylist = (id: number) => post<Changed>(`/api/playlists/${id}/delete`, {});
 export const addToPlaylist = (id: number, ids: number[]) => post<Changed>(`/api/playlists/${id}/add`, { ids });
 /** Takes the song at place `index` (0 is the top) out of a playlist. */

@@ -1426,3 +1426,257 @@ fn a_deletion_that_stopped_half_way_is_finished_by_the_next_run_never_mirrored_o
     assert!(standin.world().spaces.get(&sid).is_none_or(|sp| sp.devices.iter().all(|d| d.kind != "desktop")), "still in the space");
     let _ = dir;
 }
+
+// ------------------------------------------------------------------------------------------------ playlist covers (sync-v1 §12)
+
+/// A picture the mirror carries: the cover vectors' 3x2 JPEG with `n` bytes after its frame header (nothing after it is looked
+/// at), so each `n` is another picture (another hash) that passes the same check.
+fn jpeg(n: u8) -> Vec<u8> {
+    let v: Value = serde_json::from_str(include_str!("../../stash-core/tests/fixtures/cover-vectors.json")).unwrap();
+    let mut bytes = stash_core::link::crypto::unb64(v["seal"]["jpeg"].as_str().unwrap()).unwrap();
+    bytes.extend(std::iter::repeat_n(n, n as usize));
+    bytes
+}
+
+/// Gives playlist `id` this cover through the window's route (or takes it away with None): the status.
+fn put_cover(base: &str, id: i64, picture: Option<&[u8]>) -> u16 {
+    use base64::Engine as _;
+    let jpeg = picture.map(|b| base64::engine::general_purpose::STANDARD.encode(b));
+    post(base, &format!("/api/playlists/{id}/cover"), json!({ "jpeg": jpeg })).0
+}
+
+/// The cover of the playlist called `name` in the library under `dir`.
+fn cover_of(dir: &Path, name: &str) -> Option<Vec<u8>> {
+    let library = lib(dir);
+    let id = library.playlists().unwrap().into_iter().find(|p| p.name == name)?.id;
+    library.playlist_cover(id).unwrap().map(|c| c.jpeg)
+}
+
+/// Seeds the playlist `name` of `songs` and gives it a cover held here before any account.
+fn seeded_with_cover(dir: &Path, name: &str, songs: &[&str], picture: &[u8]) {
+    seeded(dir, &[], &[(name, songs)], &[]);
+    let mut library = lib(dir);
+    let id = library.playlists().unwrap().into_iter().find(|p| p.name == name).unwrap().id;
+    library.set_playlist_cover(id, picture).unwrap();
+}
+
+fn cover_puts(standin: &Standin, sid: &str) -> usize {
+    standin.calls("PUT", &format!("/spaces/{sid}/covers/*")).len()
+}
+
+#[test]
+fn a_cover_goes_from_one_computer_to_the_other_and_a_new_one_and_a_removal_follow() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("cov-a", &standin, "mirror_cov", |d| seeded(d, &[], &[("Road trip", &["Alpha", "Gamma"])], &[]));
+    let road_a = playlist_id(&a, "Road trip");
+    assert_eq!(put_cover(&a, road_a, Some(&jpeg(1))), 200);
+    synced(&a);
+    let (b_dir, b) = signed_in("cov-b", &standin, "mirror_cov", |_| {});
+    synced(&b);
+    // Sealed on the service (which can't open it), and on the second computer as it was picked.
+    assert_eq!(standin.space(&sid).covers.len(), 1);
+    assert_eq!(cover_of(&b_dir, "Road trip"), Some(jpeg(1)));
+    let (_, rows) = get(&b, "/api/playlists");
+    assert!(rows["rows"][0]["cover"].is_string(), "the row says it has a cover: {rows}");
+
+    // Another picture from the second computer replaces it everywhere; the first one is deleted from the service.
+    let road_b = playlist_id(&b, "Road trip");
+    assert_eq!(put_cover(&b, road_b, Some(&jpeg(2))), 200);
+    synced(&b);
+    assert_eq!(standin.space(&sid).covers.len(), 1, "the replaced picture is deleted from the service");
+    synced(&a);
+    assert_eq!(cover_of(&a_dir, "Road trip"), Some(jpeg(2)));
+    // Taking one in is not an edit of the playlist: nothing about its songs or name went.
+    let (k, _) = space_key(&standin, "mirror_cov");
+    let covers = log_ops(&standin, &sid, &k).iter().filter(|(_, o)| matches!(o, MirrorOp::Cover(_))).count();
+    assert_eq!(covers, 2, "one op for each picture, none for taking them in");
+    synced(&a);
+    synced(&b);
+    assert_eq!(log_ops(&standin, &sid, &k).iter().filter(|(_, o)| matches!(o, MirrorOp::Cover(_))).count(), 2, "runs with nothing new send nothing");
+
+    // Removed on the first: gone from the second, and from the service.
+    assert_eq!(put_cover(&a, road_a, None), 200);
+    synced(&a);
+    synced(&b);
+    assert_eq!(cover_of(&b_dir, "Road trip"), None);
+    assert_eq!(standin.space(&sid).covers.len(), 0);
+}
+
+#[test]
+fn a_cover_here_goes_up_only_when_the_account_has_none_for_that_playlist() {
+    let standin = Standin::new();
+    // The account has a cover for "Road trip" (the first computer's) and none for "Night drive".
+    let (a_dir, a, sid) = made("only-a", &standin, "mirror_only", |d| {
+        seeded(d, &[], &[("Road trip", &["Alpha", "Gamma"]), ("Night drive", &["Delta"])], &[]);
+        let mut library = lib(d);
+        let id = library.playlists().unwrap().into_iter().find(|p| p.name == "Road trip").unwrap().id;
+        library.set_playlist_cover(id, &jpeg(1)).unwrap();
+    });
+    synced(&a);
+    assert_eq!(cover_puts(&standin, &sid), 1);
+    // The second computer holds its own covers for both, before it ever signed in.
+    let (b_dir, b) = signed_in("only-b", &standin, "mirror_only", |d| {
+        seeded_with_cover(d, "Road trip", &["Alpha", "Gamma"], &jpeg(3));
+        let mut library = lib(d);
+        let pl = library.create_playlist("Night drive", 1_000).unwrap();
+        let delta = library.adopt(&Song { title: "Delta".into(), artist: "The Band".into(), duration_ms: Some(200_000), ..Song::default() }).unwrap();
+        library.add_to_playlist(pl, &[delta], 1_000).unwrap();
+        library.set_playlist_cover(pl, &jpeg(4)).unwrap();
+    });
+    synced(&b);
+    // The account's cover wins where it has one, and the one here is not sent; where it has none, this one goes up.
+    assert_eq!(cover_of(&b_dir, "Road trip"), Some(jpeg(1)));
+    assert_eq!(cover_puts(&standin, &sid), 2, "only the cover of the playlist the account had none for was uploaded");
+    assert_eq!(standin.space(&sid).covers.len(), 2);
+    synced(&a);
+    assert_eq!(cover_of(&a_dir, "Night drive"), Some(jpeg(4)));
+    assert_eq!(cover_of(&a_dir, "Road trip"), Some(jpeg(1)));
+}
+
+#[test]
+fn a_failing_cover_route_never_stops_the_rest_of_a_run_and_a_refused_picture_waits() {
+    let standin = Standin::new();
+    let (_a_dir, a, sid) = made("fail-a", &standin, "mirror_fail", |d| seeded(d, &["Alpha", "Beta"], &[("Road trip", &["Alpha"])], &[]));
+    let road = playlist_id(&a, "Road trip");
+    assert_eq!(put_cover(&a, road, Some(&jpeg(1))), 200);
+    // The service fails the upload (a 5xx): the run is done, the likes and the playlist went, the cover waits for the next run.
+    standin.queue("PUT", &format!("/spaces/{sid}/covers/*"), 503, "unavailable", json!({}));
+    synced(&a);
+    let (k, _) = space_key(&standin, "mirror_fail");
+    assert_eq!(like_ops(&log_ops(&standin, &sid, &k)), (2, 0));
+    assert_eq!(standin.space(&sid).covers.len(), 0);
+    synced(&a);
+    assert_eq!(standin.space(&sid).covers.len(), 1, "sent by the next run");
+
+    // A service that has no cover routes (404): nothing goes, the run is done, and the picture is not offered again an hour long.
+    assert_eq!(put_cover(&a, road, Some(&jpeg(2))), 200);
+    standin.queue("PUT", &format!("/spaces/{sid}/covers/*"), 404, "not_found", json!({}));
+    let before = cover_puts(&standin, &sid);
+    synced(&a);
+    assert_eq!(cover_puts(&standin, &sid), before + 1);
+    synced(&a);
+    synced(&a);
+    assert_eq!(cover_puts(&standin, &sid), before + 1, "a refused picture waits: no second try");
+    assert_eq!(standin.space(&sid).covers.len(), 1, "still the first picture");
+}
+
+#[test]
+fn only_an_explicit_null_takes_a_cover_away_and_anything_malformed_is_refused() {
+    let standin = Standin::new();
+    let (a_dir, a, _sid) = made("nullcov", &standin, "mirror_nullcov", |d| seeded(d, &[], &[("Road trip", &["Alpha"])], &[]));
+    let road = playlist_id(&a, "Road trip");
+    assert_eq!(put_cover(&a, road, Some(&jpeg(1))), 200);
+    for body in [json!({}), json!({ "jpeg": 5 }), json!({ "jpeg": true }), json!({ "jpeg": ["x"] })] {
+        assert_eq!(post(&a, &format!("/api/playlists/{road}/cover"), body.clone()).0, 400, "{body}");
+        assert_eq!(cover_of(&a_dir, "Road trip"), Some(jpeg(1)), "{body} left the cover alone");
+    }
+    assert_eq!(put_cover(&a, road, None), 200);
+    assert_eq!(cover_of(&a_dir, "Road trip"), None);
+}
+
+// ------------------------------------------------------------------------------------------------ the first run with covers
+
+/// A song liked on this computer and a run: with the service's log full, that push compacts first (the snapshot lands, then
+/// the batch).
+fn like_and_sync(base: &str, dir: &Path, title: &str) {
+    let id = lib(dir).adopt(&Song { title: title.into(), artist: "The Band".into(), ..Song::default() }).unwrap();
+    post(base, "/api/tracks/like", json!({ "id": id, "liked": true }));
+    synced(base);
+}
+
+fn cover_ops_in_log(standin: &Standin, sid: &str, k: &[u8]) -> usize {
+    log_ops(standin, sid, k).iter().filter(|(_, o)| matches!(o, MirrorOp::Cover(_))).count()
+}
+
+#[test]
+fn a_record_saved_before_covers_catches_up_through_a_log_compacted_meanwhile() {
+    let standin = Standin::new();
+    let (_a_dir, a, sid) = made("catch-a", &standin, "mirror_catch", |d| seeded(d, &["S0"], &[("Road trip", &["Alpha", "Gamma"])], &[]));
+    let road_a = playlist_id(&a, "Road trip");
+    assert_eq!(put_cover(&a, road_a, Some(&jpeg(1))), 200);
+    synced(&a);
+    let (b_dir, b) = signed_in("catch-b", &standin, "mirror_catch", |_| {});
+    synced(&b);
+    assert_eq!(cover_of(&b_dir, "Road trip"), Some(jpeg(1)));
+    assert_eq!(cover_puts(&standin, &sid), 1);
+
+    // The second computer's record as a build before covers saved it: no covers in it, and no cover here yet (it never read them).
+    {
+        let mut library = lib(&b_dir);
+        let road_b = library.playlists().unwrap().into_iter().find(|p| p.name == "Road trip").unwrap().id;
+        library.remove_playlist_cover(road_b).unwrap();
+        let conn = rusqlite::Connection::open(b_dir.join("library.db")).unwrap();
+        assert_eq!(conn.execute("DELETE FROM mirror_state WHERE key = 'covers'", []).unwrap(), 1);
+    }
+    // The log is full: the first computer's next push compacts it, so the entry holding the cover is gone from the log.
+    let head = standin.space(&sid).head;
+    standin.world().log_limit = head;
+    like_and_sync(&a, &_a_dir, "S1");
+    assert!(standin.space(&sid).snapshot.is_some());
+
+    let (k, _) = space_key(&standin, "mirror_catch");
+    let sent = cover_ops_in_log(&standin, &sid, &k);
+    synced(&b);
+    // Found through the snapshot: the cover is here, and the second computer said nothing about covers.
+    assert_eq!(cover_of(&b_dir, "Road trip"), Some(jpeg(1)));
+    assert_eq!(cover_puts(&standin, &sid), 1, "nothing uploaded");
+    assert_eq!(cover_ops_in_log(&standin, &sid, &k), sent, "nothing said");
+    assert_eq!(standin.space(&sid).covers.len(), 1, "and the cover wasn't taken for dead");
+}
+
+#[test]
+fn a_snapshot_without_covers_sends_no_cover_that_run_and_the_records_are_said_again_later() {
+    let standin = Standin::new();
+    let (a_dir, a, sid) = made("bare-a", &standin, "mirror_bare", |d| seeded(d, &["S0"], &[("Road trip", &["Alpha", "Gamma"])], &[]));
+    let road_a = playlist_id(&a, "Road trip");
+    assert_eq!(put_cover(&a, road_a, Some(&jpeg(1))), 200);
+    synced(&a);
+    let (b_dir, b) = signed_in("bare-b", &standin, "mirror_bare", |_| {});
+    synced(&b);
+    assert_eq!(cover_of(&b_dir, "Road trip"), Some(jpeg(1)));
+    let (c_dir, c) = signed_in("bare-c", &standin, "mirror_bare", |_| {});
+    synced(&c);
+    assert_eq!(cover_of(&c_dir, "Road trip"), Some(jpeg(1)));
+
+    // The second computer compacts; then a phone's own snapshot replaces it: the same state, no `covers` (phones still write
+    // those), and the log up to it gone with the cover's entry.
+    like_and_sync(&b, &b_dir, "S1");
+    standin.world().log_limit = 1;
+    like_and_sync(&b, &b_dir, "S1b");
+    let (k, _) = space_key(&standin, "mirror_bare");
+    {
+        use stash_core::link::crypto::{open_parts, seal_parts};
+        let key = data_key(&k, &sid);
+        let mut w = standin.world();
+        let snap = w.spaces.get_mut(&sid).unwrap().snapshot.as_mut().expect("a snapshot");
+        let (upto, count) = (snap.upto_seq, snap.count);
+        let envs: Vec<Envelope> = (0..count).map(|i| serde_json::from_value(snap.parts[&i].clone()).unwrap()).collect();
+        let epoch = envs[0].e;
+        let mut doc = open_parts(&key, &sid, |i, n| place::snapshot(upto, i, n), &envs).unwrap();
+        assert!(doc.as_object_mut().unwrap().remove("covers").is_some(), "the computer's own snapshot carries them");
+        let sealed = seal_parts(&key, &sid, epoch, |i, n| place::snapshot(upto, i, n), &doc, 200_000).unwrap();
+        snap.count = sealed.len();
+        snap.parts = sealed.into_iter().enumerate().map(|(i, e)| (i, serde_json::to_value(e).unwrap())).collect();
+    }
+
+    // The third computer, signed in and caught up before, changes its picture; it is behind the snapshot, which says nothing of
+    // covers: so no cover goes from it that run.
+    let road_c = playlist_id(&c, "Road trip");
+    assert_eq!(put_cover(&c, road_c, Some(&jpeg(9))), 200);
+    let (puts, ops) = (cover_puts(&standin, &sid), cover_ops_in_log(&standin, &sid, &k));
+    synced(&c);
+    assert_eq!(cover_puts(&standin, &sid), puts, "no upload that run");
+    // What it says is the echo of the record it holds (the account's picture, which the snapshot lacks), never its own change.
+    assert!(cover_ops_in_log(&standin, &sid, &k) > ops, "the record was said again");
+    assert_eq!(standin.space(&sid).covers.len(), 1);
+
+    // The first computer's run: nothing uploaded.
+    like_and_sync(&a, &a_dir, "S2");
+    assert_eq!(cover_puts(&standin, &sid), puts, "said again, not uploaded again");
+    // The third computer's next run: the change made here goes now, and the first computer takes it.
+    synced(&c);
+    assert_eq!(cover_puts(&standin, &sid), puts + 1);
+    synced(&a);
+    assert_eq!(cover_of(&a_dir, "Road trip"), Some(jpeg(9)));
+    assert_eq!(standin.space(&sid).covers.len(), 1);
+}
