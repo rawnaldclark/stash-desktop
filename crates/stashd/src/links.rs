@@ -9,7 +9,7 @@
 //!   library's lists, like any change to them, with `playlist`, `songs` and `queued`.
 //!
 //! A Tidal link is not read into songs: it opens Tidal's album page (`kind: "open"`, with the album's id in Stash's
-//! Tidal). A link to a Tidal playlist, artist, mix or video is
+//! Tidal, and the song the link named). A link to a Tidal playlist, artist, mix or video is
 //! answered in words, as is Tidal not being added or Stash being offline.
 //!
 //! A link names nothing private, but reading one asks Spotify or YouTube Music for it: only when the listener
@@ -155,8 +155,8 @@ fn tidal_ref(digits: &str) -> String {
     format!("td:{digits}")
 }
 
-/// What a Tidal link opens: `{kind: "open", source, album}`, or the words for why it does not. (The song a link names
-/// is not carried: the page does not mark it.)
+/// What a Tidal link opens: `{kind: "open", source, album, track}` (`track`: the song the link named, which the album's
+/// page marks), or the words for why it does not.
 fn open_tidal(state: &State, link: MusicLink) -> std::result::Result<Value, Trouble> {
     if let MusicLink::TidalOther(what) = link {
         return Err(trouble(
@@ -166,8 +166,8 @@ fn open_tidal(state: &State, link: MusicLink) -> std::result::Result<Value, Trou
     }
     // Stash's Tidal has to be there (added, on, and Stash online) before anything is opened.
     let loaded = crate::tidal::asked(state)?;
-    let album = match link {
-        MusicLink::TidalAlbum { id, .. } => tidal_ref(&id),
+    let (album, track) = match link {
+        MusicLink::TidalAlbum { id, track } => (tidal_ref(&id), track.map(|t| tidal_ref(&t))),
         MusicLink::TidalTrack(id) => {
             let Some(source) = loaded.usable() else {
                 return Err(trouble(503, crate::tidal::NOT_AT_HAND));
@@ -175,13 +175,15 @@ fn open_tidal(state: &State, link: MusicLink) -> std::result::Result<Value, Trou
             let song = source
                 .track_page(&tidal_ref(&id))
                 .map_err(|e| crate::tidal::page_trouble(&e, "song"))?;
-            song.album_id
+            let album = song
+                .album_id
                 .filter(|a| stash_core::links::tidal_ref(a))
-                .ok_or_else(|| trouble(404, "Tidal gives no album for that song."))?
+                .ok_or_else(|| trouble(404, "Tidal gives no album for that song."))?;
+            (album, Some(tidal_ref(&id)))
         }
         _ => return Err(trouble(400, "that is not a Tidal link")),
     };
-    Ok(json!({ "kind": "open", "source": crate::tidal::ID, "album": album }))
+    Ok(json!({ "kind": "open", "source": crate::tidal::ID, "album": album, "track": track }))
 }
 
 fn youtube(state: &State) -> std::result::Result<std::sync::Arc<stash_core::youtube::YouTube>, Trouble> {

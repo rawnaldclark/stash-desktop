@@ -15,6 +15,7 @@
 	import { requestSong } from '../../lib/ui/request';
 	import { goto } from '$app/navigation';
 	import LinkPanel from '../../lib/desktop/LinkPanel.svelte';
+	import { mayOpen, searchUrl } from '../../lib/desktop/link-open';
 
 	const q = $derived((page.url.searchParams.get('q') ?? '').trim());
 	let result = $state.raw<SearchResult | null>(null);
@@ -33,7 +34,7 @@
 		if (!link) return;
 		pasting = false;
 		pasted = '';
-		void goto(`/search?q=${encodeURIComponent(link)}`);
+		void goto(searchUrl(link, true));
 	};
 	/** Opens the field, with what is on the clipboard already in it when that is a link (the window may not be allowed to read it). */
 	async function startPasting() {
@@ -134,7 +135,7 @@
 
 <div class="view view-in view-search">
 	{#if isLink}
-		<LinkPanel text={q} />
+		<LinkPanel text={q} auto={mayOpen(page.url.searchParams)} />
 	{:else if !q}
 		{#if !ui.offline}
 			<div class="lk-opt">

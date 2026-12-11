@@ -6,20 +6,47 @@
 	import { library } from '../app';
 	import { readLink, type LinkRead } from '../core';
 	import { albumHref } from '../identity';
+	import { openedHref, tidalLinkKind } from './link-open';
 	import Cover from '../ui/Cover.svelte';
 	import Icon from '../ui/Icon.svelte';
 	import { ui } from '../ui/state.svelte';
 
-	let { text }: { text: string } = $props();
+	/** `auto`: the link arrived whole (pasted, Enter, the Links field), so a Tidal link opens at once; a typed one waits. */
+	let { text, auto = false }: { text: string; auto?: boolean } = $props();
+	const waiting = $derived(!auto ? tidalLinkKind(text) : null);
 
 	let read = $state.raw<LinkRead | null>(null);
 	let trouble = $state('');
 	let loading = $state(false);
 	let busy = $state<'add' | 'download' | null>(null);
+	let opening = $state(false);
 	const SHOW = 8;
+
+	/** Opens the Tidal link's album now (the button, or Enter in the box). */
+	function openNow() {
+		if (opening) return;
+		opening = true;
+		readLink(text).then(
+			(r) => {
+				opening = false;
+				if (r.kind === 'open') void goto(openedHref(albumHref({ sourceId: r.source, id: r.album }), r.track), { replaceState: true });
+			},
+			(e) => {
+				opening = false;
+				ui.toast(e instanceof Error && e.message ? sentence(e.message) : 'That link could not be opened.');
+			}
+		);
+	}
 
 	$effect(() => {
 		const link = text;
+		if (!auto && tidalLinkKind(link)) {
+			// A typed link may not be whole yet: nothing is asked of Tidal until it is opened.
+			read = null;
+			trouble = '';
+			loading = false;
+			return;
+		}
 		let stopped = false;
 		read = null;
 		trouble = '';
@@ -28,7 +55,7 @@
 			(r) => {
 				if (stopped) return;
 				if (r.kind === 'open') {
-					void goto(albumHref({ sourceId: r.source, id: r.album }), { replaceState: true });
+					void goto(openedHref(albumHref({ sourceId: r.source, id: r.album }), r.track), { replaceState: true });
 					return;
 				}
 				read = r;
@@ -65,7 +92,12 @@
 	}
 </script>
 
-{#if loading}
+{#if waiting}
+	<div class="lk-wait" role="status">
+		<span class="rs-txt"><b>Tidal {waiting} link</b><i>Press Enter to open</i></span>
+		<button type="button" class="btn" disabled={opening} onclick={openNow}><Icon name="link" />{opening ? 'Opening' : 'Open'}</button>
+	</div>
+{:else if loading}
 	<p class="s-hint" role="status">Reading the link</p>
 {:else if trouble}
 	<p class="s-hint" role="status">{sentence(trouble)}</p>
@@ -102,6 +134,7 @@
 {/if}
 
 <style>
+	.lk-wait { display: flex; align-items: center; justify-content: space-between; gap: 16px; max-width: 720px; padding: 8px; }
 	.lk { max-width: 720px; }
 	.lk-head { display: flex; gap: 20px; align-items: flex-end; margin: 8px 0 16px; }
 	.lk-cv { flex: none; width: 168px; height: 168px; overflow: clip; border-radius: 12px; background: var(--wp-hover); }

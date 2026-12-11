@@ -11,6 +11,8 @@
 	import TrackRow from '../../../../lib/ui/TrackRow.svelte';
 	import type { PickList } from '../../../../lib/ui/pick.svelte';
 	import { discHeads, failureWords, partialNote, songNumber } from '../../../../lib/desktop/album-discs';
+	import { markedId } from '../../../../lib/desktop/link-open';
+	import { tick } from 'svelte';
 	import { songs, totalLength } from '../../../../lib/ui/format';
 	import { L, ui } from '../../../../lib/ui/state.svelte';
 
@@ -52,6 +54,19 @@
 	const items = $derived<LibraryItem[]>(
 		album ? album.tracks.map((t) => (sid === LIBRARY_SOURCE ? toLibraryItem(t, { [LIB_REF]: t.id }, Date.now(), sid) : { ...toLibraryItem(t, { [sid]: t.id }, 0, sid), here: false })) : []
 	);
+	// The song a pasted link pointed at (`?track=`): its row is marked, scrolled to and focused. A new `track` on an album that is
+	// already open does it again.
+	const wanted = $derived(markedId(sid, page.url.searchParams.get('track')));
+	const markAt = $derived(wanted ? items.findIndex((it) => it.refs[sid] === wanted) : -1);
+	$effect(() => {
+		const at = markAt;
+		if (at < 0) return;
+		void tick().then(() => {
+			const row = document.querySelector<HTMLElement>('.view-album [data-mark="true"]');
+			row?.scrollIntoView({ block: 'center' });
+			row?.focus({ preventScroll: true });
+		});
+	});
 	const isPlaylist = $derived(album?.kind === 'playlist');
 	// An album of several discs (Tidal's) heads each disc; every song shows its own number on its disc.
 	const heads = $derived(album ? discHeads(album.tracks.map((t) => t.volumeNumber), album.volumeCount) : []);
@@ -214,7 +229,7 @@
 			<div class="trk-list">
 				{#each items as it, i (it.key + i)}
 					{#if heads[i]}<h3 class="disc-head">Disc {heads[i]}</h3>{/if}
-					<TrackRow item={it} num={songNumber(album.tracks[i]?.trackNumber, i)} cover={isPlaylist} album={isPlaylist} {pick} at={i} onplay={() => play(i)} />
+					<TrackRow item={it} mark={i === markAt ? 'From your link' : undefined} num={songNumber(album.tracks[i]?.trackNumber, i)} cover={isPlaylist} album={isPlaylist} {pick} at={i} onplay={() => play(i)} />
 				{/each}
 			</div>
 			{#if album.more}<p class="s-hint">The first {items.length} songs of this playlist are shown.</p>{/if}

@@ -785,11 +785,11 @@ fn a_tidal_link_opens_the_album_page_of_stash_s_tidal() {
 
     // An album link, a song on an album, and a song alone.
     let (status, opened) = read_link(&client, "https://listen.tidal.com/browse/album/7/u");
-    assert_eq!((status, opened.clone()), (200, json!({ "kind": "open", "source": "stash.tidal", "album": "td:7" })));
+    assert_eq!((status, opened.clone()), (200, json!({ "kind": "open", "source": "stash.tidal", "album": "td:7", "track": null })));
     let (_, opened) = read_link(&client, "https://tidal.com/album/7/track/71");
-    assert_eq!((opened["album"].clone(), opened.get("track").cloned()), (json!("td:7"), None));
+    assert_eq!((opened["album"].clone(), opened["track"].clone()), (json!("td:7"), json!("td:71")));
     let (_, opened) = read_link(&client, "https://tidal.com/track/71");
-    assert_eq!(opened["album"], json!("td:7"));
+    assert_eq!((opened["album"].clone(), opened["track"].clone()), (json!("td:7"), json!("td:71")));
     let (_, opened) = read_link(&client, "https://tidal.com/album/1989/7");
     assert_eq!(opened["album"], json!("td:7"));
     let (status, said) = read_link(&client, "https://tidal.com/track/99");
