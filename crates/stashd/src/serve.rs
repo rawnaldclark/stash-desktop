@@ -3361,6 +3361,26 @@ fn lists_route(state: &State, request: &mut Request, path: &str) -> Result<Optio
                 "folder" => {
                     library.set_playlist_folder(id, body.get("folder").and_then(Value::as_i64))?
                 }
+                // Its own cover picture (`jpeg`: the bytes in base64; null takes it away). Not an edit of its songs or name.
+                "cover" => match body.get("jpeg").and_then(Value::as_str) {
+                    None => library.remove_playlist_cover(id)?,
+                    Some(text) => {
+                        use base64::Engine as _;
+                        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(text.trim()) else {
+                            return Ok(Some(refuse(400, "the cover is not a picture")));
+                        };
+                        match library.set_playlist_cover(id, &bytes)? {
+                            stash_core::playlist_covers::CoverSet::Set { .. } => true,
+                            stash_core::playlist_covers::CoverSet::NoPlaylist => false,
+                            stash_core::playlist_covers::CoverSet::NotCarried => {
+                                return Ok(Some(refuse(
+                                    400,
+                                    "a cover is a JPEG of at most 300,000 bytes",
+                                )));
+                            }
+                        }
+                    }
+                },
                 "add" => {
                     let ids: Vec<i64> = body
                         .get("ids")
@@ -3633,6 +3653,16 @@ fn route(state: &State, request: &mut Request) -> Result<(Reply, bool)> {
                     // The picture of a file changes only when the file does; the window may keep it for the hour.
                     Some(cover) => reply_picture(cover.content_type, cover.bytes),
                     None => refuse(404, "this file has no picture"),
+                },
+                false,
+            ));
+        }
+        // A playlist's own cover picture (`playlist_covers`): changes with the picture, whose hash the address carries (`?v=`).
+        if let Some(id) = one("/api/art/playlist/") {
+            return Ok((
+                match library().playlist_cover(id)? {
+                    Some(cover) => reply_picture("image/jpeg", cover.jpeg),
+                    None => refuse(404, "this playlist has no cover"),
                 },
                 false,
             ));

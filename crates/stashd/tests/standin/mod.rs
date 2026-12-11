@@ -63,6 +63,8 @@ pub struct SpaceS {
     pub log: Vec<LogRow>,
     pub head: i64,
     pub snapshot: Option<Snap>,
+    /// Playlist covers (sync-v1 §12): cover id → its envelope. The Worker's limits: 300 covers.
+    pub covers: BTreeMap<String, Value>,
     /// A snapshot being uploaded in parts.
     pub staged: Option<Snap>,
 }
@@ -521,6 +523,36 @@ fn route(w: &mut World, req: &SyncRequest<'_>, t: i64) -> (Answer, Vec<Effect>) 
             sp.compact_due = false;
             sp.old_data = false;
             (ok(json!({ "complete": true })), Vec::new())
+        }
+        ("GET", "/covers") => {
+            let list: Vec<Value> = sp.covers.iter().map(|(cid, env)| json!({ "cid": cid, "size": env.to_string().len(), "uploadedAt": t })).collect();
+            let bytes: usize = sp.covers.values().map(|e| e.to_string().len()).sum();
+            (ok(json!({ "covers": list, "count": sp.covers.len(), "bytes": bytes, "serverTime": t })), Vec::new())
+        }
+        ("PUT", r) if r.starts_with("/covers/") => {
+            let cid = r["/covers/".len()..].to_string();
+            let env = body["env"].clone();
+            if env["e"].as_i64() != Some(0) || !env["p"].is_null() || !is_box(&env, 0, false) {
+                return (fail(400, "bad_request", json!({})), Vec::new());
+            }
+            match sp.covers.get(&cid) {
+                Some(have) if *have == env => (ok(json!({ "cid": cid, "size": env.to_string().len(), "uploadedAt": t })), Vec::new()),
+                Some(_) => (fail(409, "exists", json!({})), Vec::new()),
+                None if sp.covers.len() >= 300 => (fail(413, "covers_full", json!({})), Vec::new()),
+                None => {
+                    let size = env.to_string().len();
+                    sp.covers.insert(cid.clone(), env);
+                    (Answer { status: 201, body: json!({ "cid": cid, "size": size, "uploadedAt": t }), retry_after: None }, Vec::new())
+                }
+            }
+        }
+        ("GET", r) if r.starts_with("/covers/") => match sp.covers.get(&r["/covers/".len()..]) {
+            Some(env) => (ok(json!({ "cid": &r["/covers/".len()..], "uploadedAt": t, "env": env })), Vec::new()),
+            None => (fail(404, "not_found", json!({})), Vec::new()),
+        },
+        ("DELETE", r) if r.starts_with("/covers/") => {
+            sp.covers.remove(&r["/covers/".len()..]);
+            (none(204), Vec::new())
         }
         ("GET", r) if r.starts_with("/snapshot/") => {
             let part: usize = r["/snapshot/".len()..].parse().unwrap_or(usize::MAX);
