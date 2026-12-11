@@ -957,7 +957,8 @@ impl<'a, H: Host> Run<'a, H> {
     }
 
     /// A snapshot (this computer is behind it): the view starts from it, and what this computer receives is applied.
-    fn read_snapshot(&mut self, meta: &Value) -> R<()> {
+    /// The space's snapshot, read and opened; None when it is under a key this computer never held.
+    pub(super) fn fetch_snapshot(&mut self, meta: &Value) -> R<Option<MirrorState>> {
         let upto = meta["uptoSeq"].as_i64().unwrap_or(0);
         let parts = meta["parts"].as_i64().unwrap_or(0).max(0) as usize;
         let epoch = meta["epoch"].as_i64().unwrap_or(-1);
@@ -969,16 +970,7 @@ impl<'a, H: Host> Run<'a, H> {
             }
             envs.push(serde_json::from_value::<Envelope>(part["env"].clone()).map_err(|_| Stop::Bad("bad snapshot part".into()))?);
         }
-        let Some(key) = self.key_or_settle(epoch)? else {
-            // Under a key from before this computer had it: it goes on from after it, with a gap there.
-            if !self.r.gaps.contains(&upto) {
-                self.r.gaps.push(upto);
-            }
-            self.r.seen = self.r.seen.max(upto);
-            self.r.snap_upto = upto;
-            self.r.own_seqs.retain(|s| *s > upto);
-            return Ok(());
-        };
+        let Some(key) = self.key_or_settle(epoch)? else { return Ok(None) };
         let doc = open_parts(&key, self.sid(), |i, n| place::snapshot(upto, i, n), &envs).map_err(|e| Stop::Bad(e.to_string()))?;
         let st = match read_state(&doc, self.wall()) {
             Ok(st) => st,
@@ -988,6 +980,22 @@ impl<'a, H: Host> Run<'a, H> {
         if st.upto_seq != upto {
             return Err(Stop::Offline(UNFINISHED.into()));
         }
+        Ok(Some(st))
+    }
+
+    fn read_snapshot(&mut self, meta: &Value) -> R<()> {
+        let upto = meta["uptoSeq"].as_i64().unwrap_or(0);
+        let epoch = meta["epoch"].as_i64().unwrap_or(-1);
+        let Some(st) = self.fetch_snapshot(meta)? else {
+            // Under a key from before this computer had it: it goes on from after it, with a gap there.
+            if !self.r.gaps.contains(&upto) {
+                self.r.gaps.push(upto);
+            }
+            self.r.seen = self.r.seen.max(upto);
+            self.r.snap_upto = upto;
+            self.r.own_seqs.retain(|s| *s > upto);
+            return Ok(());
+        };
         let was_deleted: Vec<String> = self.r.view.playlists.iter().filter(|(_, v)| v.items.is_none()).map(|(id, _)| id.to_string()).collect();
         self.r.view = view_from_state(&st);
         self.come_back(&was_deleted);

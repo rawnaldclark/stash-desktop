@@ -45,6 +45,17 @@ export function jpegOfUrl(url: string): { base64: string; bytes: number } | null
 	return { base64, bytes: Math.floor((base64.length * 3) / 4) - pad };
 }
 
+/** The bytes at `url` as base64 (what the core takes): a cover held here, read back so a removal can be undone. Rejects when
+ *  the address doesn't answer. */
+export async function base64OfUrl(url: string): Promise<string> {
+	const res = await fetch(url);
+	if (!res.ok) throw new Error('not readable');
+	const bytes = new Uint8Array(await res.arrayBuffer());
+	let binary = '';
+	for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+	return btoa(binary);
+}
+
 /** Resolves to the cover's JPEG in base64; rejects when the file is not an image this window can read. */
 export async function cropCover(file: File): Promise<string> {
 	if (!file.type.startsWith('image/') || file.size > MAX_FILE_BYTES) throw new Error('not a usable image');

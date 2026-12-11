@@ -8,7 +8,7 @@ use stash_core::link::crypto::{aad, b64u, mint_cover_id, open_cover, place, seal
 use stash_core::link::mirror::clock::Hlc;
 use stash_core::link::mirror::covers::{
     CoverBase, CoverRec, CoverRecs, DELETE_GRACE_MS, MAX_COVER_BYTES, apply_covers, carried_size, covers_out, decide_cover, echo_ops,
-    expire_covers, jpeg_size, read_back,
+    expire_covers, jpeg_size, read_back, is_the_picture, takeable, MAX_COVER_SIDE,
 };
 use stash_core::link::mirror::wire::{
     CoverIn, CoverRef, cover_in_of, cover_json, cover_ref_of, hlc_json, is_cover_id, ops_doc, read_hlc, read_ops, read_state, state_doc,
@@ -223,4 +223,34 @@ fn a_run_decides_every_case_of_the_table() {
         );
         assert_eq!(got.word(), s(x, "expect"), "{}", s(x, "name"));
     }
+}
+
+/// A JPEG header only (start, one frame header of this size): enough for the size walk, which decodes nothing.
+fn header_of(w: u16, h: u16) -> Vec<u8> {
+    let mut b = vec![0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08];
+    b.extend(h.to_be_bytes());
+    b.extend(w.to_be_bytes());
+    b.extend([0x03, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
+    b
+}
+
+#[test]
+fn a_cover_taken_in_is_never_over_4096_pixels_a_side() {
+    assert_eq!(MAX_COVER_SIDE, 4096);
+    assert!(takeable(&header_of(4096, 4096)));
+    assert!(!takeable(&header_of(4097, 100)));
+    assert!(!takeable(&header_of(100, 4097)));
+    assert!(!takeable(&header_of(60000, 60000)));
+}
+
+#[test]
+fn the_picture_read_again_must_be_the_one_decided_on() {
+    let jpeg = unb64(s(&vectors()["seal"], "jpeg")).unwrap();
+    let sha = stash_core::link::crypto::b64u(&stash_core::link::crypto::sha256(&jpeg));
+    let (w, h) = jpeg_size(&jpeg).unwrap();
+    assert!(is_the_picture(&jpeg, &sha, w, h));
+    let mut other = jpeg.clone();
+    other.push(0);
+    assert!(!is_the_picture(&other, &sha, w, h), "another hash");
+    assert!(!is_the_picture(&jpeg, &sha, w + 1, h), "another size");
 }

@@ -3362,9 +3362,10 @@ fn lists_route(state: &State, request: &mut Request, path: &str) -> Result<Optio
                     library.set_playlist_folder(id, body.get("folder").and_then(Value::as_i64))?
                 }
                 // Its own cover picture (`jpeg`: the bytes in base64; null takes it away). Not an edit of its songs or name.
-                "cover" => match body.get("jpeg").and_then(Value::as_str) {
-                    None => library.remove_playlist_cover(id)?,
-                    Some(text) => {
+                // Only an explicit null takes it away: a missing or non-string `jpeg` is malformed.
+                "cover" => match body.get("jpeg") {
+                    Some(Value::Null) => library.remove_playlist_cover(id)?,
+                    Some(Value::String(text)) => {
                         use base64::Engine as _;
                         let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(text.trim()) else {
                             return Ok(Some(refuse(400, "the cover is not a picture")));
@@ -3380,6 +3381,7 @@ fn lists_route(state: &State, request: &mut Request, path: &str) -> Result<Optio
                             }
                         }
                     }
+                    _ => return Ok(Some(refuse(400, "the cover is a picture in base64, or null to take it away"))),
                 },
                 "add" => {
                     let ids: Vec<i64> = body

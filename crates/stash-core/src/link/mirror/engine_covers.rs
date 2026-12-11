@@ -12,7 +12,7 @@ use super::*;
 use crate::link::crypto::{b64u, mint_cover_id, open_cover, random_bytes, seal_cover, sha256, unb64};
 
 use super::super::covers::{
-    CoverBase, CoverRec, Decision, FULL_RETRY_MS, MAX_SPACE_COVER_BYTES, MAX_SPACE_COVERS, apply_covers, carried_size, covers_out,
+    CoverBase, CoverRec, Decision, FULL_RETRY_MS, MAX_SPACE_COVER_BYTES, MAX_SPACE_COVERS, apply_covers, covers_out, is_the_picture, takeable,
     decide_cover, echo_ops, expire_covers, read_back,
 };
 use super::super::wire::{CoverIn, CoverRef};
@@ -107,32 +107,6 @@ impl<H: Host> Run<'_, H> {
                 self.r.covers.base.remove(id);
             }
         }
-    }
-
-    /// The space's snapshot, read and opened; None when it is under a key this computer never held.
-    fn fetch_snapshot(&mut self, meta: &Value) -> R<Option<MirrorState>> {
-        let upto = meta["uptoSeq"].as_i64().unwrap_or(0);
-        let parts = meta["parts"].as_i64().unwrap_or(0).max(0) as usize;
-        let epoch = meta["epoch"].as_i64().unwrap_or(-1);
-        let mut envs = Vec::with_capacity(parts);
-        for i in 0..parts {
-            let (_, part) = self.call("GET", &format!("/spaces/{}/snapshot/{i}", self.sid()), None, None)?;
-            if part["uptoSeq"].as_i64() != Some(upto) {
-                return Err(Stop::Offline(UNFINISHED.into())); // replaced while reading: the next run reads the new one
-            }
-            envs.push(serde_json::from_value::<Envelope>(part["env"].clone()).map_err(|_| Stop::Bad("bad snapshot part".into()))?);
-        }
-        let Some(key) = self.key_or_settle(epoch)? else { return Ok(None) };
-        let doc = open_parts(&key, self.sid(), |i, n| place::snapshot(upto, i, n), &envs).map_err(|e| Stop::Bad(e.to_string()))?;
-        let st = match read_state(&doc, self.wall()) {
-            Ok(st) => st,
-            Err(WireError::Newer(_)) => return Err(Stop::Newer),
-            Err(WireError::Bad(why)) => return Err(Stop::Bad(why)),
-        };
-        if st.upto_seq != upto {
-            return Err(Stop::Offline(UNFINISHED.into()));
-        }
-        Ok(Some(st))
     }
 
     /// The covers of the log this computer read without keeping them (a record saved before covers): the log from `covers.upto`
@@ -271,8 +245,7 @@ impl<H: Host> Run<'_, H> {
 
     fn reconcile_inner(&mut self) -> R<()> {
         let now = self.wall();
-        let view = self.r.view.clone();
-        let (recs, dead) = expire_covers(&self.r.covers.recs, &|id| view.playlists.get(id).filter(|v| v.items.is_none()).map(|v| v.at.clone()), now);
+        let (recs, dead) = expire_covers(&self.r.covers.recs, &|id| self.r.view.playlists.get(id).filter(|v| v.items.is_none()).map(|v| v.at.clone()), now);
         self.r.covers.recs = recs;
         self.r.covers.add_dead(&dead);
         for (mid, pid, local) in self.cover_playlists()? {
@@ -321,7 +294,7 @@ impl<H: Host> Run<'_, H> {
         let jpeg = serde_json::from_value::<Envelope>(body["env"].clone())
             .ok()
             .and_then(|env| open_cover(&unb64(&c.k).ok()?, self.sid(), &c.cid, &env).ok())
-            .filter(|j| b64u(&sha256(j)) == c.sha && carried_size(j).is_some());
+            .filter(|j| b64u(&sha256(j)) == c.sha && takeable(j));
         let Some(jpeg) = jpeg else {
             self.missing.insert(c.cid.clone());
             return Ok(false);
@@ -422,6 +395,11 @@ impl<H: Host> Run<'_, H> {
                 let mut reference: Option<CoverRef> = None;
                 if let Some((sha, w, h)) = local {
                     let Some(stored) = self.lib(|l| l.playlist_cover(pid))? else { continue };
+                    // The picture is read again after the decision (and after earlier uploads): a cover picked in that gap goes
+                    // up under its own hash next run, never under the one decided on.
+                    if !is_the_picture(&stored.jpeg, &sha, w, h) {
+                        continue;
+                    }
                     let now = self.wall();
                     if let Some(full) = self.r.covers.full.get(&sha).copied()
                         && (now - full < FULL_RETRY_MS || !self.cover_room(&mut room, stored.jpeg.len()))

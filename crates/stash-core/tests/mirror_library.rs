@@ -88,7 +88,7 @@ fn v28_library(dir: &std::path::Path) -> PathBuf {
     }
     let conn = rusqlite::Connection::open(&db).unwrap();
     conn.execute_batch(
-        "DROP TABLE mirror_plays; DROP TABLE mirror_state; DROP TABLE mirror_rows; DROP INDEX playlists_mirror;
+        "DROP TABLE playlist_covers; DROP TABLE mirror_plays; DROP TABLE mirror_state; DROP TABLE mirror_rows; DROP INDEX playlists_mirror;
          ALTER TABLE playlists DROP COLUMN mirror_id;
          UPDATE tracks SET words_key = 'stale|key' WHERE title = 'Two';
          UPDATE blocked SET key = 'stale|song' WHERE kind = 'song';
@@ -656,6 +656,7 @@ fn v30_drops_the_mirrored_plays_that_are_this_computer_s_own_once() {
         )
         .unwrap();
     }
+    conn.execute_batch("DROP TABLE playlist_covers;").unwrap();
     conn.pragma_update(None, "user_version", 29).unwrap();
     drop(conn);
 
@@ -663,8 +664,36 @@ fn v30_drops_the_mirrored_plays_that_are_this_computer_s_own_once() {
     let m = library.mirrored_plays_at(0, 10).unwrap();
     assert_eq!(m.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), vec!["Elsewhere"]);
     assert_eq!(library.library_stats(10).unwrap().totals.plays, 3, "each play once");
-    // Once: the library is at the new version, and no safety copy was made for it.
+    // Once: the library is at the new version, and a safety copy of it as it was (version 29, plays and all) sits beside it.
     let version: i64 = rusqlite::Connection::open(&db).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version, stash_core::db::SCHEMA_VERSION);
-    assert!(!stash_core::db::safety_copy_of(&db, stash_core::db::SCHEMA_VERSION).exists());
+    let copy = stash_core::db::safety_copy_of(&db, stash_core::db::SCHEMA_VERSION);
+    assert!(copy.exists());
+}
+
+#[test]
+fn a_library_one_version_behind_gets_a_safety_copy_with_its_data_and_only_two_are_kept() {
+    let dir = scratch("v30-copy");
+    let db = dir.join("library.db");
+    {
+        let mut library = Library::open(&db).unwrap();
+        library.add_tracks([file_track("Kept", "A", "C:/m/kept.flac", None)]).unwrap();
+    }
+    // A library at version 30: the covers table is not there yet.
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch("DROP TABLE playlist_covers; PRAGMA user_version = 30;").unwrap();
+    drop(conn);
+    // Older copies from earlier migrations.
+    for v in [27, 28, 29] {
+        std::fs::write(dir.join(format!("library.before-v{v}.db")), b"old").unwrap();
+    }
+    Library::open(&db).unwrap();
+    let copy = stash_core::db::safety_copy_of(&db, stash_core::db::SCHEMA_VERSION);
+    assert!(copy.ends_with("library.before-v31.db"));
+    let old = rusqlite::Connection::open(&copy).unwrap();
+    let (version, tracks): (i64, i64) =
+        old.query_row("SELECT (SELECT user_version FROM pragma_user_version), (SELECT COUNT(*) FROM tracks)", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((version, tracks), (30, 1), "the library as it was, data intact");
+    let left: Vec<bool> = [27, 28, 29, 31].iter().map(|v| dir.join(format!("library.before-v{v}.db")).exists()).collect();
+    assert_eq!(left, vec![false, false, true, true], "the newest two are kept");
 }

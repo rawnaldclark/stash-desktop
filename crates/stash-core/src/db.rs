@@ -8,9 +8,9 @@ use crate::{Error, Result};
 /// a library is never opened by code that does not know its shape.
 pub const SCHEMA_VERSION: i64 = 31;
 
-/// The first version whose migration makes a safety copy of the library before it changes anything (see [`open`]): V29
-/// rewrites stored identity keys, which an earlier build can't put back.
-const COPY_BEFORE_FROM: i64 = 29;
+/// How many safety copies (`<name>.before-v*.db`) are kept beside a library: the newest ones. Each migration of an existing
+/// library makes one, since a library at a newer version is refused by a build that doesn't know it.
+const COPIES_KEPT: usize = 2;
 
 /// Settings for a library on a desktop disk: WAL so readers (the UI, a remote) never wait for a writer (a scan, an
 /// import), `synchronous = NORMAL` (safe with WAL: a power cut can lose the last transaction, never corrupt the file).
@@ -570,7 +570,7 @@ const V29: &str = "
 /// sync-v1 §12). `sha` is base64url(SHA-256(jpeg)), what the mirror's records name the picture by; `w` and `h` are its size. It
 /// goes with its playlist.
 const V31: &str = "
-    CREATE TABLE IF NOT EXISTS playlist_covers(
+    CREATE TABLE playlist_covers(
         playlist_id  INTEGER PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE,
         jpeg         BLOB NOT NULL,
         sha          TEXT NOT NULL,
@@ -622,12 +622,12 @@ pub fn safety_copy_of(path: &std::path::Path, version: i64) -> std::path::PathBu
 }
 
 /// Opens (or creates) the library at `path` and migrates it to [`SCHEMA_VERSION`]. A library this build will change in a way
-/// an earlier build can't undo (version [`COPY_BEFORE_FROM`] on) is first copied whole beside itself ([`safety_copy_of`]; an
+/// an earlier build can't undo (any existing library, before it is brought up to this version) is first copied whole beside itself ([`safety_copy_of`]; an
 /// earlier whole copy of that name is kept as it is); when the copy can't be made, nothing is changed and the open fails.
 pub fn open(path: &std::path::Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
     let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if (1..COPY_BEFORE_FROM).contains(&found) && SCHEMA_VERSION >= COPY_BEFORE_FROM {
+    if (1..SCHEMA_VERSION).contains(&found) {
         let copy = safety_copy_of(path, SCHEMA_VERSION);
         if !whole_copy(&copy) {
             // A consistent copy of the whole file, what the write-ahead log holds included. Written under another name, on
@@ -641,8 +641,32 @@ pub fn open(path: &std::path::Path) -> Result<Connection> {
                 rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR), Some(format!("naming the safety copy: {e}")))
             })?;
         }
+        prune_copies(path, &copy);
     }
     prepare(conn)
+}
+
+/// Keeps the newest [`COPIES_KEPT`] of the `<name>.before-v*.db` copies beside `path` (`keep`, the one just made, always among
+/// them); older ones go. A copy that can't be removed is left: this never fails an open.
+fn prune_copies(path: &std::path::Path, keep: &std::path::Path) {
+    let Some(dir) = path.parent() else { return };
+    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "library".into());
+    let prefix = format!("{stem}.before-v");
+    let Ok(read) = std::fs::read_dir(if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir }) else { return };
+    let mut copies: Vec<(i64, std::path::PathBuf)> = read
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let v = name.strip_prefix(&prefix)?.strip_suffix(".db")?.parse::<i64>().ok()?;
+            Some((v, e.path()))
+        })
+        .collect();
+    copies.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, p) in copies.into_iter().skip(COPIES_KEPT) {
+        if p != keep {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 /// Whether `copy` is a whole library file: SQLite reads it, and it holds every page its header counts. A copy an earlier build

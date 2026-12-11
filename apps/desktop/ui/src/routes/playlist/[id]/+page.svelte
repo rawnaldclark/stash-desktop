@@ -104,8 +104,13 @@
 	}
 	async function removeCover() {
 		if (!pl) return;
+		const { id, name, cover } = pl;
 		try {
-			await library.setPlaylistCover(pl.id, null);
+			// Read first: it goes from every device, so it can be given back for a few seconds.
+			const { base64OfUrl } = await import('../../../lib/ui/cover-crop');
+			const back = cover ? await base64OfUrl(cover).catch(() => null) : null;
+			await library.setPlaylistCover(id, null);
+			ui.toast(`Removed the cover of ${name}`, back ? { label: 'Undo', run: () => void library.setPlaylistCover(id, back).catch((err) => ui.toast(said(err))) } : null);
 		} catch (err) {
 			ui.toast(said(err));
 		}

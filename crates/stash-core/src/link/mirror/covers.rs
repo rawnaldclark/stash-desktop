@@ -365,6 +365,21 @@ pub fn jpeg_size(b: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
+/// The most pixels a cover may have on either side when it is taken in from another device: a hostile device's picture can
+/// claim a size that exhausts memory once decoded (sent covers are 512 px).
+pub const MAX_COVER_SIDE: u32 = 4096;
+
+/// Whether a cover taken in from another device is acceptable: carried ([`carried_size`]) and no more than [`MAX_COVER_SIDE`]
+/// pixels on either side.
+pub fn takeable(jpeg: &[u8]) -> bool {
+    carried_size(jpeg).is_some_and(|(w, h)| w <= MAX_COVER_SIDE && h <= MAX_COVER_SIDE)
+}
+
+/// Whether `jpeg` is the picture a decision was made on: the same hash and the same size.
+pub fn is_the_picture(jpeg: &[u8], sha: &str, w: u32, h: u32) -> bool {
+    crate::link::crypto::b64u(&crate::link::crypto::sha256(jpeg)) == sha && jpeg_size(jpeg) == Some((w, h))
+}
+
 /// Whether `jpeg` is a cover the mirror carries: within [`MAX_COVER_BYTES`] and passing [`jpeg_size`].
 pub fn carried_size(jpeg: &[u8]) -> Option<(u32, u32)> {
     if jpeg.len() > MAX_COVER_BYTES { None } else { jpeg_size(jpeg) }
