@@ -14,6 +14,8 @@
 	import Transport from './Transport.svelte';
 	import Volume from './Volume.svelte';
 	import { L, S, ui } from './state.svelte';
+	import { player } from '../app';
+	import { R } from '../desktop/radio.svelte';
 
 	const s = $derived(S.v);
 	const next = $derived(s.queue[s.index - s.queueStart + 1]);
@@ -57,6 +59,10 @@
 				<LikeButton item={s.current} class="fs-ib fs-like" />
 				<SaveButton item={s.current} class="fs-ib" />
 				<SpeedButton class="fs-ib" />
+				{#if R.ready}
+					<!-- A radio from the song playing: it plays on, and what follows is replaced. Off while a session is listened to, or when the song cannot seed one (as the menu's Start radio). -->
+					<button type="button" class="fs-ib" aria-label="Start radio" title="Start radio" disabled={!!s.listening || !player.canRadio(s.current)} onclick={() => void player.startRadio(s.current!)}><Icon name="sensors" /></button>
+				{/if}
 				<button type="button" class="fs-ib fs-q" aria-label="Up next" title="Up next" onclick={() => ui.toggleNext()}><Icon name="queue_music" /></button>
 				<Volume cls="fs-ib" class="fs-vol" />
 			</div>
