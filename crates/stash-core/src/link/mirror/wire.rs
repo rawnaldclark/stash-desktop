@@ -25,11 +25,19 @@ pub const MAX_PL_ITEMS: usize = 10_000;
 static MIRROR_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new("^m_[A-Za-z0-9]{16}$").expect("a valid pattern"));
 static PL_HASH: LazyLock<Regex> = LazyLock::new(|| Regex::new("^h_[A-Za-z0-9_-]{22}$").expect("a valid pattern"));
 static DEVICE_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[A-Za-z0-9_-]{8,64}$").expect("a valid pattern"));
+static COVER_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new("^c_[A-Za-z0-9_-]{21}[AQgw]$").expect("a valid pattern"));
+/// 32 bytes in strict base64url: 43 characters, the last one's unused bits zero.
+static B32: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$").expect("a valid pattern"));
 static FOLLOW_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[A-Za-z0-9_-]{4,64}$").expect("a valid pattern"));
 
 /// `m_` + 16 of `A–Z a–z 0–9`.
 pub fn is_mirror_id(s: &str) -> bool {
     MIRROR_ID.is_match(s)
+}
+
+/// A cover id (sync-v1 §12.1), exactly: `c_` + 16 bytes in strict base64url (22 characters, the last one's unused bits zero).
+pub fn is_cover_id(s: &str) -> bool {
+    COVER_ID.is_match(s)
 }
 
 pub fn is_device_id(s: &str) -> bool {
@@ -168,6 +176,25 @@ pub struct PlOp {
     pub ro: bool,
 }
 
+/// A playlist's cover as the wire has it (sync-v1 §12.2): its id, its own key, the picture's hash and the uploader's word on its
+/// size (advisory: never trusted for layout or memory).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverRef {
+    pub cid: String,
+    pub k: String,
+    pub sha: String,
+    pub w: i64,
+    pub h: i64,
+}
+
+/// A `plCover` op or a snapshot's cover record (sync-v1 §12.2, §12.3): `cover` None is a removal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverIn {
+    pub id: String,
+    pub at: Hlc,
+    pub cover: Option<CoverRef>,
+}
+
 /// One op of a `stash-mirror-ops` batch (sync-v1 §5.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MirrorOp {
@@ -177,6 +204,8 @@ pub enum MirrorOp {
     Pl(PlOp),
     /// The writer joined `kind` (turned on at `since`) and everything it holds of it is in this batch or an earlier one.
     Joined { kind: Kind, since: i64 },
+    /// A playlist's cover was set (a record naming a picture) or removed (`None`): a record beside the playlist (sync-v1 §12.2).
+    Cover(CoverIn),
 }
 
 impl MirrorOp {
@@ -185,6 +214,7 @@ impl MirrorOp {
         match self {
             MirrorOp::Like { at, .. } | MirrorOp::ClearPlays { at, .. } => Some(at),
             MirrorOp::Pl(p) => Some(&p.at),
+            MirrorOp::Cover(c) => Some(&c.at),
             _ => None,
         }
     }
@@ -228,6 +258,9 @@ pub struct JoinMark {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MirrorState {
     pub upto_seq: i64,
+    /// Every playlist's cover record (sync-v1 §12.3), removals too. None: a snapshot written by a device that predates covers,
+    /// which says nothing about them (never "no covers"); a writer that knows covers always writes the list, empty or not.
+    pub covers: Option<Vec<CoverIn>>,
     pub likes: Vec<StateLike>,
     pub plays: Vec<StatePlay>,
     pub plays_cleared_before: i64,
@@ -369,6 +402,34 @@ fn read_items(v: Option<&Value>, now: i64) -> std::result::Result<Option<Vec<MSo
     }
 }
 
+/// A cover as the wire has it (sync-v1 §12.2): every field there and well formed, else None (the op or record is skipped).
+pub fn cover_ref_of(v: &Value) -> Option<CoverRef> {
+    let o = v.as_object()?;
+    let cid = str_of(o, "cid").filter(|c| COVER_ID.is_match(c))?;
+    let k = str_of(o, "k").filter(|c| B32.is_match(c))?;
+    let sha = str_of(o, "sha").filter(|c| B32.is_match(c))?;
+    let pixels = |key: &str| o.get(key).and_then(safe_int).filter(|n| (1..=65_535).contains(n));
+    Some(CoverRef { cid: cid.to_string(), k: k.to_string(), sha: sha.to_string(), w: pixels("w")?, h: pixels("h")? })
+}
+
+/// A `plCover` op or a snapshot's record: `cover` must be there, null or a well-formed cover.
+pub fn cover_in_of(o: &Map<String, Value>) -> Option<CoverIn> {
+    let at = read_hlc(o.get("at"))?;
+    let id = str_of(o, "id").filter(|i| MIRROR_ID.is_match(i))?;
+    match o.get("cover")? {
+        Value::Null => Some(CoverIn { id: id.to_string(), at, cover: None }),
+        c => Some(CoverIn { id: id.to_string(), at, cover: Some(cover_ref_of(c)?) }),
+    }
+}
+
+pub fn cover_ref_json(c: &CoverRef) -> Value {
+    json!({ "cid": c.cid, "k": c.k, "sha": c.sha, "w": c.w, "h": c.h })
+}
+
+pub fn cover_json(c: &Option<CoverRef>) -> Value {
+    c.as_ref().map_or(Value::Null, cover_ref_json)
+}
+
 fn read_op(v: &Value, now: i64) -> Option<MirrorOp> {
     let o = v.as_object()?;
     match str_of(o, "t")? {
@@ -408,6 +469,7 @@ fn read_op(v: &Value, now: i64) -> Option<MirrorOp> {
                 ro: is_true(o, "ro"),
             }))
         }
+        "plCover" => cover_in_of(o).map(MirrorOp::Cover),
         "joined" => {
             let kind = Kind::of(str_of(o, "kind")?)?;
             let since = nat(o.get("since"))?;
@@ -453,6 +515,7 @@ pub fn op_json(o: &MirrorOp) -> Value {
             r
         }
         MirrorOp::Joined { kind, since } => json!({ "t": "joined", "kind": kind.wire(), "since": since }),
+        MirrorOp::Cover(c) => json!({ "t": "plCover", "id": c.id, "at": hlc_json(&c.at), "cover": cover_json(&c.cover) }),
     }
 }
 
@@ -518,6 +581,20 @@ pub fn read_state(doc: &Value, now: i64) -> Result<MirrorState> {
             hash: hash.to_string(),
         });
     }
+    // Covers (sync-v1 §12.3): one record per id; should a writer repeat one, the greater by §12.4's order stands (`at`, then the
+    // greater cover id, a removal lowest). A list that isn't an array reads as no key.
+    if let Some(list) = d.get("covers").and_then(Value::as_array) {
+        let mut by: std::collections::BTreeMap<String, CoverIn> = std::collections::BTreeMap::new();
+        let cid = |x: &CoverIn| x.cover.as_ref().map(|c| c.cid.clone()).unwrap_or_default();
+        for x in list {
+            let Some(r) = x.as_object().and_then(cover_in_of) else { continue };
+            let wins = by.get(&r.id).is_none_or(|cur| r.at > cur.at || (r.at == cur.at && cid(&r) > cid(cur)));
+            if wins {
+                by.insert(r.id.clone(), r);
+            }
+        }
+        st.covers = Some(by.into_values().collect());
+    }
     Ok(st)
 }
 
@@ -541,8 +618,14 @@ pub fn state_doc(st: &MirrorState) -> Value {
         .collect();
     let joined: Vec<Value> =
         st.joined.iter().map(|j| json!({ "kind": j.kind.wire(), "since": j.since, "device": j.device })).collect();
-    json!({
+    let mut doc = json!({
         "kind": STATE_KIND, "v": MIRROR_V, "uptoSeq": st.upto_seq, "likes": likes, "plays": plays,
         "playsClearedBefore": st.plays_cleared_before, "playlists": playlists, "joined": joined,
-    })
+    });
+    if let Some(covers) = &st.covers {
+        doc["covers"] = Value::Array(
+            covers.iter().map(|x| json!({ "id": x.id, "at": hlc_json(&x.at), "cover": cover_json(&x.cover) })).collect(),
+        );
+    }
+    doc
 }
