@@ -37,6 +37,7 @@ mod shortcuts;
 mod subsonic;
 mod table;
 mod tidal;
+mod supporters;
 mod transcode;
 mod unfound;
 mod waveform;

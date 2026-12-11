@@ -1,12 +1,16 @@
 <!-- Home's ticker tape (the web player's SupporterTicker, the phone's TickerTape.kt): announcements and the early donors' words as one
      strip. Two copies of the tape slide left by one tape width (a transform only), at about 31 px a second; paused off-screen, on
      hover or focus, and for reduced motion (then the whole list wraps, still). The moving strip is hidden from screen readers; a plain
-     list carries the same words. Not a link yet: the core only opens Last.fm pages. -->
+     list carries the same words. The strip is a button that opens the support page (Ko-fi) through the core, whose shell opens only that
+     one page besides Last.fm's. The live supporters come through the core (never when offline); any failure leaves the early ones. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { passSeconds, tickerSegments, withLegacy } from './ticker';
+	import { offline } from '../app';
+	import * as core from '../core';
+	import { SUPPORT_URL, loadSupporters, passSeconds, tickerSegments, withLegacy, type Supporter } from './ticker';
 
-	const segs = tickerSegments(withLegacy([]));
+	let live = $state.raw<Supporter[]>([]);
+	const segs = $derived(tickerSegments(withLegacy(live)));
 	let root = $state<HTMLElement>();
 	let tape = $state<HTMLElement>();
 	let seconds = $state(60);
@@ -18,12 +22,33 @@
 		return () => io.disconnect();
 	});
 
-	// One pass = one tape width, measured once the words are in.
+	// The live supporters, asked once Stash is online (the core keeps the answer ten minutes); a failure leaves the early ones.
 	$effect(() => {
+		if ($offline) return;
+		let current = true;
+		loadSupporters(core.supporters).then((list) => {
+			if (current && list) live = list;
+		});
+		return () => (current = false);
+	});
+
+	// One pass = one tape width, measured once the words are in (and again when the live supporters change it).
+	$effect(() => {
+		void segs;
 		if (!tape) return;
 		const w = tape.getBoundingClientRect().width;
 		if (w > 0) seconds = passSeconds(w);
 	});
+
+	/** The click: the core's shell opens the support page; in a browser (no shell) the page does, only that one page. */
+	async function support() {
+		try {
+			const said = await core.openSupport();
+			if (said.url === SUPPORT_URL) window.open(said.url, '_blank', 'noopener');
+		} catch {
+			/* nothing to say: the tape is only a shortcut */
+		}
+	}
 </script>
 
 {#snippet line()}
@@ -37,12 +62,12 @@
 {/snippet}
 
 <div class="tk" class:run={visible} bind:this={root}>
-	<div class="tk-strip">
+	<button type="button" class="tk-strip" aria-label="Support Stash on Ko-fi" title="Support Stash on Ko-fi" onclick={support}>
 		<span class="tk-run" style="--tk-dur:{seconds}s" aria-hidden="true">
 			<span class="tk-tape" bind:this={tape}>{@render line()}</span>
 			<span class="tk-tape tk-copy">{@render line()}</span>
 		</span>
-	</div>
+	</button>
 	<ul class="vh" aria-label="Announcements and supporters">
 		{#each segs as s, i (i)}
 			<li>{s.kind === 'shout' ? `${s.name}, ${s.amount}${s.message ? `: “${s.message}”` : ''}` : s.text}</li>
@@ -52,7 +77,9 @@
 
 <style>
 	.tk { min-height: 40px; margin-bottom: 20px; border-radius: 12px; background: var(--wp-side); border: 1px solid var(--wp-line); overflow: clip; contain: layout paint; }
-	.tk-strip { display: block; padding: 10px 0; overflow: clip; }
+	.tk-strip { display: block; width: 100%; padding: 10px 0; overflow: clip; background: none; border: 0; border-radius: inherit; color: inherit; text-align: left; font: inherit; cursor: pointer; }
+	.tk-strip:focus-visible { outline: 2px solid var(--wp-text); outline-offset: -2px; }
+	.tk.run .tk-strip:focus-visible .tk-run { animation-play-state: paused; }
 	.tk-run { display: flex; width: max-content; will-change: transform; animation: tk-slide var(--tk-dur, 60s) linear infinite; animation-play-state: paused; }
 	.tk.run .tk-run { animation-play-state: running; }
 	.tk.run .tk-strip:hover .tk-run { animation-play-state: paused; }

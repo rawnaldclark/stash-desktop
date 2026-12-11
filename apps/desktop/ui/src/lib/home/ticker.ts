@@ -1,7 +1,8 @@
 /**
  * Home's ticker tape: the station's announcements (and the donors from before the Ko-fi webhook) as one scrolling strip. The same
  * words and rules as the web player (`lib/support.ts`) and the phone (`TickerTape.kt`).
- * Supporters' live shout-outs are not here yet: the page never reaches the network itself and the core has no route for them.
+ * The live supporters come through the core (`/api/supporters`: the page never reaches the network itself); any failure, or being
+ * offline, leaves the early supporters alone, as the web player does.
  */
 
 export type Supporter = { name: string; amountUsd: number; message: string };
@@ -13,6 +14,29 @@ export const LEGACY_SUPPORTERS: Supporter[] = [
 	{ name: 'Slowcab', amountUsd: 5, message: 'Amazing work! Keep sticking it to the man!' },
 	{ name: 'RucaNebas', amountUsd: 5, message: 'Awesome application! I hope continuous improvement and support' }
 ];
+
+/** The support page the core opens on a click (the web's `SUPPORT.kofi`); the page only opens it itself when the core gives it back. */
+export const SUPPORT_URL = 'https://ko-fi.com/rawnald';
+
+/** The core's answer cleaned as the web's `checkSupporters` does: nameless entries out, whole non-negative dollars, at most 500; null when it is not a list. */
+export function checkSupporters(j: unknown): Supporter[] | null {
+	const list = (j as { supporters?: unknown } | null)?.supporters;
+	if (!Array.isArray(list)) return null;
+	const str = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max).trim() : '');
+	return list
+		.slice(0, 500)
+		.map((s: Record<string, unknown> | null) => ({ name: str(s?.name, 40), amountUsd: Number.isInteger(s?.amountUsd) ? Math.max(0, s!.amountUsd as number) : 0, message: str(s?.message, 280) }))
+		.filter((s) => s.name);
+}
+
+/** The live supporters from `ask` (the core's route), or null on any failure (offline, the tip jar down, a bad answer): then only the early ones show. */
+export async function loadSupporters(ask: () => Promise<unknown>): Promise<Supporter[] | null> {
+	try {
+		return checkSupporters(await ask());
+	} catch {
+		return null;
+	}
+}
 
 /** The station voice between shout-outs, in rotation order. */
 export const TICKER_ANNOUNCEMENTS = [

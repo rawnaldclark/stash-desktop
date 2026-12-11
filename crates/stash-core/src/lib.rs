@@ -45,6 +45,7 @@ pub mod similar;
 pub mod smart;
 pub mod stats;
 pub mod station;
+pub mod supporters;
 pub mod synth;
 pub mod timing;
 pub mod table;

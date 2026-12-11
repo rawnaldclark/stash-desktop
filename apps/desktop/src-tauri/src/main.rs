@@ -156,8 +156,8 @@ fn main() -> Result<()> {
                     .with_shortcuts(shortcuts::keys_shell(app.handle().clone(), port))
                     .with_opener(Arc::new(move |link: &str| {
                         use tauri_plugin_opener::OpenerExt;
-                        // Only Last.fm's pages, whatever asks.
-                        link.starts_with("https://www.last.fm/")
+                        // Only Last.fm's pages and the support page, whatever asks (see `stash_core::supporters::may_open`).
+                        stash_core::supporters::may_open(link)
                             && opener.opener().open_url(link, None::<&str>).is_ok()
                     }))
             };

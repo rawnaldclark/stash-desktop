@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LEGACY_SUPPORTERS, TICKER_ANNOUNCEMENTS, passSeconds, tickerSegments, withLegacy, type Supporter } from './ticker';
+import { LEGACY_SUPPORTERS, TICKER_ANNOUNCEMENTS, checkSupporters, loadSupporters, passSeconds, tickerSegments, withLegacy, type Supporter } from './ticker';
 
 const s = (name: string, amountUsd = 5, message = ''): Supporter => ({ name, amountUsd, message });
 
@@ -38,5 +38,29 @@ describe('passSeconds', () => {
 	it('runs at 31 px a second, never faster than 20 s a pass', () => {
 		expect(passSeconds(3100)).toBe(100);
 		expect(passSeconds(100)).toBe(20);
+	});
+});
+
+describe('checkSupporters', () => {
+	it('cleans the answer as the web does', () => {
+		expect(checkSupporters({ supporters: [{ name: ' Robin ', amountUsd: 5, message: ' hi ' }, { name: '', amountUsd: 3 }, { name: 'Sam', amountUsd: -2.5 }, null] })).toEqual([
+			{ name: 'Robin', amountUsd: 5, message: 'hi' },
+			{ name: 'Sam', amountUsd: 0, message: '' }
+		]);
+	});
+	it('is null when it is not a list', () => {
+		expect(checkSupporters(null)).toBeNull();
+		expect(checkSupporters({ supporters: 'x' })).toBeNull();
+	});
+});
+
+describe('loadSupporters', () => {
+	it('gives the live list', async () => {
+		expect(await loadSupporters(async () => ({ supporters: [{ name: 'Robin', amountUsd: 5, message: '' }] }))).toEqual([{ name: 'Robin', amountUsd: 5, message: '' }]);
+	});
+	it('is null on any failure, so only the early supporters show', async () => {
+		expect(await loadSupporters(async () => Promise.reject(new Error('409 offline')))).toBeNull();
+		expect(await loadSupporters(async () => ({ nope: 1 }))).toBeNull();
+		expect(withLegacy((await loadSupporters(async () => { throw new Error('x'); })) ?? []).map((x) => x.name)).toEqual(LEGACY_SUPPORTERS.map((x) => x.name));
 	});
 });
