@@ -598,3 +598,97 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
         _ => Ok(None),
     }
 }
+
+/// Why Tidal's add-on gave no album or song, as a status and words for the window. `what`: "album" or "song".
+pub(crate) fn page_trouble(e: &stash_core::addons::AddonError, what: &str) -> (u16, String) {
+    let wait = |after: Option<u32>| match after {
+        Some(s) if s >= 60 => format!(" Try again in {} minutes.", s.div_ceil(60)),
+        Some(s) => format!(" Try again in {s} seconds."),
+        None => " Try again in a moment.".to_string(),
+    };
+    match e.code {
+        Code::BadRequest if e.who.is_none() && e.message == "that is not an id" => (400, format!("That is not a Tidal {what} id.")),
+        Code::NotFound => (404, format!("Tidal does not have that {what}.")),
+        Code::RegionUnavailable => (451, format!("That {what} is not available in your region.")),
+        Code::RateLimited | Code::QuotaExceeded => (503, format!("Tidal is busy right now.{}", wait(e.retry_after))),
+        Code::Unavailable => (502, format!("Tidal could not read that {what} right now.{}", wait(e.retry_after))),
+        Code::Timeout | Code::Network => (502, format!("Tidal could not be reached.{}", wait(e.retry_after))),
+        Code::Unauthorized => (502, "Stash's Tidal did not accept this computer's key: check it in Settings, Add-ons.".to_string()),
+        _ => (502, capitalised(&e.in_words())),
+    }
+}
+
+fn capitalised(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str() + if s.ends_with('.') { "" } else { "." },
+        None => String::new(),
+    }
+}
+
+/// Stash's Tidal as an add-on ready to be asked, or the words for why it is not (not added, switched off, offline).
+pub(crate) fn asked(state: &State) -> std::result::Result<Arc<crate::serve::Loaded>, (u16, String)> {
+    if offline(state) {
+        return Err((409, "Stash is offline: Tidal is not asked.".to_string()));
+    }
+    let found = state.addons.read().unwrap().iter().find(|a| a.stored.id == ID).cloned();
+    match found {
+        None => Err((404, "Add Stash's Tidal in Settings, Add-ons, to open Tidal links.".to_string())),
+        Some(a) if !a.stored.enabled => Err((404, "Stash's Tidal is switched off: switch it on in Settings, Add-ons.".to_string())),
+        Some(a) if a.usable().is_none() => Err((503, format!("{NOT_AT_HAND}."))),
+        Some(a) => Ok(a),
+    }
+}
+
+/// `GET /api/addons/album?addon=stash.tidal&id=td:123`: the album page of Stash's Tidal, its songs numbered by disc.
+pub(crate) fn album_reply(state: &State, addon: &str, id: &str) -> Reply {
+    if addon != ID {
+        return refuse(404, "That add-on has no album pages.");
+    }
+    let loaded = match asked(state) {
+        Ok(found) => found,
+        Err((status, words)) => return refuse(status, &words),
+    };
+    let Some(source) = loaded.usable() else { return refuse(503, NOT_AT_HAND) };
+    match source.album(id) {
+        Ok(page) => {
+            for art in page.art.iter().map(String::as_str).chain(page.tracks.iter().filter_map(|t| t.track.art())) {
+                crate::remote_art::note(art, source.reach());
+            }
+            reply_json(200, album_json(&page))
+        }
+        Err(e) => {
+            let (status, words) = page_trouble(&e, "album");
+            refuse(status, &words)
+        }
+    }
+}
+
+/// An album page as the window reads it.
+fn album_json(page: &stash_core::addons::AlbumPage) -> Value {
+    let tracks: Vec<Value> = page
+        .tracks
+        .iter()
+        .filter_map(|t| {
+            let mut v = crate::serve::found_track(&t.track)?;
+            v["isrc"] = json!(t.track.isrc);
+            v["album_id"] = json!(t.album_id);
+            v["number"] = json!(t.number);
+            v["volume"] = json!(t.volume);
+            Some(v)
+        })
+        .collect();
+    json!({
+        "id": page.id,
+        "title": page.title,
+        "artist": page.artist,
+        "year": page.year,
+        "release_date": page.release_date,
+        "art": page.art,
+        "explicit": page.explicit,
+        "track_count": page.track_count,
+        "volume_count": page.volume_count,
+        "complete": page.complete,
+        "tracks": tracks,
+    })
+}

@@ -18,10 +18,28 @@ export type Track = {
 	isrc?: string;
 	explicit?: boolean;
 	artwork?: Artwork[];
+	/** Its place on an album page: its number on its disc, and its disc (both from 1), when the source numbers them. */
+	trackNumber?: number;
+	volumeNumber?: number;
 };
 
 /** `kind`: what the page calls it (an album unless said otherwise; a playlist's `artist` is who made it). */
-export type Album = { id: string; title: string; artist: string; year?: number; artwork?: Artwork[]; tracks: Track[]; kind?: 'album' | 'single' | 'playlist'; /** A playlist longer than was read. */ more?: boolean };
+export type Album = {
+	id: string;
+	title: string;
+	artist: string;
+	year?: number;
+	artwork?: Artwork[];
+	tracks: Track[];
+	kind?: 'album' | 'single' | 'playlist';
+	/** A playlist longer than was read. */
+	more?: boolean;
+	/** How many discs the album has (the page heads each disc when there are several), and how many songs the source counts. */
+	volumeCount?: number;
+	trackCount?: number;
+	/** False when `tracks` holds only the first songs of the album. */
+	complete?: boolean;
+};
 export type ArtistAlbum = { id: string; title: string; year?: number; artwork?: Artwork[]; trackCount?: number };
 /** `withOthers`: songs credited to the artist together with others ("A & B", "B feat. A"). */
 export type Artist = {

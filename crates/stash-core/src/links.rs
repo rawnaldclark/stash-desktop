@@ -33,6 +33,76 @@ pub enum MusicLink {
     YouTubeAlbum(String),
     /// One song; `list` is the playlist it was opened from, when that is one worth bringing in.
     YouTubeSong { video: String, list: Option<String> },
+    /// A Tidal album (its digits); `track` is the song the link pointed at, when it named one.
+    TidalAlbum { id: String, track: Option<String> },
+    /// A Tidal song on its own (its digits): its album is asked of Tidal's add-on.
+    TidalTrack(String),
+    /// A Tidal playlist, artist, mix or video: read as such, but not opened yet (the word is what the link names).
+    TidalOther(&'static str),
+}
+
+impl MusicLink {
+    /// A link to Tidal.
+    pub fn is_tidal(&self) -> bool {
+        matches!(self, Self::TidalAlbum { .. } | Self::TidalTrack(_) | Self::TidalOther(_))
+    }
+}
+
+/// A Tidal id: one to ten digits, none leading with a zero.
+pub fn tidal_id(id: &str) -> bool {
+    (1..=10).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()) && !id.starts_with('0')
+}
+
+/// A locale segment of a Tidal address: `xx` or `xx-yy`.
+fn tidal_locale(seg: &str) -> bool {
+    let b = seg.as_bytes();
+    let letters = |s: &[u8]| s.iter().all(u8::is_ascii_alphabetic);
+    match b.len() {
+        2 => letters(b),
+        5 => letters(&b[..2]) && b[2] == b'-' && letters(&b[3..]),
+        _ => false,
+    }
+}
+
+/// What a Tidal address (its path's segments, the host already checked) is.
+fn tidal(segments: &[&str]) -> Option<MusicLink> {
+    let mut segs = segments;
+    if let [first, rest @ ..] = segs
+        && tidal_locale(first)
+    {
+        segs = rest;
+    }
+    if let ["browse", rest @ ..] = segs {
+        segs = rest;
+    }
+    if let [rest @ .., "u"] = segs {
+        segs = rest;
+    }
+    let (kind, rest) = segs.split_first()?;
+    // The song a link names: the id after a `track` segment.
+    let track_in = |rest: &[&str]| {
+        rest.iter().position(|s| *s == "track").and_then(|at| rest.get(at + 1)).map(|t| t.to_string())
+    };
+    match *kind {
+        "album" => {
+            let before = rest.iter().position(|s| *s == "track").unwrap_or(rest.len());
+            let digits = |s: &&&str| s.bytes().all(|b| b.is_ascii_digit());
+            let album = rest[..before].iter().find(digits).copied();
+            match (album, track_in(rest)) {
+                (Some(id), track) if tidal_id(id) && track.as_deref().is_none_or(tidal_id) => {
+                    Some(MusicLink::TidalAlbum { id: id.to_string(), track })
+                }
+                (None, Some(track)) if tidal_id(&track) => Some(MusicLink::TidalTrack(track)),
+                _ => None,
+            }
+        }
+        "track" => rest.first().filter(|t| tidal_id(t)).map(|t| MusicLink::TidalTrack(t.to_string())),
+        "playlist" => Some(MusicLink::TidalOther("playlist")),
+        "artist" => Some(MusicLink::TidalOther("artist")),
+        "mix" => Some(MusicLink::TidalOther("mix")),
+        "video" => Some(MusicLink::TidalOther("video")),
+        _ => None,
+    }
 }
 
 static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)https?://[^\s<>"']+"#).unwrap());
@@ -84,6 +154,13 @@ pub fn parse(url: &str) -> Option<MusicLink> {
     }
     let parsed = url::Url::parse(url).ok()?;
     let host = parsed.host_str()?.to_ascii_lowercase();
+    if matches!(host.as_str(), "tidal.com" | "www.tidal.com" | "listen.tidal.com") {
+        if parsed.port().is_some() || !matches!(parsed.scheme(), "http" | "https") {
+            return None;
+        }
+        let segments: Vec<&str> = parsed.path().split('/').filter(|s| !s.is_empty()).collect();
+        return tidal(&segments);
+    }
     let host = host.strip_prefix("www.").or_else(|| host.strip_prefix("m.")).unwrap_or(&host);
     let segments: Vec<&str> = parsed.path().split('/').filter(|s| !s.is_empty()).collect();
     let query = |key: &str| parsed.query_pairs().find(|(k, _)| k == key).map(|(_, v)| v.into_owned());
@@ -333,6 +410,77 @@ mod tests {
     use super::*;
 
     const PL: &str = "37i9dQZF1DXcBWIGoYBM5M";
+
+    fn album(id: &str, track: Option<&str>) -> Option<MusicLink> {
+        Some(MusicLink::TidalAlbum { id: id.into(), track: track.map(String::from) })
+    }
+
+    #[test]
+    fn tidal_album_links_are_read_in_every_form() {
+        for url in [
+            "https://tidal.com/album/58990523",
+            "https://tidal.com/album/58990523/u",
+            "https://www.tidal.com/browse/album/58990523",
+            "https://listen.tidal.com/album/58990523?play=true#x",
+            "https://tidal.com/us/album/58990523",
+            "https://tidal.com/en-gb/browse/album/58990523/u?utm=1",
+            "https://tidal.com/album/some-slug/58990523",
+            "HTTPS://TIDAL.COM/album/58990523/",
+        ] {
+            assert_eq!(parse(url), album("58990523", None), "{url}");
+        }
+        assert_eq!(find("Listen to this: https://tidal.com/browse/album/58990523/u."), album("58990523", None));
+    }
+
+    #[test]
+    fn tidal_song_links_open_their_album_or_ask_for_it() {
+        assert_eq!(parse("https://tidal.com/album/58990523/track/58990524"), album("58990523", Some("58990524")));
+        assert_eq!(parse("https://tidal.com/browse/album/58990523/track/58990524/u"), album("58990523", Some("58990524")));
+        assert_eq!(parse("https://tidal.com/track/58990524"), Some(MusicLink::TidalTrack("58990524".into())));
+        assert_eq!(parse("https://listen.tidal.com/browse/track/58990524"), Some(MusicLink::TidalTrack("58990524".into())));
+        assert_eq!(parse("https://tidal.com/album/x/track/58990524"), Some(MusicLink::TidalTrack("58990524".into())));
+    }
+
+    #[test]
+    fn tidal_links_of_other_kinds_are_known_but_not_opened() {
+        for (url, kind) in [
+            ("https://tidal.com/playlist/36ea71a8-445e-41a4-82ab-6628c581535d", "playlist"),
+            ("https://tidal.com/browse/artist/3566", "artist"),
+            ("https://tidal.com/mix/0123456789abcdef", "mix"),
+            ("https://listen.tidal.com/video/12345", "video"),
+        ] {
+            assert_eq!(parse(url), Some(MusicLink::TidalOther(kind)), "{url}");
+        }
+        assert!(parse("https://tidal.com/playlist/x").unwrap().is_tidal());
+    }
+
+    #[test]
+    fn junk_tidal_links_are_not_links_to_anything() {
+        for url in [
+            "https://tidal.com/",
+            "https://tidal.com/album/",
+            "https://tidal.com/album/abc",
+            "https://tidal.com/album/0123",
+            "https://tidal.com/album/12345678901",
+            "https://tidal.com/album/-5",
+            "https://tidal.com/album/58990523/track/abc",
+            "https://tidal.com/track/",
+            "https://tidal.com/track/0",
+            "https://tidal.com/track/12345678901",
+            "https://tidal.com/tracks/123",
+            "https://tidal.com:8443/album/123",
+            "https://evil.com/album/123",
+            "https://tidal.com.evil.com/album/123",
+            "https://m.tidal.com/album/123",
+            "https://store.tidal.com/album/123",
+            "ftp://tidal.com/album/123",
+            "tidal.com/album/123",
+        ] {
+            assert_eq!(parse(url), None, "{url}");
+        }
+        assert!(looks_like_link("https://tidal.com/nope"));
+        assert!(tidal_id("1") && tidal_id("1234567890") && !tidal_id("") && !tidal_id("01") && !tidal_id("12345678901"));
+    }
 
     #[test]
     fn spotify_links_are_read_whatever_wraps_them() {

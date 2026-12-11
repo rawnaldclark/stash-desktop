@@ -1,9 +1,11 @@
-<!-- A pasted Spotify or YouTube Music link on the Search page: what the link is (read by the core), its first songs,
-     and the two things to do with it: add it to the library, or add it and download its songs. -->
+<!-- A pasted Spotify, YouTube Music or Tidal link on the Search page: what the link is (read by the core), its first songs,
+     and the two things to do with it: add it to the library, or add it and download its songs. A Tidal link has no panel:
+     it opens the album's own page (in place of this one, so Back does not return to the link). -->
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { library } from '../app';
 	import { readLink, type LinkRead } from '../core';
+	import { albumHref } from '../identity';
 	import Cover from '../ui/Cover.svelte';
 	import Icon from '../ui/Icon.svelte';
 	import { ui } from '../ui/state.svelte';
@@ -25,6 +27,10 @@
 		readLink(link).then(
 			(r) => {
 				if (stopped) return;
+				if (r.kind === 'open') {
+					void goto(albumHref({ sourceId: r.source, id: r.album }), { replaceState: true });
+					return;
+				}
 				read = r;
 				loading = false;
 			},

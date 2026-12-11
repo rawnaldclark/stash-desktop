@@ -11,6 +11,9 @@ use url::Url;
 
 use crate::reach::{self, Reach};
 
+mod album;
+pub use album::{ALBUM_TRACKS_CAP, AlbumPage, AlbumTrack};
+
 /// The longest URL an add-on may name.
 const URL_CAP: usize = 16_384;
 /// The largest answer read from an add-on's API (not its media).

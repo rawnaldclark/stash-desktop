@@ -10,6 +10,7 @@
 	import Icon from '../../../../lib/ui/Icon.svelte';
 	import TrackRow from '../../../../lib/ui/TrackRow.svelte';
 	import type { PickList } from '../../../../lib/ui/pick.svelte';
+	import { discHeads, partialNote, songNumber } from '../../../../lib/desktop/album-discs';
 	import { songs, totalLength } from '../../../../lib/ui/format';
 	import { L, ui } from '../../../../lib/ui/state.svelte';
 
@@ -17,12 +18,15 @@
 	const id = $derived(page.params.id ?? '');
 	let album = $state.raw<Album | null>(null);
 	let status = $state<'loading' | 'ok' | 'missing' | 'failed'>('loading');
+	// The core's own words when the album could not be read for a reason it knows (Tidal: not in your region, busy).
+	let why = $state('');
 	let seq = 0;
 
 	function load() {
 		const mine = ++seq;
 		const [s, i] = [sid, id];
 		status = 'loading';
+		why = '';
 		album = null;
 		browse.album(s, i).then(
 			(a) => {
@@ -33,6 +37,7 @@
 			(e) => {
 				if (mine !== seq) return;
 				status = e instanceof Refused && e.status === 404 ? 'missing' : 'failed';
+				why = e instanceof Refused && e.status !== 404 ? e.message : '';
 			}
 		);
 	}
@@ -48,6 +53,9 @@
 		album ? album.tracks.map((t) => (sid === LIBRARY_SOURCE ? toLibraryItem(t, { [LIB_REF]: t.id }, Date.now(), sid) : { ...toLibraryItem(t, { [sid]: t.id }, 0, sid), here: false })) : []
 	);
 	const isPlaylist = $derived(album?.kind === 'playlist');
+	// An album of several discs (Tidal's) heads each disc; every song shows its own number on its disc.
+	const heads = $derived(album ? discHeads(album.tracks.map((t) => t.volumeNumber), album.volumeCount) : []);
+	const note = $derived(album ? partialNote(items.length, album.trackCount, album.complete) : '');
 	// The album's artist links to their page when every track carries the same artist id (a compilation has several: no link).
 	const artistTo = $derived.by(() => {
 		const links = items.map((i) => artistLink(i)?.id);
@@ -158,7 +166,7 @@
 
 <div class="view view-in view-album">
 	{#if status !== 'ok' || !album}
-		<BrowseMsg kind="album" state={status === 'ok' ? 'loading' : status} retry={load} />
+		<BrowseMsg kind="album" state={status === 'ok' ? 'loading' : status} {why} retry={load} />
 	{:else}
 		<div class="alb-top">
 			<div class="alb-cover"><Cover artwork={album.artwork ?? items[0]?.artwork} seed={album.title} min={300} class="cv" eager /></div>
@@ -205,10 +213,12 @@
 		{#if items.length}
 			<div class="trk-list">
 				{#each items as it, i (it.key + i)}
-					<TrackRow item={it} num={i + 1} cover={isPlaylist} album={isPlaylist} {pick} at={i} onplay={() => play(i)} />
+					{#if heads[i]}<p class="disc-head">Disc {heads[i]}</p>{/if}
+					<TrackRow item={it} num={songNumber(album.tracks[i]?.trackNumber, i)} cover={isPlaylist} album={isPlaylist} {pick} at={i} onplay={() => play(i)} />
 				{/each}
 			</div>
 			{#if album.more}<p class="s-hint">The first {items.length} songs of this playlist are shown.</p>{/if}
+			{#if note}<p class="s-hint">{note}</p>{/if}
 		{:else}
 			<p class="s-hint">This {isPlaylist ? 'playlist' : 'album'} has no songs to show.</p>
 		{/if}
@@ -217,4 +227,5 @@
 
 <style>
 	.act-on { color: var(--acc); }
+	.disc-head { margin: 14px 0 2px; padding: 0 8px; font: 600 12px/1.2 var(--font-body); letter-spacing: .06em; text-transform: uppercase; color: var(--wp-text-2); }
 </style>

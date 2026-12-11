@@ -272,6 +272,30 @@ impl Servers {
                             }),
                             vec![],
                         ),
+                        "album/td:7" => answer(
+                            200,
+                            json!({
+                                "id": "td:7", "title": "Two Discs", "artist": "Tester", "year": 2020, "releaseDate": "2020-02-02",
+                                "artwork": "https://img.example/a.jpg", "explicit": false, "trackCount": 3, "volumeCount": 2, "complete": true,
+                                "tracks": [
+                                    { "id": "td:72", "title": "Two", "artist": "Tester", "album": "Two Discs", "durationMs": 3000, "albumId": "td:7", "trackNumber": 1, "volumeNumber": 2 },
+                                    { "id": "td:71", "title": "One", "artist": "Tester", "album": "Two Discs", "durationMs": 3000, "isrc": "GBAAA0000001", "albumId": "td:7", "trackNumber": 1, "volumeNumber": 1 },
+                                    { "id": "td:73", "title": "Three", "artist": "Tester", "album": "Two Discs", "durationMs": 3000, "albumId": "td:7", "trackNumber": 2, "volumeNumber": 1 }
+                                ]
+                            }),
+                            vec![],
+                        ),
+                        "album/td:451" => answer(451, json!({ "error": { "code": "region_unavailable", "message": "" } }), vec![]),
+                        "album/td:502" => answer(502, json!({ "error": { "code": "unavailable", "message": "unreadable", "retryAfter": 30 } }), vec![]),
+                        "track/td:71" => answer(
+                            200,
+                            json!({ "item": { "id": "td:71", "title": "One", "artist": "Tester", "albumId": "td:7", "trackNumber": 1, "volumeNumber": 1 } }),
+                            vec![],
+                        ),
+                        "track/td:99" => answer(200, json!({ "item": { "id": "td:99", "title": "Loose", "artist": "Tester" } }), vec![]),
+                        r if r.starts_with("album/") || r.starts_with("track/") => {
+                            answer(404, json!({ "error": { "code": "not_found", "message": "" } }), vec![])
+                        }
                         "search" => answer(
                             200,
                             json!({ "tracks": SONGS.iter().enumerate().map(|(i, t)| track(t, i)).collect::<Vec<_>>() }),
@@ -738,6 +762,67 @@ fn without_a_config_signed_by_stash_there_is_no_stash_tidal() {
             .any(|p| p.starts_with("/v1/")),
         "the add-on it names was never asked"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn read_link(client: &Client, text: &str) -> (u16, Value) {
+    client.post_any("/api/links/read", json!({ "text": text }))
+}
+
+#[test]
+fn a_tidal_link_opens_the_album_page_of_stash_s_tidal() {
+    let servers = Servers::start(false);
+    let (client, dir) = core("links", Some(&servers), None, None);
+    // Not added yet: words, and nothing asked of Tidal.
+    let (status, said) = read_link(&client, "https://tidal.com/album/7");
+    assert_eq!(status, 404, "{said}");
+    assert!(said["error"]["message"].as_str().unwrap().contains("Add Stash's Tidal"), "{said}");
+    add(&client);
+    servers.seen.lock().unwrap().paths.clear();
+
+    // An album link, a song on an album, and a song alone.
+    let (status, opened) = read_link(&client, "https://listen.tidal.com/browse/album/7/u");
+    assert_eq!((status, opened.clone()), (200, json!({ "kind": "open", "source": "stash.tidal", "album": "td:7", "track": null })));
+    let (_, opened) = read_link(&client, "https://tidal.com/album/7/track/71");
+    assert_eq!((opened["album"].clone(), opened["track"].clone()), (json!("td:7"), json!("td:71")));
+    let (_, opened) = read_link(&client, "https://tidal.com/track/71");
+    assert_eq!((opened["album"].clone(), opened["track"].clone()), (json!("td:7"), json!("td:71")));
+    let (status, said) = read_link(&client, "https://tidal.com/track/99");
+    assert_eq!(status, 404, "{said}");
+    assert!(said["error"]["message"].as_str().unwrap().contains("no album"), "{said}");
+    // Other kinds are said in words; adding from a Tidal link is refused.
+    let (status, said) = read_link(&client, "https://tidal.com/playlist/36ea71a8-445e-41a4-82ab-6628c581535d");
+    assert_eq!(status, 400, "{said}");
+    assert!(said["error"]["message"].as_str().unwrap().contains("playlist links are not supported yet"), "{said}");
+    assert_eq!(client.post_any("/api/links/add", json!({ "text": "https://tidal.com/album/7", "download": false })).0, 400);
+    // The two bare song links asked Tidal's add-on for the song; the album links did not ask for anything.
+    let asked = servers.seen.lock().unwrap().paths.clone();
+    assert_eq!(asked.iter().filter(|p| p.contains("/track/")).count(), 2, "{asked:?}");
+    assert!(!asked.iter().any(|p| p.contains("/album/")), "{asked:?}");
+
+    // The album page: songs in disc order with their numbers.
+    let (status, page) = client.get("/api/addons/album?addon=stash.tidal&id=td%3A7");
+    assert_eq!(status, 200, "{page}");
+    assert_eq!((page["title"].clone(), page["volume_count"].clone(), page["complete"].clone()), (json!("Two Discs"), json!(2), json!(true)));
+    let order: Vec<(String, i64, i64)> = page["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["id"].as_str().unwrap().to_string(), t["volume"].as_i64().unwrap(), t["number"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(order, vec![("td:71".into(), 1, 1), ("td:73".into(), 1, 2), ("td:72".into(), 2, 1)]);
+    assert_eq!(page["tracks"][0]["isrc"], json!("GBAAA0000001"));
+    assert_eq!(page["tracks"][1]["isrc"], Value::Null);
+    // Tidal's own refusals, in words.
+    let (status, said) = client.get("/api/addons/album?addon=stash.tidal&id=td%3A451");
+    assert_eq!(status, 451, "{said}");
+    assert!(said["error"]["message"].as_str().unwrap().contains("not available in your region"), "{said}");
+    let (status, said) = client.get("/api/addons/album?addon=stash.tidal&id=td%3A502");
+    assert_eq!(status, 502, "{said}");
+    assert!(said["error"]["message"].as_str().unwrap().contains("Try again in 30 seconds"), "{said}");
+    let (status, said) = client.get("/api/addons/album?addon=stash.tidal&id=td%3A5");
+    assert_eq!(status, 404, "{said}");
+    assert_eq!(client.get("/api/addons/album?addon=stash.tidal&id=..%2Fx").0, 400);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
