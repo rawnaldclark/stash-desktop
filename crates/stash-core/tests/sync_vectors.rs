@@ -18,13 +18,14 @@ fn vectors() -> Value {
 /// the web player's (`src/lib/sync/fixtures/`), the sync service's (`account-vectors.json`, MP3APK
 /// `infra/sync-worker/test/fixtures/`) and the phone's (`account-envelope-vectors.json`, MP3APK
 /// `core/data/src/test/resources/sync/`). A vector changes only in every repo at once, with every pin.
-const PINNED: [(&str, &[u8], &str); 7] = [
+const PINNED: [(&str, &[u8], &str); 8] = [
     ("crypto", include_bytes!("fixtures/sync-crypto-vectors.json"), "b1a8f7a5a77ebc1212b8628c0906ef650c778634e809c5ee9439ccff116beb88"),
     ("identity", include_bytes!("fixtures/sync-identity-vectors.json"), "d1e17c733a5725233f9bf657be3205ecccfca0428dcb722d611ca7a10a7315c0"),
     ("clock", include_bytes!("fixtures/sync-clock-vectors.json"), "d381a9073f5b65d051f9c04ddf7dc84cde326f3679f04aa4924a602274e76472"),
     ("merge", include_bytes!("fixtures/sync-merge-vectors.json"), "569dccd0eb15fcca844eb308a6be1ad66e495c7241c094326bcfb220d8dbdc93"),
     ("mirror", include_bytes!("fixtures/sync-mirror-vectors.json"), "c07eb95fc9f1efaf27d592ca0c561800c4e89aa62f2577a10fcdeffa6bf79dfb"),
     ("account", include_bytes!("fixtures/sync-account-vectors.json"), "51406d66b3abec2c45421aa76f54c8833f9d02cd10a3059aae1b84be1e4054b3"),
+    ("covers", include_bytes!("fixtures/cover-vectors.json"), "4d3cbb39796a98974566ebcd0fc95fdec6afb509c840659c9943045d0e6ec4c4"),
     (
         "account-envelope",
         include_bytes!("fixtures/sync-account-envelope-vectors.json"),

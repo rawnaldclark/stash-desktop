@@ -14,6 +14,7 @@
 	import { P, type PickList } from '../../../lib/ui/pick.svelte';
 	import { reorder } from '../../../lib/ui/reorder';
 	import { L, ui } from '../../../lib/ui/state.svelte';
+	import { Refused, said } from '../../../lib/core';
 	import { songs, totalLength } from '../../../lib/ui/format';
 	import { describe } from '../../../lib/desktop/smart';
 	import { folderHref, playlistMenu, under } from '../../../lib/desktop/playlist-folders';
@@ -84,6 +85,31 @@
 		if (pl && draft.trim()) await library.renamePlaylist(pl.id, draft);
 		editing = false;
 	}
+	/** A cover being made and kept (the picture is cropped and sent to the core). */
+	let picking = $state(false);
+	/** Gives the playlist the picked picture: centre-cropped to a square, 512 px, quality 85 (what a Stash account carries). */
+	async function pickCover(e: Event & { currentTarget: HTMLInputElement }) {
+		const file = e.currentTarget.files?.[0];
+		e.currentTarget.value = '';
+		if (!pl || !file) return;
+		picking = true;
+		try {
+			const { cropCover } = await import('../../../lib/ui/cover-crop');
+			await library.setPlaylistCover(pl.id, await cropCover(file));
+		} catch (err) {
+			ui.toast(err instanceof Refused ? said(err) : 'That file isn’t a picture Stash can use.');
+		} finally {
+			picking = false;
+		}
+	}
+	async function removeCover() {
+		if (!pl) return;
+		try {
+			await library.setPlaylistCover(pl.id, null);
+		} catch (err) {
+			ui.toast(said(err));
+		}
+	}
 	async function remove() {
 		if (!pl || removal?.how === 'notYet') return;
 		try {
@@ -98,7 +124,15 @@
 {#if pl}
 	<div class="view view-in view-playlist">
 		<div class="alb-top">
-			<div class="alb-cover"><Tile items={pl.items} seed={pl.name} /></div>
+			{#if followed}
+				<div class="alb-cover"><Tile items={pl.items} seed={pl.name} cover={pl.cover} /></div>
+			{:else}
+				<label class="alb-cover cov-pick" title="Change cover" aria-busy={picking}>
+					<Tile items={pl.items} seed={pl.name} cover={pl.cover} />
+					<input class="vh" type="file" accept="image/*" aria-label="Change cover of {pl.name}" disabled={picking} onchange={pickCover} />
+					<span class="cov-hint" aria-hidden="true"><Icon name="edit" /></span>
+				</label>
+			{/if}
 			<div class="alb-txt">
 				<p class="caps">{smart ? 'Smart playlist' : tube ? 'Follows YouTube Music' : followed ? 'Shared mix' : 'Playlist'}{#if folder}<span class="sep">{' · '}</span><a class="pl-folder" href={folderHref(folder.id)}>{folder.name}</a>{/if}</p>
 				{#if editing}
@@ -111,6 +145,7 @@
 				{/if}
 				<p class="alb-meta"><b>{songs(pl.items.length)}</b>{#if pl.items.length}<span class="sep">{' · '}</span><span>{totalLength(pl.items)}</span>{/if}</p>
 				{#if smart}<p class="pl-rules">{describe(smart)}</p>{/if}
+				{#if pl.cover && !followed}<p class="alb-meta"><button type="button" class="lnk" onclick={() => void removeCover()}>Remove cover</button></p>{/if}
 			</div>
 		</div>
 		<div class="alb-act">
@@ -160,6 +195,14 @@
 {/if}
 
 <style>
+	/* the picture can be changed by choosing it: a pencil shows on hover or focus (and always on touch) */
+	.cov-pick { cursor: pointer; }
+	.cov-hint { position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; color: #fff; background: rgb(0 0 0 / .55); opacity: 0; transition: opacity var(--dur-short); }
+	.cov-hint :global(.ic) { width: 18px; height: 18px; }
+	.cov-pick:hover .cov-hint, .cov-pick:focus-within .cov-hint { opacity: 1; }
+	.cov-pick:focus-within { outline: 2px solid var(--focus); outline-offset: 3px; }
+	.cov-pick[aria-busy='true'] { opacity: .6; }
+	@media (hover: none) { .cov-hint { opacity: 1; } }
 	.pl-rules { margin: 6px 0 0; color: var(--wp-text-2); font: 400 13px/1.45 var(--font-body); }
 	/* what a delete in a Stash account's space does, said before it is done */
 	.del-where { flex: 1 0 100%; margin-top: -4px; color: var(--wp-text-2); font: 400 13px/1.4 var(--font-body); }

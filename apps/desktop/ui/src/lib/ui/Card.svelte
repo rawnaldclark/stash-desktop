@@ -16,6 +16,7 @@
 		onclick,
 		artwork,
 		items,
+		cover,
 		liked = false,
 		label,
 		song,
@@ -31,6 +32,8 @@
 		onclick?: () => void;
 		artwork?: Artwork[];
 		items?: LibraryItem[];
+		/** a playlist's own cover, drawn in place of the mosaic of its songs */
+		cover?: string;
 		liked?: boolean;
 		label?: string;
 		/** a song's card: the song menu */
@@ -52,7 +55,7 @@
 
 {#snippet inner()}
 	{#if items || liked}
-		<Tile {items} {liked} seed={title} />
+		<Tile {items} {liked} {cover} seed={title} />
 	{:else}
 		<Cover {artwork} seed={title} min={240} class="cv" {ini} />
 	{/if}

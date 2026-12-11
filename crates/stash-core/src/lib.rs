@@ -34,6 +34,7 @@ pub mod matching;
 pub mod phone;
 pub mod played;
 pub mod player;
+pub mod playlist_covers;
 pub mod playlist_file;
 pub mod reach;
 pub mod scan;

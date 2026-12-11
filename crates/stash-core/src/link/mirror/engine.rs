@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Value, json};
 
+use super::covers::CoverBase;
 use super::clock::{Hlc, MAX_FUTURE_MS, from_the_future, hlc_recv, hlc_tick};
 use super::first::{AdoptHere, AdoptThere, account_likes_wait, adopt_playlists, combined_name, first_merge_counts};
 use super::library::{LocalPlaylist, LocalVersion};
@@ -34,9 +35,10 @@ use super::record::{BasePl, BasePlays, Choice, LikesAnswer, LikesQuestion, Recor
 use super::song::MSong;
 use super::view::{ViewPl, join_mark, since_filter, state_of, view_from_state};
 use super::wire::{
-    Dir, Kind, KindConfig, MirrorConfig, MirrorOp, PlOp, WireError, config_doc, ops_doc, read_config, read_ops, read_state, state_doc,
+    Dir, Kind, KindConfig, MirrorConfig, MirrorOp, MirrorState, PlOp, WireError, config_doc, ops_doc, read_config, read_ops, read_state, state_doc,
 };
 use crate::Library;
+use crate::playlist_covers::CoverSet;
 use crate::identity::{SongIndex, fold};
 use crate::link::crypto::{Envelope, PART_BYTES, data_key, open, open_parts, place, seal, seal_parts};
 use crate::link::transport::{Refused, SyncClient, SyncError, SyncRequest};
@@ -60,6 +62,10 @@ pub const WORD: &str = "computer";
 const OWN_PLAYS_MAX: usize = 50_000;
 const LOG_PAGES: usize = 1_000;
 const NO_DEVICE: &str = "d_00000000";
+
+// The covers' part of a run (sync-v1 §12): see the file.
+#[path = "engine_covers.rs"]
+mod covers_run;
 
 pub const OFFLINE: &str = "Can't reach your other devices right now. Mirroring tries again shortly.";
 pub const UNFINISHED: &str = "Mirroring didn't finish. It tries again shortly.";
@@ -191,11 +197,14 @@ pub struct Engine {
     pub mint: fn() -> String,
     /// The most one pushed batch may seal to (a test seam).
     pub part_bytes: usize,
+    /// Covers that couldn't be fetched or opened (gone, or not what their record says): not asked for again until this program
+    /// starts again.
+    missing: HashSet<String>,
 }
 
 impl Default for Engine {
     fn default() -> Engine {
-        Engine { saved: Saved::default(), mint: mint_mirror_id, part_bytes: PART_BYTES }
+        Engine { saved: Saved::default(), mint: mint_mirror_id, part_bytes: PART_BYTES, missing: HashSet::new() }
     }
 }
 
@@ -333,6 +342,9 @@ struct Run<'a, H: Host> {
     saved: &'a mut Saved,
     mint: fn() -> String,
     part_bytes: usize,
+    missing: &'a mut HashSet<String>,
+    /// The cover records this run's push says, by playlist: the base moves to each once the batch holding it is in.
+    cover_sent: BTreeMap<String, CoverBase>,
     r: Record,
     info: Value,
     cfg: MirrorConfig,
@@ -347,6 +359,7 @@ impl<'a, H: Host> Run<'a, H> {
     /// Reads the saved state and the space. None: the space has no account.
     fn open(e: &'a mut Engine, client: &'a SyncClient, m: &'a Member, h: &'a mut H) -> R<Option<Run<'a, H>>> {
         let saved = &mut e.saved;
+        let missing = &mut e.missing;
         let kept = h.lib(&mut |l| l.mirror_load(saved))?;
         let r = match kept {
             Some(r) if r.space_id == m.space_id => r,
@@ -366,6 +379,8 @@ impl<'a, H: Host> Run<'a, H> {
             saved,
             mint: e.mint,
             part_bytes: e.part_bytes,
+            missing,
+            cover_sent: BTreeMap::new(),
             r,
             info: Value::Null,
             cfg: MirrorConfig::off(Hlc(0, 0, NO_DEVICE.into())),
@@ -406,6 +421,7 @@ impl<'a, H: Host> Run<'a, H> {
         self.account_defaults()?;
         self.join()?;
         self.mirror_new_ones()?;
+        self.reconcile_covers()?;
         self.save()?;
         // After a key change the service takes no batch before a snapshot under the new key: that first, then the push.
         if self.info["compactDue"].as_bool() == Some(true) {
@@ -414,6 +430,11 @@ impl<'a, H: Host> Run<'a, H> {
         self.push()?;
         self.save()?;
         self.compact_if_due()?;
+        // A cover problem never fails the run: it ends here with what went before it done.
+        match self.delete_dead_covers() {
+            Err(stop) if !covers_run::stops(&stop) => {}
+            other => other?,
+        }
         Ok(())
     }
 
@@ -579,6 +600,7 @@ impl<'a, H: Host> Run<'a, H> {
         // A playlist no longer mirrored: its base goes; every copy stays where it is.
         self.r.base_playlists.retain(|id, _| cfg.ids.contains(id));
         self.r.past_playlists.retain(|id, _| cfg.ids.contains(id));
+        self.r.covers.base.retain(|id, _| cfg.ids.contains(id));
         self.r.config = Some(cfg.clone());
         self.cfg = cfg;
         Ok(())
@@ -750,6 +772,7 @@ impl<'a, H: Host> Run<'a, H> {
             self.r.map.remove(mid);
             self.r.base_playlists.remove(mid);
             self.r.past_playlists.remove(mid);
+            self.r.covers.base.remove(mid);
             self.r.everywhere.remove(mid);
         }
     }
@@ -812,6 +835,11 @@ impl<'a, H: Host> Run<'a, H> {
                 self.read_snapshot(&snap)?;
                 self.save()?;
             }
+        }
+        // A record saved before covers read the log past `plCover` ops without keeping them: once, for them alone (sync-v1 §12.4).
+        if self.r.covers.upto < self.r.seen {
+            self.catch_up_covers()?;
+            self.save()?;
         }
         // Saved after each page applied whole (its writes to the library are done), and up to an entry that stops a page before
         // anything of it is applied (a key to settle, a newer format): a run that stops later keeps them, so a change the
@@ -902,7 +930,16 @@ impl<'a, H: Host> Run<'a, H> {
                 }
             }
             let from_phone = self.is_phone(&device);
+            let was_deleted: Vec<String> = ops
+                .iter()
+                .filter_map(|o| match o {
+                    MirrorOp::Pl(p) if self.r.view.playlists.get(&p.id).is_some_and(|v| v.items.is_none()) => Some(p.id.clone()),
+                    _ => None,
+                })
+                .collect();
             self.r.view = super::view::apply_batch(&self.r.view, &device, e.seq, &ops, from_phone);
+            self.come_back(&was_deleted);
+            self.cover_ops(e.seq, &ops);
             if device != self.me() {
                 self.apply_to_library(&device, &ops, from_phone, false)?;
             } else if !sent_here {
@@ -910,6 +947,10 @@ impl<'a, H: Host> Run<'a, H> {
                 // the batch landed. Taken as anyone's, so the library catches up with what it had sent, and nothing goes twice.
                 self.apply_to_library(&device, &ops, from_phone, true)?;
             }
+        }
+        // Covers kept up to here only when they were up to the entry before: a catch-up cut short reads on from where it got to.
+        if self.r.covers.upto >= self.r.seen {
+            self.r.covers.upto = self.r.covers.upto.max(e.seq);
         }
         self.r.seen = e.seq;
         Ok(())
@@ -947,7 +988,11 @@ impl<'a, H: Host> Run<'a, H> {
         if st.upto_seq != upto {
             return Err(Stop::Offline(UNFINISHED.into()));
         }
+        let was_deleted: Vec<String> = self.r.view.playlists.iter().filter(|(_, v)| v.items.is_none()).map(|(id, _)| id.to_string()).collect();
         self.r.view = view_from_state(&st);
+        self.come_back(&was_deleted);
+        self.snapshot_covers(&st);
+        self.r.covers.upto = st.upto_seq;
         let me = self.me().to_string();
         if self.joined_now(Kind::Likes) && applies(self.cfg.likes.dir) && st.upto_seq > self.cfg.likes.since {
             let ops: Vec<(MSong, bool, Hlc)> = st.likes.iter().map(|l| (l.s.clone(), l.on, l.at.clone())).collect();
@@ -1214,6 +1259,7 @@ impl<'a, H: Host> Run<'a, H> {
                 None => {
                     self.r.base_playlists.remove(&op.id);
                     self.r.past_playlists.remove(&op.id);
+                    self.r.covers.base.remove(&op.id);
                 }
                 Some(nb) => {
                     let next = BasePl { name: nb.name, items: nb.items, follow: nb.follow, ro: nb.ro, at: nb.at, hash: hash.to_string() };
@@ -1516,6 +1562,7 @@ impl<'a, H: Host> Run<'a, H> {
         // Joined again (turned off and on): the old base describes another time, so it goes.
         self.r.base_playlists.clear();
         self.r.past_playlists.clear();
+        self.r.covers.base.clear(); // and covers: the first sync's rule again (sync-v1 §12.5)
         let ids = self.cfg.ids.clone();
         let mut arriving: Vec<(PlOp, String)> = Vec::new();
         for (id, vp) in view.playlists.iter() {
@@ -1651,6 +1698,10 @@ impl<'a, H: Host> Run<'a, H> {
                 }
             }
         }
+        // Covers (sync-v1 §12.5) and the echo (§12.4): fenced, so a cover problem never stalls the rest of the push.
+        let (cover_ops, cover_bases, echoed) = self.push_covers(&at)?;
+        ops.extend(cover_ops);
+        self.cover_sent = cover_bases;
         let marks: Vec<(Kind, i64)> =
             self.r.marks.iter().filter(|(k, s)| self.cfg.of(*k).dir != Dir::Off && self.cfg.of(*k).since == *s).cloned().collect();
         ops.extend(marks.iter().map(|(kind, since)| MirrorOp::Joined { kind: *kind, since: *since }));
@@ -1669,7 +1720,11 @@ impl<'a, H: Host> Run<'a, H> {
             }
             self.send(&ops, &pl_bases)?;
             self.r.last_push_at = self.h.now();
+            if echoed > 0 {
+                self.r.covers.snap = self.r.covers.snap.max(echoed);
+            }
         }
+        self.cover_sent.clear();
         // An allowance covers this push only.
         self.allow_removals = false;
         // The plays base keeps only own plays still here, then its floor moves up (the oldest fall off it).
@@ -1768,6 +1823,7 @@ impl<'a, H: Host> Run<'a, H> {
                     }
                 }
                 MirrorOp::Joined { kind, since } => self.r.marks.retain(|(k, s)| !(k == kind && s == since)),
+                MirrorOp::Cover(c) => self.cover_landed(c),
                 MirrorOp::Like { .. } => {}
             }
         }
@@ -1808,7 +1864,9 @@ impl<'a, H: Host> Run<'a, H> {
                 return Err(Stop::CantCompact);
             }
             let key = self.data_key(self.m.epoch).ok_or(Stop::Settle)?;
-            let st = state_of(&since_filter(&self.r.view, &self.cfg), upto);
+            let mut st = state_of(&since_filter(&self.r.view, &self.cfg), upto);
+            // Always the list, even empty: a snapshot without one says "written before covers" (sync-v1 §12.3).
+            st.covers = Some(self.snapshot_cover_list());
             let envs = seal_parts(&key, self.sid(), self.m.epoch, |i, n| place::snapshot(upto, i, n), &state_doc(&st), PART_BYTES)
                 .map_err(|_| Stop::Api(Refused { status: 413, code: "space_full".into(), message: String::new(), body: Value::Null, retry_after: None }))?;
             let count = envs.len();
@@ -1836,6 +1894,7 @@ impl<'a, H: Host> Run<'a, H> {
             }
             self.r.snap_upto = upto;
             self.r.snap_epoch = self.r.snap_epoch.max(self.m.epoch);
+            self.r.covers.snap = self.r.covers.snap.max(upto);
             self.r.log_bytes = 0;
             self.info["compactDue"] = json!(false);
             self.info["snapshot"] = json!({ "uptoSeq": upto, "parts": count, "epoch": self.m.epoch });

@@ -817,6 +817,7 @@ function syncPlaylists(rows: core.PlaylistRow[], force: number[] = []): Promise<
 					if (r.download) p.download = true;
 					if (r.folder) p.folder = r.folder;
 					if (r.external_id) p.external = r.external_id;
+					if (r.cover) p.cover = core.playlistCoverUrl(r.id, r.cover);
 					return p;
 				})
 			);
@@ -1013,6 +1014,7 @@ const library: LibraryAPI = {
 		}),
 	setPlaylistRules: (id, rules) => change(async () => took(await core.setPlaylistRules(pid(id), rules), [pid(id)])),
 	renamePlaylist: (id, name) => quiet(change(async () => took(await core.renamePlaylist(pid(id), name.trim())))),
+	setPlaylistCover: (id, jpeg) => change(async () => took(await core.setPlaylistCover(pid(id), jpeg))),
 	deletePlaylist: (id) => change(async () => took(await core.deletePlaylist(pid(id)))),
 	keepSongs: (items) =>
 		change(async () => {

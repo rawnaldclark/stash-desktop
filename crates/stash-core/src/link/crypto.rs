@@ -240,6 +240,10 @@ pub mod place {
     pub fn remote_cmd(from: &str, to: &str) -> String {
         format!("remote-cmd:{from}:{to}")
     }
+    /// A playlist cover (§12.1): epoch 0, under the cover's own key.
+    pub fn cover(cid: &str) -> String {
+        format!("cover:{cid}")
+    }
     /// One part of the snapshot after log entry `upto_seq`.
     pub fn snapshot(upto_seq: i64, part: usize, count: usize) -> String {
         format!("snapshot:{upto_seq}:{part}/{count}")
@@ -336,6 +340,37 @@ pub fn open(key: &[u8], space_id: &str, place: &str, env: &Envelope) -> Result<V
     let plain = open_raw(key, space_id, place, env)?;
     let text = std::str::from_utf8(&plain).map_err(|_| CryptoError("bad plaintext"))?;
     serde_json::from_str(text).map_err(|_| CryptoError("bad plaintext"))
+}
+
+// ------------------------------------------------------------------------------------------------ playlist covers (§12.1)
+
+/// A cover's picture sealed with the nonce given: AES-256-GCM under the cover's own key, AAD `stash-sync/1|<spaceId>|0|cover:<cid>`,
+/// the plaintext the JPEG's bytes as they are (no gzip, no JSON: the one exception to §3.2). Epoch 0: the key travels only inside the
+/// mirror's sealed documents, so a key change leaves covers as they are. The golden tests' entry; app code calls [seal_cover].
+pub fn seal_cover_with(k: &[u8], space_id: &str, cid: &str, jpeg: &[u8], nonce: &[u8]) -> Result<Envelope> {
+    let c = aes_seal(k, nonce, &aad(space_id, 0, &place::cover(cid)), jpeg)?;
+    Ok(Envelope { e: 0, n: b64u(nonce), c: b64u(&c), p: None })
+}
+
+/// [seal_cover_with] under a fresh random nonce.
+pub fn seal_cover(k: &[u8], space_id: &str, cid: &str, jpeg: &[u8]) -> Result<Envelope> {
+    seal_cover_with(k, space_id, cid, jpeg, &random_bytes(NONCE_BYTES))
+}
+
+/// Opens a sealed cover: the JPEG's bytes. Only epoch 0 (a cover is never under a space key) and no `p`, only the cover `cid` of
+/// `space_id`.
+pub fn open_cover(k: &[u8], space_id: &str, cid: &str, env: &Envelope) -> Result<Vec<u8>> {
+    if env.e != 0 || env.p.is_some() {
+        return Err(CryptoError("bad envelope"));
+    }
+    let n = unb64(&env.n).map_err(|_| CryptoError("bad envelope"))?;
+    let c = unb64(&env.c).map_err(|_| CryptoError("bad envelope"))?;
+    aes_open(k, &n, &aad(space_id, 0, &place::cover(cid)), &c)
+}
+
+/// A cover id (sync-v1 §12.1): `c_` + 16 random bytes, base64url (22 characters).
+pub fn mint_cover_id() -> String {
+    format!("c_{}", b64u(&random_bytes(16)))
 }
 
 /// A device token's server-side form: base64url(SHA-256(the token's bytes)).

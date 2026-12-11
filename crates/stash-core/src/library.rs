@@ -159,6 +159,10 @@ pub struct PlaylistRow {
     /// The folder it is in (`folders.rs`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<i64>,
+    /// Its own cover picture, when it has one (`playlist_covers.rs`): the picture's hash, which changes with the picture, so a
+    /// window knows to ask for it again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
 }
 
 /// What the library knows a song by, for asking an add-on for it.
@@ -755,7 +759,8 @@ impl Library {
             "SELECT p.id, p.name, (SELECT COUNT(*) FROM playlist_items i WHERE i.playlist_id = p.id),
                     p.follow_id IS NOT NULL OR p.source_list IS NOT NULL,
                     p.external_id, p.created_at_ms, p.updated_at_ms, p.rules, p.download, p.folder_id,
-                    p.source_list, p.source_checked_ms
+                    p.source_list, p.source_checked_ms,
+                    (SELECT c.sha FROM playlist_covers c WHERE c.playlist_id = p.id)
              FROM playlists p ORDER BY p.position, p.id",
         )?;
         let mut rows = stmt
@@ -776,6 +781,7 @@ impl Library {
                     folder: r.get(9)?,
                     follows: r.get(10)?,
                     follows_checked_ms: r.get(11)?,
+                    cover: r.get(12)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
