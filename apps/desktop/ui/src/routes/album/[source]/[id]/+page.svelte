@@ -10,7 +10,7 @@
 	import Icon from '../../../../lib/ui/Icon.svelte';
 	import TrackRow from '../../../../lib/ui/TrackRow.svelte';
 	import type { PickList } from '../../../../lib/ui/pick.svelte';
-	import { discHeads, partialNote, songNumber } from '../../../../lib/desktop/album-discs';
+	import { discHeads, failureWords, partialNote, songNumber } from '../../../../lib/desktop/album-discs';
 	import { songs, totalLength } from '../../../../lib/ui/format';
 	import { L, ui } from '../../../../lib/ui/state.svelte';
 
@@ -37,7 +37,7 @@
 			(e) => {
 				if (mine !== seq) return;
 				status = e instanceof Refused && e.status === 404 ? 'missing' : 'failed';
-				why = e instanceof Refused && e.status !== 404 ? e.message : '';
+				why = e instanceof Refused ? failureWords(s, e.status, e.message) : '';
 			}
 		);
 	}
@@ -213,7 +213,7 @@
 		{#if items.length}
 			<div class="trk-list">
 				{#each items as it, i (it.key + i)}
-					{#if heads[i]}<p class="disc-head">Disc {heads[i]}</p>{/if}
+					{#if heads[i]}<h3 class="disc-head">Disc {heads[i]}</h3>{/if}
 					<TrackRow item={it} num={songNumber(album.tracks[i]?.trackNumber, i)} cover={isPlaylist} album={isPlaylist} {pick} at={i} onplay={() => play(i)} />
 				{/each}
 			</div>

@@ -607,7 +607,6 @@ pub(crate) fn page_trouble(e: &stash_core::addons::AddonError, what: &str) -> (u
         None => " Try again in a moment.".to_string(),
     };
     match e.code {
-        Code::BadRequest if e.who.is_none() && e.message == "that is not an id" => (400, format!("That is not a Tidal {what} id.")),
         Code::NotFound => (404, format!("Tidal does not have that {what}.")),
         Code::RegionUnavailable => (451, format!("That {what} is not available in your region.")),
         Code::RateLimited | Code::QuotaExceeded => (503, format!("Tidal is busy right now.{}", wait(e.retry_after))),
@@ -626,6 +625,9 @@ fn capitalised(s: &str) -> String {
     }
 }
 
+/// The status for "Stash's Tidal is not added, or is switched off": not 404, which is for an album that is not there.
+pub(crate) const NOT_READY: u16 = 424;
+
 /// Stash's Tidal as an add-on ready to be asked, or the words for why it is not (not added, switched off, offline).
 pub(crate) fn asked(state: &State) -> std::result::Result<Arc<crate::serve::Loaded>, (u16, String)> {
     if offline(state) {
@@ -633,8 +635,8 @@ pub(crate) fn asked(state: &State) -> std::result::Result<Arc<crate::serve::Load
     }
     let found = state.addons.read().unwrap().iter().find(|a| a.stored.id == ID).cloned();
     match found {
-        None => Err((404, "Add Stash's Tidal in Settings, Add-ons, to open Tidal links.".to_string())),
-        Some(a) if !a.stored.enabled => Err((404, "Stash's Tidal is switched off: switch it on in Settings, Add-ons.".to_string())),
+        None => Err((NOT_READY, "Stash's Tidal is not added: add it in Settings, Add-ons.".to_string())),
+        Some(a) if !a.stored.enabled => Err((NOT_READY, "Stash's Tidal is switched off: switch it on in Settings, Add-ons.".to_string())),
         Some(a) if a.usable().is_none() => Err((503, format!("{NOT_AT_HAND}."))),
         Some(a) => Ok(a),
     }
@@ -644,6 +646,9 @@ pub(crate) fn asked(state: &State) -> std::result::Result<Arc<crate::serve::Load
 pub(crate) fn album_reply(state: &State, addon: &str, id: &str) -> Reply {
     if addon != ID {
         return refuse(404, "That add-on has no album pages.");
+    }
+    if !stash_core::links::tidal_ref(id) {
+        return refuse(400, "That is not a Tidal album id.");
     }
     let loaded = match asked(state) {
         Ok(found) => found,

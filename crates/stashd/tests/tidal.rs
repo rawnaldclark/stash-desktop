@@ -285,6 +285,8 @@ impl Servers {
                             }),
                             vec![],
                         ),
+                        "album/td:429" => answer(429, json!({ "error": { "code": "rate_limited", "message": "busy", "retryAfter": 90 } }), vec![("Retry-After", "90".to_string())]),
+                        "album/td:503" => answer(503, json!({ "error": { "code": "unavailable", "message": "busy" } }), vec![("Retry-After", "7".to_string())]),
                         "album/td:451" => answer(451, json!({ "error": { "code": "region_unavailable", "message": "" } }), vec![]),
                         "album/td:502" => answer(502, json!({ "error": { "code": "unavailable", "message": "unreadable", "retryAfter": 30 } }), vec![]),
                         "track/td:71" => answer(
@@ -775,18 +777,21 @@ fn a_tidal_link_opens_the_album_page_of_stash_s_tidal() {
     let (client, dir) = core("links", Some(&servers), None, None);
     // Not added yet: words, and nothing asked of Tidal.
     let (status, said) = read_link(&client, "https://tidal.com/album/7");
-    assert_eq!(status, 404, "{said}");
-    assert!(said["error"]["message"].as_str().unwrap().contains("Add Stash's Tidal"), "{said}");
+    assert_eq!(status, 424, "{said}");
+    assert!(said["error"]["message"].as_str().unwrap().contains("not added"), "{said}");
+    assert_eq!(client.get("/api/addons/album?addon=stash.tidal&id=td%3A7").0, 424);
     add(&client);
     servers.seen.lock().unwrap().paths.clear();
 
     // An album link, a song on an album, and a song alone.
     let (status, opened) = read_link(&client, "https://listen.tidal.com/browse/album/7/u");
-    assert_eq!((status, opened.clone()), (200, json!({ "kind": "open", "source": "stash.tidal", "album": "td:7", "track": null })));
+    assert_eq!((status, opened.clone()), (200, json!({ "kind": "open", "source": "stash.tidal", "album": "td:7" })));
     let (_, opened) = read_link(&client, "https://tidal.com/album/7/track/71");
-    assert_eq!((opened["album"].clone(), opened["track"].clone()), (json!("td:7"), json!("td:71")));
+    assert_eq!((opened["album"].clone(), opened.get("track").cloned()), (json!("td:7"), None));
     let (_, opened) = read_link(&client, "https://tidal.com/track/71");
-    assert_eq!((opened["album"].clone(), opened["track"].clone()), (json!("td:7"), json!("td:71")));
+    assert_eq!(opened["album"], json!("td:7"));
+    let (_, opened) = read_link(&client, "https://tidal.com/album/1989/7");
+    assert_eq!(opened["album"], json!("td:7"));
     let (status, said) = read_link(&client, "https://tidal.com/track/99");
     assert_eq!(status, 404, "{said}");
     assert!(said["error"]["message"].as_str().unwrap().contains("no album"), "{said}");
@@ -822,7 +827,43 @@ fn a_tidal_link_opens_the_album_page_of_stash_s_tidal() {
     assert!(said["error"]["message"].as_str().unwrap().contains("Try again in 30 seconds"), "{said}");
     let (status, said) = client.get("/api/addons/album?addon=stash.tidal&id=td%3A5");
     assert_eq!(status, 404, "{said}");
-    assert_eq!(client.get("/api/addons/album?addon=stash.tidal&id=..%2Fx").0, 400);
+    for bad in ["..%2Fx", "..", ".", "td%3A..", "td%3A01", "td%3A7%2F..%2F..", "7"] {
+        let (status, said) = client.get(&format!("/api/addons/album?addon=stash.tidal&id={bad}"));
+        assert_eq!(status, 400, "{bad}: {said}");
+    }
+    // Busy: Tidal's own wait, in words (a 429 and a 503 are both "busy").
+    let (status, said) = client.get("/api/addons/album?addon=stash.tidal&id=td%3A429");
+    assert_eq!(status, 503, "{said}");
+    assert!(said["error"]["message"].as_str().unwrap().contains("Try again in 2 minutes"), "{said}");
+    let (status, said) = client.get("/api/addons/album?addon=stash.tidal&id=td%3A503");
+    assert_eq!(status, 502, "{said}");
+    assert!(said["error"]["message"].as_str().unwrap().contains("Try again in 7 seconds"), "{said}");
+    // Another add-on has no album pages here.
+    assert_eq!(client.get("/api/addons/album?addon=youtube&id=td%3A7").0, 404);
+    assert_eq!(client.get("/api/addons/album?id=td%3A7").0, 404);
+
+    // Switched off: its own status and words (not "that album is not there"), and nothing asked.
+    client.post("/api/addons/enabled", json!({ "id": "stash.tidal", "enabled": false }));
+    servers.seen.lock().unwrap().paths.clear();
+    let (status, said) = client.get("/api/addons/album?addon=stash.tidal&id=td%3A7");
+    assert_eq!(status, 424, "{said}");
+    assert!(said["error"]["message"].as_str().unwrap().contains("switched off"), "{said}");
+    let (status, said) = read_link(&client, "https://tidal.com/album/7");
+    assert_eq!(status, 424, "{said}");
+    let (status, _) = read_link(&client, "https://tidal.com/track/71");
+    assert_eq!(status, 424);
+    client.post("/api/addons/enabled", json!({ "id": "stash.tidal", "enabled": true }));
+
+    // Offline: 409, and not one request to the add-on.
+    client.post("/api/offline", json!({ "offline": true }));
+    servers.seen.lock().unwrap().paths.clear();
+    for link in ["https://tidal.com/album/7", "https://tidal.com/track/71"] {
+        let (status, said) = read_link(&client, link);
+        assert_eq!(status, 409, "{said}");
+    }
+    assert_eq!(client.get("/api/addons/album?addon=stash.tidal&id=td%3A7").0, 409);
+    assert!(servers.seen.lock().unwrap().paths.is_empty(), "{:?}", servers.seen.lock().unwrap().paths);
+    client.post("/api/offline", json!({ "offline": false }));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

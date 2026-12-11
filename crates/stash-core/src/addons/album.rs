@@ -12,8 +12,6 @@ use super::{Addon, AddonError, Artwork, Code, Dialect, Result, Track, get_json, 
 
 /// The most songs of one album read.
 pub const ALBUM_TRACKS_CAP: usize = 200;
-/// The longest id asked for.
-const ID_CAP: usize = 64;
 const TEXT_CAP: usize = 300;
 
 /// A song of an album page: the add-on's track, and where it sits.
@@ -118,6 +116,7 @@ pub fn album_from(body: &Value, art_ok: &dyn Fn(&str) -> bool) -> Result<AlbumPa
         .and_then(Value::as_array)
         .map(|list| list.iter().filter_map(AlbumTrack::read).collect())
         .unwrap_or_default();
+    let received = tracks.len();
     tracks.truncate(ALBUM_TRACKS_CAP);
     for t in &mut tracks {
         t.track.artwork.retain(|a| art_ok(&a.url));
@@ -135,10 +134,11 @@ pub fn album_from(body: &Value, art_ok: &dyn Fn(&str) -> bool) -> Result<AlbumPa
     }
     let discs = tracks.iter().filter_map(|t| t.volume).max().unwrap_or(1);
     let track_count = count(body, "trackCount");
-    let complete = body
-        .get("complete")
-        .and_then(Value::as_bool)
-        .unwrap_or_else(|| track_count.is_none_or(|n| n as usize <= tracks.len()));
+    // Whole only when the add-on says so AND nothing was cut here AND the count (when given) is met: a missing flag,
+    // more than the cap, or a count above what is shown all mean only the first songs are here.
+    let complete = body.get("complete").and_then(Value::as_bool) == Some(true)
+        && received <= ALBUM_TRACKS_CAP
+        && track_count.is_none_or(|n| n as usize <= tracks.len());
     Ok(AlbumPage {
         id,
         title: text(body, "title").unwrap_or_else(|| "Album".to_string()),
@@ -157,14 +157,9 @@ pub fn album_from(body: &Value, art_ok: &dyn Fn(&str) -> bool) -> Result<AlbumPa
     })
 }
 
-/// An id fit to sit in an add-on's address: letters, digits and `:_-.`.
+/// An id fit to be asked for: Tidal's own (`td:` and 1 to 10 digits, no leading zero). Nothing else is put in an address.
 fn askable(id: &str) -> Result<()> {
-    if id.is_empty()
-        || id.len() > ID_CAP
-        || !id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || ":_-.".contains(c))
-    {
+    if !crate::links::tidal_ref(id) {
         return Err(AddonError::host(Code::BadRequest, "that is not an id"));
     }
     Ok(())
@@ -179,8 +174,13 @@ impl Addon {
                 format!("{} has no {what} pages", self.manifest.name),
             ));
         }
-        Url::parse(&format!("{}/{what}/{id}", self.base))
-            .map_err(|e| AddonError::invalid(e.to_string()))
+        let mut url = Url::parse(&format!("{}/{what}/", self.base))
+            .map_err(|e| AddonError::invalid(e.to_string()))?;
+        url.path_segments_mut()
+            .map_err(|_| AddonError::invalid("the add-on's address has no path"))?
+            .pop_if_empty()
+            .push(id);
+        Ok(url)
     }
 
     /// An album of the add-on's by its id (`td:58990523`), with its songs. The add-on is asked whether or not its
@@ -251,10 +251,25 @@ mod tests {
         let page = album_from(&body, &any).unwrap();
         assert!(!page.complete);
         assert_eq!(page.track_count, Some(250));
-        // Without the flag, fewer songs than the count is the same thing.
+        // Without the flag it is partial too, even when the count is met; and a flag that says whole does not outvote the count.
         let mut body = body;
         body.as_object_mut().unwrap().remove("complete");
+        body["trackCount"] = json!(2);
         assert!(!album_from(&body, &any).unwrap().complete);
+        body["complete"] = json!(true);
+        assert!(album_from(&body, &any).unwrap().complete);
+        body["trackCount"] = json!(9);
+        assert!(!album_from(&body, &any).unwrap().complete);
+    }
+
+    #[test]
+    fn more_than_the_cap_is_cut_and_not_complete() {
+        let tracks: Vec<Value> = (0..ALBUM_TRACKS_CAP + 5)
+            .map(|n| json!({ "id": format!("td:{}", n + 1), "title": "S", "artist": "A" }))
+            .collect();
+        let body = json!({ "id": "td:9", "title": "Long", "artist": "A", "complete": true, "tracks": tracks });
+        let page = album_from(&body, &any).unwrap();
+        assert_eq!((page.tracks.len(), page.complete), (ALBUM_TRACKS_CAP, false));
     }
 
     #[test]
@@ -268,7 +283,8 @@ mod tests {
             page.tracks[0].track.art(),
             Some("https://img.example/a.jpg")
         );
-        assert_eq!((page.volume_count, page.complete), (1, true));
+        // No `complete` in the answer: only the first songs are taken to be here.
+        assert_eq!((page.volume_count, page.complete), (1, false));
         assert_eq!(page.tracks[0].number, None);
     }
 
@@ -286,7 +302,11 @@ mod tests {
     #[test]
     fn only_plain_ids_are_asked_for() {
         assert!(askable("td:58990523").is_ok());
-        for bad in ["", "td/1", "td:1?x=2", "../x", "td 1", &"1".repeat(65)] {
+        assert!(askable("td:1").is_ok() && askable("td:1234567890").is_ok());
+        for bad in [
+            "", "td/1", "td:1?x=2", "../x", "td 1", "..", ".", "td:..", "td:0", "td:01", "td:", "td:12345678901",
+            "1", "tx:1", "td:1/../2", "td:1%2f", &"1".repeat(65),
+        ] {
             assert!(askable(bad).is_err(), "{bad}");
         }
     }

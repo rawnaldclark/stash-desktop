@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { discHeads, partialNote, songNumber } from './album-discs';
+import { discHeads, failureWords, partialNote, songNumber } from './album-discs';
 
 describe('discHeads', () => {
 	it('heads nothing on a one-disc album, whatever the songs say', () => {
@@ -23,6 +23,19 @@ describe('songNumber', () => {
 		expect(songNumber(3, 0)).toBe(3);
 		expect(songNumber(undefined, 4)).toBe(5);
 		expect(songNumber(0, 1)).toBe(2);
+	});
+});
+
+describe('failureWords', () => {
+	it('shows the core words for Tidal, except for an album that is not there', () => {
+		expect(failureWords('stash.tidal', 451, 'That album is not available in your region.')).toBe('That album is not available in your region.');
+		expect(failureWords('stash.tidal', 424, "Stash's Tidal is switched off.")).toBe("Stash's Tidal is switched off.");
+		expect(failureWords('stash.tidal', 404, 'Tidal does not have that album.')).toBe('');
+	});
+	it('keeps the usual line for every other source, whatever the error says', () => {
+		expect(failureWords('youtube', 500, 'thread panicked at src/youtube.rs:12: called `Result::unwrap()`')).toBe('');
+		expect(failureWords('library', 502, 'x')).toBe('');
+		expect(failureWords('stash.tidal', undefined, 'x')).toBe('');
 	});
 });
 

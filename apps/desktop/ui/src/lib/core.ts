@@ -338,8 +338,8 @@ export const createPlaylist = (name: string) => post<Changed>('/api/playlists', 
 export const followTube = (id: string) => post<Changed & { changed?: boolean }>('/api/youtube/follow', { id });
 /** A pasted Spotify or YouTube Music link, read: what it is and its songs. Nothing is changed. */
 export type LinkSong = { title: string; artist: string; album: string | null; duration_ms: number | null; art: string | null };
-/** A Tidal link: it opens an album page (`album` is the id the source's album page takes; `track` the song the link named). */
-export type LinkOpen = { kind: 'open'; source: string; album: string; track: string | null };
+/** A Tidal link: it opens an album page (`album` is the id the source's album page takes). */
+export type LinkOpen = { kind: 'open'; source: string; album: string };
 export type LinkRead = { kind: 'playlist' | 'album' | 'song'; name: string; byline: string | null; cover: string | null; service: string; partial: boolean; songs: LinkSong[] };
 export const readLink = (text: string) => post<LinkRead | LinkOpen>('/api/links/read', { text });
 /** Brings a pasted link into the library (a playlist or album becomes a playlist) and, with `download`, onto the downloads list. */

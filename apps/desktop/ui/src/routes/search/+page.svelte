@@ -141,13 +141,13 @@
 				{#if pasting}
 					<form class="lk-form" onsubmit={(e) => { e.preventDefault(); openLink(pasted); }}>
 						<span class="rs-pic"><Icon name="link" /></span>
-						<input bind:this={pasteBox} bind:value={pasted} class="lk-input" type="url" placeholder="Paste a Spotify or YouTube Music link" aria-label="A link to a playlist, an album or a song" onkeydown={(e) => { if (e.key === 'Escape') { pasting = false; pasted = ''; } }} />
+						<input bind:this={pasteBox} bind:value={pasted} class="lk-input" type="url" placeholder="Paste a Spotify, YouTube Music or Tidal link" aria-label="A link to a playlist, an album or a song" onkeydown={(e) => { if (e.key === 'Escape') { pasting = false; pasted = ''; } }} />
 						<button type="submit" class="btn" disabled={!pasted.trim()}>Open</button>
 					</form>
 				{:else}
 					<button type="button" class="rs-main lk-open" onclick={startPasting}>
 						<span class="rs-pic"><Icon name="link" /></span>
-						<span class="rs-txt"><b>Links</b><i>Paste a Spotify or YouTube Music link to add or download a playlist, an album or a song</i></span>
+						<span class="rs-txt"><b>Links</b><i>Paste a Spotify or YouTube Music link to add or download a playlist, an album or a song, or a Tidal link to open an album</i></span>
 					</button>
 				{/if}
 			</div>

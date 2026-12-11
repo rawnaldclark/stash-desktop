@@ -15,6 +15,14 @@ export function discHeads(volumes: (number | undefined)[], volumeCount: number |
 	});
 }
 
+/**
+ * The words a failed album page may show besides its usual line: only Tidal's, which the core wrote for the listener (not
+ * in your region, busy, not added). Any other source's failure keeps the usual line, never a raw error.
+ */
+export function failureWords(sourceId: string, status: number | undefined, message: string): string {
+	return sourceId === 'stash.tidal' && status !== undefined && status !== 404 && status < 600 && message.length <= 300 ? message : '';
+}
+
 /** The number a song shows on an album page: its own number on its disc, else its place in the list. */
 export const songNumber = (trackNumber: number | undefined, at: number): number => (trackNumber && trackNumber >= 1 ? trackNumber : at + 1);
 

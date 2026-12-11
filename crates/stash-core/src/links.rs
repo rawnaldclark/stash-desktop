@@ -53,6 +53,11 @@ pub fn tidal_id(id: &str) -> bool {
     (1..=10).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()) && !id.starts_with('0')
 }
 
+/// A Tidal add-on id (`td:` and a Tidal id's digits): the only id its album and song pages are asked for.
+pub fn tidal_ref(id: &str) -> bool {
+    id.strip_prefix("td:").is_some_and(tidal_id)
+}
+
 /// A locale segment of a Tidal address: `xx` or `xx-yy`.
 fn tidal_locale(seg: &str) -> bool {
     let b = seg.as_bytes();
@@ -87,7 +92,8 @@ fn tidal(segments: &[&str]) -> Option<MusicLink> {
         "album" => {
             let before = rest.iter().position(|s| *s == "track").unwrap_or(rest.len());
             let digits = |s: &&&str| s.bytes().all(|b| b.is_ascii_digit());
-            let album = rest[..before].iter().find(digits).copied();
+            // The album is the LAST all-digit segment before any `track` (`album/1989/58990523` is 58990523).
+            let album = rest[..before].iter().rfind(digits).copied();
             match (album, track_in(rest)) {
                 (Some(id), track) if tidal_id(id) && track.as_deref().is_none_or(tidal_id) => {
                     Some(MusicLink::TidalAlbum { id: id.to_string(), track })
@@ -430,6 +436,35 @@ mod tests {
             assert_eq!(parse(url), album("58990523", None), "{url}");
         }
         assert_eq!(find("Listen to this: https://tidal.com/browse/album/58990523/u."), album("58990523", None));
+    }
+
+    #[test]
+    fn the_album_is_the_last_number_before_the_song() {
+        for url in [
+            "https://tidal.com/album/1989/58990523",
+            "https://tidal.com/album/1989/58990523/u",
+            "https://tidal.com/album/the-1975/2020/58990523",
+        ] {
+            assert_eq!(parse(url), album("58990523", None), "{url}");
+        }
+        assert_eq!(parse("https://tidal.com/album/1989/58990523/track/77"), album("58990523", Some("77")));
+        assert_eq!(parse("https://tidal.com/album/58990523"), album("58990523", None));
+        // The last number must itself be a Tidal id: no falling back to an earlier one.
+        assert_eq!(parse("https://tidal.com/album/1989/012"), None);
+        assert!(tidal_ref("td:58990523") && !tidal_ref("td:0") && !tidal_ref("td:..") && !tidal_ref("58990523") && !tidal_ref("td:123/4"));
+    }
+
+    #[test]
+    fn only_tidal_s_own_hosts_are_tidal() {
+        for url in [
+            "https://tidal.com@evil.example/album/1",
+            "https://tidal.com:pw@evil.example/album/1",
+            "https://tidal.com./album/1",
+            "https://www.tidal.com./album/1",
+            "https://evil.example/https://tidal.com/album/1",
+        ] {
+            assert_eq!(parse(url), None, "{url}");
+        }
     }
 
     #[test]
