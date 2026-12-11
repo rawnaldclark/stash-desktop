@@ -10,14 +10,13 @@
 	import type { HistoryEntry, LibraryItem, Playlist } from '../../lib/api';
 	import { artUrl, measuring } from '../../lib/core';
 	import * as core from '../../lib/core';
-	import { BROWSE, COLLECTIONS, isBrowse, isCollection, keysFor } from '../../lib/desktop/library-sections';
+	import { BROWSE, COLLECTIONS, isBrowse, isCollection, keysFor, legacyNotFound } from '../../lib/desktop/library-sections';
 	import { folders, lastPart, many } from '../../lib/desktop/folders.svelte';
 	import { shelf } from '../../lib/ui/shelf';
 	import Albums from '../../lib/desktop/Albums.svelte';
 	import Artists from '../../lib/desktop/Artists.svelte';
 	import Downloads from '../../lib/desktop/Downloads.svelte';
-	import NotFound from '../../lib/desktop/NotFound.svelte';
-	import { NF } from '../../lib/desktop/unfound.svelte';
+		import { NF } from '../../lib/desktop/unfound.svelte';
 	import Songs from '../../lib/desktop/Songs.svelte';
 	import Browse from '../../lib/desktop/Browse.svelte';
 	import SongTable from '../../lib/desktop/SongTable.svelte';
@@ -34,7 +33,7 @@
 
 	/** The songs tab's list (the table or the list with covers): its Play and Shuffle. */
 	let songList = $state<{ playAll(shuffle: boolean): unknown }>();
-	const TABS = ['songs', 'likes', 'playlists', 'albums', 'artists', 'genres', 'folders', 'youtube', 'downloads', 'notfound', 'history'] as const;
+	const TABS = ['songs', 'likes', 'playlists', 'albums', 'artists', 'genres', 'folders', 'youtube', 'downloads', 'history'] as const;
 	type Tab = (typeof TABS)[number];
 	const tab = $derived<Tab>(TABS.find((t) => t === page.url.searchParams.get('tab')) ?? 'songs');
 
@@ -44,6 +43,11 @@
 	const title = $derived(isCollection(tab) ? COLLECTIONS[tab] : 'Your library');
 	$effect(() => {
 		void NF.refresh();
+	});
+	// An old address for the Not found tab opens Downloads on that section.
+	$effect(() => {
+		const to = legacyNotFound(page.url.search);
+		if (to) void goto(to, { replaceState: true });
 	});
 	onMount(() => {
 		void T.refreshAccount();
@@ -350,8 +354,6 @@
 		<TubeLibrary />
 	{:else if tab === 'downloads'}
 		<Downloads {q} />
-	{:else if tab === 'notfound'}
-		{#key page.url.search}<NotFound />{/key}
 	{:else if groups.length}
 		{#each groups as g (g.day)}
 			<p class="caps hist-day">{g.day}</p>

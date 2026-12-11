@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BROWSE, COLLECTIONS, isBrowse, isCollection, keysFor, sectionForKey } from './library-sections';
+import { BROWSE, COLLECTIONS, isBrowse, isCollection, keysFor, legacyNotFound, sectionForKey } from './library-sections';
 import { KEY_GROUPS } from '../ui/keys';
 
 describe('library sections', () => {
@@ -27,5 +27,13 @@ describe('library sections', () => {
 		for (const [i, b] of BROWSE.entries()) {
 			expect(going.rows).toContainEqual({ keys: [['Ctrl', String(i + 1)]], does: `Library › ${b.label}` });
 		}
+	});
+
+	it('Not found is a section of Downloads, not a tab: the old address becomes the Downloads one, the rest kept', () => {
+		expect(isCollection('notfound')).toBe(false);
+		expect(legacyNotFound('?tab=notfound')).toBe('/library?tab=downloads&section=notfound');
+		expect(legacyNotFound('?tab=notfound&song=42&n=3')).toBe('/library?tab=downloads&song=42&n=3&section=notfound');
+		expect(legacyNotFound('?tab=downloads')).toBeNull();
+		expect(legacyNotFound('')).toBeNull();
 	});
 });

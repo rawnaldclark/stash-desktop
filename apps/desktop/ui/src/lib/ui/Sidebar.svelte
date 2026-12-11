@@ -29,11 +29,11 @@
 	const pages = $derived.by((): Page[] => {
 		const out: Page[] = [
 			{ href: '/library?tab=history', label: 'History', nav: 'history', on: onTab('history') },
-			...(!ui.local ? [{ href: '/library?tab=downloads', label: 'Downloads', nav: 'downloads' as const, on: onTab('downloads') }] : []),
+			// The songs no add-on found are a section of Downloads: their open count rides on its row.
+			...(!ui.local ? [{ href: '/library?tab=downloads', label: 'Downloads', nav: 'downloads' as const, on: onTab('downloads'), count: NF.open }] : []),
 			{ href: '/stats', label: 'Statistics', nav: 'stats', on: page.url.pathname === '/stats' }
 		];
 		if (!ui.local && SESSIONS_ENABLED) out.push({ href: '/sessions', label: 'Sessions', icon: 'groups', on: page.url.pathname === '/sessions' });
-		if (!ui.local && (NF.open > 0 || onTab('notfound'))) out.push({ href: '/library?tab=notfound', label: 'Not found', nav: 'search', on: onTab('notfound'), count: NF.open });
 		if (!ui.local && ((T.on && T.signedIn) || onTab('youtube'))) out.push({ href: '/library?tab=youtube', label: 'YouTube Music', icon: 'library_music', on: onTab('youtube') });
 		return out;
 	});

@@ -1,4 +1,4 @@
-// Songs no add-on could find: how many wait on Library › Not found, and every song known not to play (drawn dimmed
+// Songs no add-on could find: how many wait in Downloads › Not found, and every song known not to play (drawn dimmed
 // wherever it is listed). Read again when a song could not be played or saved, and after the listener fixed one.
 import { goto } from '$app/navigation';
 import * as core from '../core';
@@ -26,14 +26,14 @@ class Unfound {
 		}
 	}
 
-	/** Library › Not found, opened on the song `id`: put back on the list first if it was set aside. */
+	/** Downloads › Not found, opened on the song `id`: put back on the list first if it was set aside. */
 	async show(id: number) {
 		try {
 			this.take(await core.setAside([id], false));
 		} catch {
 			/* it opens anyway */
 		}
-		await goto(`/library?tab=notfound&song=${id}&n=${++opened}`);
+		await goto(`/library?tab=downloads&section=notfound&song=${id}&n=${++opened}`);
 	}
 
 	has(item: { refs?: Record<string, string> }) {
