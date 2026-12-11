@@ -6,6 +6,7 @@
 	import { artUrl } from '../lib/core';
 	import { albumHref, albumLink } from '../lib/identity';
 	import HomePins from '../lib/home/HomePins.svelte';
+	import HomeTicker from '../lib/home/HomeTicker.svelte';
 	import { H, pinMenu } from '../lib/home/pins.svelte';
 	import type { AlbumMeta, PinRef } from '../lib/home/pins';
 	import { atEvent } from '../lib/desktop/playlist-folders';
@@ -113,9 +114,10 @@
 		<p class="empty-line">Play a song and it shows up here.</p>
 		<a class="btn" href="/library?tab=songs">Open your library</a>
 	</section>
-	{#if tube || mixes.length}<div class="view view-in">{@render made()}{@render youtube()}</div>{/if}
+	{#if tube || mixes.length}<div class="view view-in"><HomeTicker />{@render made()}{@render youtube()}</div>{/if}
 {:else}
 	<div class="view view-in">
+		<HomeTicker />
 		<HomePins />
 		{@render made()}
 		{#if recent.length}
