@@ -38,6 +38,67 @@ export async function loadSupporters(ask: () => Promise<unknown>): Promise<Suppo
 	}
 }
 
+/** This app's name in an announcement's `apps` filter. */
+export const TICKER_APP = 'desktop';
+
+/** A remote announcement (the tip jar's, passed through the core cleaned): plain text, optional inclusive `YYYY-MM-DD` days and app list. */
+export type Announcement = { id: string; text: string; from?: string; until?: string; apps?: string[] };
+/** What the core sent about announcements: `announcements` null = none sent (keep the built-in lines), `[]` = no announcements. */
+export type RemoteTicker = { supporters: Supporter[]; announcements: Announcement[] | null; every: number | null };
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The announcements of the core's answer, checked again (the core cleans them): null when the field is not a list; bad entries out. */
+export function checkAnnouncements(j: unknown): Announcement[] | null {
+	const list = (j as { announcements?: unknown } | null)?.announcements;
+	if (!Array.isArray(list)) return null;
+	const out: Announcement[] = [];
+	for (const a of list.slice(0, 50) as (Record<string, unknown> | null)[]) {
+		const text = typeof a?.text === 'string' ? a.text.slice(0, 280).trim() : '';
+		if (!text) continue;
+		const one: Announcement = { id: typeof a?.id === 'string' ? a.id : '', text };
+		if (typeof a?.from === 'string' && DAY.test(a.from)) one.from = a.from;
+		if (typeof a?.until === 'string' && DAY.test(a.until)) one.until = a.until;
+		if (Array.isArray(a?.apps)) one.apps = a.apps.filter((x): x is string => typeof x === 'string');
+		out.push(one);
+	}
+	return out;
+}
+
+/** The announcement cadence, when the core sent a whole number from 1 to 50. */
+export const checkEvery = (j: unknown): number | null => {
+	const n = (j as { every?: unknown } | null)?.every;
+	return typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 50 ? n : null;
+};
+
+/** The core's whole answer: supporters, and the remote announcements and cadence when sent; null on any failure. */
+export async function loadTicker(ask: () => Promise<unknown>): Promise<RemoteTicker | null> {
+	try {
+		const j = await ask();
+		const supporters = checkSupporters(j);
+		return supporters ? { supporters, announcements: checkAnnouncements(j), every: checkEvery(j) } : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Today on the device, `YYYY-MM-DD`. */
+export const today = (now = new Date()) => `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
+/**
+ * The lines and cadence the tape carries. The remote list (when the core sent one) replaces the built-in lines, even when empty; its entries
+ * are kept when `day` is within their from/until (inclusive) and this app is in their `apps` (none = every app). With no remote list the
+ * built-in lines stay, as before; the remote cadence is used when sent.
+ */
+export function resolveAnnouncements(remote: Pick<RemoteTicker, 'announcements' | 'every'> | null, day = today()): { texts: string[]; every: number } {
+	const every = remote?.every ?? ANNOUNCEMENT_EVERY;
+	if (!remote?.announcements) return { texts: TICKER_ANNOUNCEMENTS, every };
+	const texts = remote.announcements
+		.filter((a) => (!a.from || a.from <= day) && (!a.until || day <= a.until) && (!a.apps || a.apps.includes(TICKER_APP)))
+		.map((a) => a.text);
+	return { texts, every };
+}
+
 /** The station voice between shout-outs, in rotation order. */
 export const TICKER_ANNOUNCEMENTS = [
 	'Stash is a community powered open-source project dedicated to the love and growth of music. Thank you to our supporters.',

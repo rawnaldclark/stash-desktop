@@ -1,7 +1,8 @@
 //! The Ko-fi supporters for Home's ticker tape, for the window (the page never reaches the network itself).
 //!
-//! `GET /api/supporters` → `{ "supporters": [{ "name", "amountUsd", "message" }] }`: the tip jar's list, cleaned and kept
-//! ten minutes (see [`stash_core::supporters`]). 409 while Stash is offline (nothing is asked), 503 when the list is
+//! `GET /api/supporters` → `{ "supporters": [{ "name", "amountUsd", "message" }], "announcements"?, "every"? }`: the tip jar's
+//! list, cleaned and kept ten minutes (see [`stash_core::supporters`]). `announcements` (`{ id, text, from?, until?, apps? }`)
+//! and `every` are the ticker's remote lines and cadence, left out when the tip jar sent none. 409 while Stash is offline (nothing is asked), 503 when the list is
 //! switched off here, 502 when the tip jar does not answer; the window then shows the early supporters it carries, as the
 //! web player does.
 //!
@@ -65,9 +66,19 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
         return Ok(Some(refuse(409, "Stash is offline: the supporters list is not asked")));
     }
     Ok(Some(match tip.get() {
-        Ok(list) => reply_json(200, json!({
-            "supporters": list.iter().map(|s| json!({ "name": s.name, "amountUsd": s.amount_usd, "message": s.message })).collect::<Vec<_>>()
-        })),
+        Ok(ticker) => {
+            let mut body = json!({
+                "supporters": ticker.supporters.iter().map(|s| json!({ "name": s.name, "amountUsd": s.amount_usd, "message": s.message })).collect::<Vec<_>>()
+            });
+            // Only when the tip jar sent them: absent means the window keeps its built-in lines.
+            if let Some(list) = &ticker.announcements {
+                body["announcements"] = json!(list);
+            }
+            if let Some(every) = ticker.every {
+                body["every"] = json!(every);
+            }
+            reply_json(200, body)
+        }
         Err(why) => refuse(502, &why),
     }))
 }

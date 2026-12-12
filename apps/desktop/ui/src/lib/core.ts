@@ -1017,7 +1017,13 @@ export const stopRadio = () => post<{ removed: number }>('/api/radio/stop', {});
 /** Opens the station's seed on Last.fm: the window's shell opens it (`opened`), else the page is given the address. */
 export const openLastfm = () => post<{ opened?: boolean; url?: string }>('/api/radio/lastfm', {});
 /** The Ko-fi supporters for Home's ticker (the core asks the tip jar and keeps the answer ten minutes); refused offline. */
-export const supporters = () => get<{ supporters: { name: string; amountUsd: number; message: string }[] }>('/api/supporters');
+export const supporters = () =>
+	get<{
+		supporters: { name: string; amountUsd: number; message: string }[];
+		/** The ticker's remote announcements and cadence; absent when the tip jar sent none (the page keeps its built-in lines). */
+		announcements?: { id: string; text: string; from?: string; until?: string; apps?: string[] }[];
+		every?: number;
+	}>('/api/supporters');
 /** Opens the support page: the window's shell opens it (`opened`), else the page is given the address. The core takes no address. */
 export const openSupport = () => post<{ opened?: boolean; url?: string }>('/api/support/open', {});
 /** Whether closing the window keeps Stash playing in the tray. */
