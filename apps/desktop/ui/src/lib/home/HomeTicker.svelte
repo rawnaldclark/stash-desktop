@@ -7,10 +7,15 @@
 	import { onMount } from 'svelte';
 	import { offline } from '../app';
 	import * as core from '../core';
-	import { SUPPORT_URL, loadSupporters, passSeconds, tickerSegments, withLegacy, type Supporter } from './ticker';
+	import { SUPPORT_URL, loadTicker, passSeconds, resolveAnnouncements, tickerSegments, withLegacy, type RemoteTicker, type Supporter } from './ticker';
 
 	let live = $state.raw<Supporter[]>([]);
-	const segs = $derived(tickerSegments(withLegacy(live)));
+	// The tip jar's announcements and cadence (null = none sent: the built-in lines stay).
+	let remote = $state.raw<Pick<RemoteTicker, 'announcements' | 'every'> | null>(null);
+	const segs = $derived.by(() => {
+		const lines = resolveAnnouncements(remote);
+		return tickerSegments(withLegacy(live), lines.texts, lines.every);
+	});
 	let root = $state<HTMLElement>();
 	let tape = $state<HTMLElement>();
 	let seconds = $state(60);
@@ -26,8 +31,10 @@
 	$effect(() => {
 		if ($offline) return;
 		let current = true;
-		loadSupporters(core.supporters).then((list) => {
-			if (current && list) live = list;
+		loadTicker(core.supporters).then((answer) => {
+			if (!current || !answer) return;
+			live = answer.supporters;
+			remote = answer;
 		});
 		return () => (current = false);
 	});

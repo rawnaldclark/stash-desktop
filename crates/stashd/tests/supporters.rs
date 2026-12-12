@@ -105,3 +105,22 @@ fn the_support_page_is_only_ever_the_one_page() {
     let (status, body) = send("POST", format!("{base}/api/support/open"), Some(r#"{"url":"https://evil.example/"}"#));
     assert_eq!((status, body), (200, json!({ "url": "https://ko-fi.com/rawnald" })));
 }
+
+#[test]
+fn announcements_and_the_cadence_pass_through_cleaned_and_are_left_out_when_not_sent() {
+    let (jar, _) = tip_jar(
+        200,
+        r#"{"supporters":[],"every":4,"announcements":[{"id":"a","text":" Hello ","until":"2026-12-31","apps":["desktop"]},{"id":"b","text":""},{"id":"c","text":"Bad","from":"soon"}]}"#,
+    );
+    let (status, body) = send("GET", format!("{}/api/supporters", start("announce", &jar)), None);
+    assert_eq!(status, 200);
+    assert_eq!(body, json!({ "supporters": [], "every": 4, "announcements": [{ "id": "a", "text": "Hello", "until": "2026-12-31", "apps": ["desktop"] }] }));
+
+    let (jar, _) = tip_jar(200, r#"{"supporters":[]}"#);
+    let (_, body) = send("GET", format!("{}/api/supporters", start("announce-absent", &jar)), None);
+    assert_eq!(body, json!({ "supporters": [] }), "an older tip jar: no fields, so the window keeps its own lines");
+
+    let (jar, _) = tip_jar(200, r#"{"supporters":[],"announcements":[]}"#);
+    let (_, body) = send("GET", format!("{}/api/supporters", start("announce-empty", &jar)), None);
+    assert_eq!(body, json!({ "supporters": [], "announcements": [] }));
+}
