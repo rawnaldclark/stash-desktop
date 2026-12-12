@@ -84,7 +84,7 @@
 			...BROWSE.map((b): [string, string, IconName, Keys] => [`Library › ${b.label}`, `/library?tab=${b.id}`, SECTION_ICON[b.id], keysFor(b.id).split('+')]),
 			['Liked songs', '/library?tab=likes', 'check_circle'],
 			['History', '/library?tab=history', 'history'],
-			...(ui.local ? [] : ([['Downloads', '/library?tab=downloads', 'download'], ['Not found', '/library?tab=notfound', 'search']] as [string, string, IconName][])),
+			...(ui.local ? [] : ([['Downloads', '/library?tab=downloads', 'download'], ['Not found', '/library?tab=downloads&section=notfound', 'search']] as [string, string, IconName][])),
 			['Statistics', '/stats', 'leaderboard'],
 			['Settings', '/settings', 'settings', K.settings],
 			['Settings › Sound', '/settings#sound', 'settings'],

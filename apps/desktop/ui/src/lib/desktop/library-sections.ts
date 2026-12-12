@@ -1,6 +1,6 @@
 /**
  * Library's sections. The ways to look through the whole library are the chips on the Library page (and Ctrl+1 to
- * Ctrl+6, in this order). The collections (your likes, what you played, your downloads, the songs no add-on found, your
+ * Ctrl+6, in this order). The collections (your likes, what you played, your downloads, your
  * YouTube Music library) are each a page of their own, reached from the sidebar's Your library list, as Liked songs is.
  */
 export const BROWSE = [
@@ -18,13 +18,24 @@ export const COLLECTIONS = {
 	likes: 'Liked songs',
 	history: 'History',
 	downloads: 'Downloads',
-	notfound: 'Not found',
 	youtube: 'YouTube Music'
 } as const;
 export type CollectionId = keyof typeof COLLECTIONS;
 
 export const isBrowse = (tab: string | null | undefined): tab is BrowseId => BROWSE.some((b) => b.id === tab);
 export const isCollection = (tab: string | null | undefined): tab is CollectionId => !!tab && Object.prototype.hasOwnProperty.call(COLLECTIONS, tab);
+
+/**
+ * Songs no add-on found are a section of Downloads, not a tab of their own. An address that still names the old tab
+ * (`/library?tab=notfound&song=7`) is the Downloads address with that section asked for, the rest of it kept; null for any other.
+ */
+export function legacyNotFound(search: string): string | null {
+	const q = new URLSearchParams(search);
+	if (q.get('tab') !== 'notfound') return null;
+	q.set('tab', 'downloads');
+	q.set('section', 'notfound');
+	return `/library?${q.toString()}`;
+}
 
 /** The section Ctrl+`key` opens ("1" is the first), or null when the key is not one of them. */
 export function sectionForKey(key: string): BrowseId | null {

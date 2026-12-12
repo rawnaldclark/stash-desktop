@@ -1,4 +1,4 @@
-<!-- Library › Downloads: songs saved to this computer, and those on their way. What is saved plays with no connection; the
+<!-- Library › Downloads: the songs your add-ons could not find first, when there are any (NotFound.svelte), then songs saved to this computer, and those on their way. What is saved plays with no connection; the
      rest plays through the add-ons until it is saved. A song is saved from its menu, or a whole list from Liked or a playlist. -->
 <script lang="ts">
 	import { fold } from '../identity';
@@ -14,6 +14,8 @@
 	import { ui } from '../ui/state.svelte';
 	import { trouble } from './folders.svelte';
 	import { NF } from './unfound.svelte';
+	import NotFound from './NotFound.svelte';
+	import { page } from '$app/state';
 
 	const PAGE = 300;
 	let d = $state<core.Downloads | null>(null);
@@ -176,6 +178,7 @@
 </script>
 
 {#if d}
+	{#key `${page.url.searchParams.get('song')}:${page.url.searchParams.get('n')}`}<NotFound />{/key}
 	{#if total}
 		<div class="lib-actions">
 			<button type="button" class="act-play" aria-label="Play your downloads" disabled={!items.length} onclick={() => void player.playAll(items, { from: 'Downloads' })}><Icon name="play_arrow" /></button>
