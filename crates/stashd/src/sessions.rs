@@ -81,6 +81,7 @@ pub(crate) struct Sessions {
     share: Option<Url>,
     /// The id ([`stash_core::player::PlayerState::queue_id`]) of the queue `POST /api/player/songs` made for a session,
     /// which autoplay adds nothing to; 0 for none. A queue that replaces it has another id, so it is autoplay's again.
+    /// [`ARRIVING`] while such a queue is being made (its id is not known yet): autoplay adds to no queue then.
     quiet: AtomicU64,
     /// Tuned in to a session (the window says so, `POST /api/sessions/listening`): the DJ chooses what plays, so
     /// nothing here skips, starts other songs, adds to the queue or changes its order or speed, whoever asks (the
@@ -89,6 +90,9 @@ pub(crate) struct Sessions {
     /// Calls to the share service under way.
     asking: AtomicUsize,
 }
+
+/// [`Sessions::quiet`] while a session's queue is being made: no queue has this id.
+const ARRIVING: u64 = u64::MAX;
 
 /// What a control refused while tuned in says.
 pub(crate) const TUNED_IN: &str = "You are tuned in to a session: the DJ plays";
@@ -136,7 +140,21 @@ impl Sessions {
 
     /// Whether autoplay leaves the queue `queue_id` alone (a session's).
     pub(crate) fn holds_autoplay(&self, queue_id: u64) -> bool {
-        queue_id != 0 && self.quiet.load(Ordering::SeqCst) == queue_id
+        let quiet = self.quiet.load(Ordering::SeqCst);
+        quiet == ARRIVING || (queue_id != 0 && quiet == queue_id)
+    }
+
+    /// A session's queue is about to be made: autoplay adds to no queue until [`Sessions::hold_autoplay`] says which
+    /// one it is. The song starts playing before its queue's id comes back, and autoplay looks at the player on its
+    /// own about once a second: a look in between found a playing queue nobody held, and added to the room's.
+    /// Answers what was held before, for [`Sessions::arriving_failed`].
+    pub(crate) fn hold_autoplay_arriving(&self) -> u64 {
+        self.quiet.swap(ARRIVING, Ordering::SeqCst)
+    }
+
+    /// The queue was not made after all: what [`Sessions::hold_autoplay_arriving`] found is held again.
+    pub(crate) fn arriving_failed(&self, before: u64) {
+        let _ = self.quiet.compare_exchange(ARRIVING, before, Ordering::SeqCst, Ordering::SeqCst);
     }
 
     /// Autoplay leaves the queue `queue_id` alone; `None`: any queue is autoplay's again.
@@ -695,7 +713,15 @@ pub(crate) fn play_songs(state: &State, request: &mut Request) -> Result<Reply> 
     let Some((items, start)) = crate::serve::offline_queue(state, items, start)? else {
         return Ok(refuse(409, crate::serve::NOT_HERE_OFFLINE));
     };
-    let queued = player.play_from_at(items, start, asked.from, asked.position_ms / 1000.0, asked.play)?;
+    // Held before the song starts, not after: see `hold_autoplay_arriving`.
+    let before = (!asked.autoplay).then(|| state.sessions.hold_autoplay_arriving());
+    let queued = player
+        .play_from_at(items, start, asked.from, asked.position_ms / 1000.0, asked.play)
+        .inspect_err(|_| {
+            if let Some(before) = before {
+                state.sessions.arriving_failed(before);
+            }
+        })?;
     state.sessions.hold_autoplay((!asked.autoplay).then_some(queued.queue_id));
     Ok(reply_json(
         200,
@@ -777,6 +803,33 @@ mod tests {
         drop(held);
         assert!(sessions.asking().is_some(), "the places were not given back");
         assert_eq!(sessions.asking.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn while_a_sessions_queue_is_being_made_autoplay_adds_to_no_queue() {
+        let sessions = Sessions::at(Some("off"));
+        assert!(!sessions.holds_autoplay(3) && !sessions.holds_autoplay(0));
+        // The song can be playing before its queue's id is known: every queue is held until then.
+        let before = sessions.hold_autoplay_arriving();
+        assert_eq!(before, 0);
+        assert!(sessions.holds_autoplay(3) && sessions.holds_autoplay(4) && sessions.holds_autoplay(0));
+        sessions.hold_autoplay(Some(3));
+        assert!(sessions.holds_autoplay(3) && !sessions.holds_autoplay(4) && !sessions.holds_autoplay(0));
+
+        // A queue that asked for autoplay is not held once it is there.
+        sessions.hold_autoplay_arriving();
+        sessions.hold_autoplay(None);
+        assert!(!sessions.holds_autoplay(3));
+
+        // The queue could not be made: what was held before is held again, and only if nothing else changed it.
+        sessions.hold_autoplay(Some(7));
+        let before = sessions.hold_autoplay_arriving();
+        sessions.arriving_failed(before);
+        assert!(sessions.holds_autoplay(7) && !sessions.holds_autoplay(8));
+        let before = sessions.hold_autoplay_arriving();
+        sessions.hold_autoplay(Some(9));
+        sessions.arriving_failed(before);
+        assert!(sessions.holds_autoplay(9) && !sessions.holds_autoplay(7));
     }
 
     #[test]
