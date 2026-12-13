@@ -1036,6 +1036,9 @@ export const setWindowSettings = (tray: boolean) => post<{ tray: boolean }>('/ap
 /** Whether lyrics are looked up on LRCLIB when no add-on has them. */
 export const lyricsSettings = () => get<{ lrclib: boolean }>('/api/settings/lyrics');
 export const setLyricsSettings = (lrclib: boolean) => post<{ lrclib: boolean }>('/api/settings/lyrics', { lrclib });
+/** Whether Home shows Community (its live sessions, playlists and songs); on unless switched off. */
+export const communitySettings = () => get<{ on: boolean }>('/api/settings/community');
+export const setCommunitySettings = (on: boolean) => post<{ on: boolean }>('/api/settings/community', { on });
 
 // ---- Songs kept as they were played from an add-on
 
