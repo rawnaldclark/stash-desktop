@@ -34,9 +34,15 @@
 	});
 </script>
 
-<p class="cm-cap">Live now{#if cards.length}<span>{cards.length}</span>{:else if directory.live !== null}<span>nobody right now</span>{/if}<a class="cm-cap-r" href="/community?tab=sessions">All sessions</a></p>
+<p class="cm-cap">
+	Live now{#if cards.length}<span>{cards.length}</span>{:else if directory.live !== null}<span>nobody right now</span>{/if}
+	<span class="cm-acts">
+		<button type="button" class="btn ghost cm-go" onclick={goLive}><Icon name="sensors" />{hosting ? 'You’re live' : 'Go live'}</button>
+		<a class="cm-cap-r" href="/community?tab=sessions">All sessions</a>
+	</span>
+</p>
 <NamePrompt />
-<div class="lv-wrap">
+{#if cards.length}<div class="lv-wrap">
 	<div class="lv-row" aria-label="Live sessions">
 		{#each cards as c (c.station.id)}
 			<button type="button" class="lv" disabled={c.live.full && !mine(c)} aria-label="Tune in to {c.station.name}, {hereText(c.live.listeners)}" onclick={() => void tuneIn.start(c.station.id)}>
@@ -52,12 +58,8 @@
 				<span class="lv-go">{c.live.full && !mine(c) ? 'Full' : mine(c) ? (session.role === 'host' ? 'Yours' : 'Listening') : 'Listen'}</span>
 			</button>
 		{/each}
-		<button type="button" class="lv lv-end" onclick={goLive}>
-			<span class="lv-ic" aria-hidden="true"><Icon name="sensors" /></span>
-			<span class="lv-t"><b>{hosting ? 'You’re live' : 'Go live'}</b><i>{hosting ? 'Open the booth' : 'Play your own station'}</i></span>
-		</button>
 	</div>
-</div>
+</div>{/if}
 {#if going}<GoLive onclose={() => ((going = false), void directory.load())} />{/if}
 
 <style>
@@ -75,8 +77,8 @@
 	.lv-t i { font: 400 12px/1.35 var(--font-body); color: var(--wp-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.lv-t em { font: 400 12px/1.35 var(--font-body); font-style: normal; color: var(--wp-num); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.lv-go { flex: none; height: 30px; padding: 0 12px; border-radius: 999px; background: var(--wp-text); color: #121212; font: 600 12.5px/30px var(--font-body); }
-	.lv-end { width: min(250px, 80%); background: transparent; border: 1.5px dashed var(--wp-line-2); }
-	.lv-ic { display: grid; place-items: center; width: 40px; height: 40px; margin-left: 8px; border-radius: 50%; flex: none; color: var(--wp-text-2); background: var(--wp-hover); }
-	.lv-ic :global(.ic) { width: 22px; height: 22px; }
-	@media (hover: hover) and (pointer: fine) { .lv-end:hover .lv-ic { color: var(--acc-text); } }
+	.cm-acts { margin-left: auto; display: flex; align-items: center; gap: 14px; }
+	.cm-acts :global(.cm-cap-r) { margin-left: 0; }
+	.cm-go { height: 28px; padding: 0 12px; border-radius: 999px; font-size: 12.5px; letter-spacing: 0; text-transform: none; }
+	.cm-go :global(.ic) { width: 16px; height: 16px; margin: 0 6px 0 -2px; }
 </style>
