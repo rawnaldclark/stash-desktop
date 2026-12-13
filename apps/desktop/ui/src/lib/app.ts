@@ -498,6 +498,9 @@ function command(call: () => Promise<core.CorePlayer>, own = false): Promise<voi
 	return own ? run : chain;
 }
 
+/** The most songs one call to the core takes (`MAX_SONGS`). */
+const PLAY_CHUNK = 100;
+
 const entriesOf = (items: LibraryItem[]) => items.map(entryOf).filter((e): e is core.PlayEntry => e !== null);
 /** A place in a list of `n`, picked at random (0 for an empty list). */
 const anyPlace = (n: number) => (n > 0 ? Math.floor(Math.random() * n) : 0);
@@ -513,6 +516,35 @@ const player: PlayerAPI = {
 		const entries = entriesOf(items);
 		if (!entries.length) return Promise.resolve();
 		return command(() => core.playEntries(entries, Math.min(start, entries.length - 1), opts?.from));
+	},
+	async playDescribed(items, start, opts) {
+		if (refusedWhileListening('pick') || !items.length) return [];
+		// Past the first 100 the list is played from its start place (the songs before it follow at the end): one call plays at most 100.
+		const from = Math.max(0, Math.min(start, items.length - 1));
+		const songs = (from >= PLAY_CHUNK ? [...items.slice(from), ...items.slice(0, from)] : items).map(describedOf);
+		const at = from >= PLAY_CHUNK ? 0 : from;
+		const qids: string[] = [];
+		// In the commands' order, as followLoad: what was asked before goes first, and a later command is not answered by this one's state.
+		barrier = sent;
+		const run = chain.then(async () => {
+			barrier = sent;
+			const a = await core.playSongs(songs.slice(0, PLAY_CHUNK), { at, play: true, autoplay: true, from: opts?.from });
+			qids.push(...(a.qids ?? []).map((q) => `q${q}`));
+			for (let i = PLAY_CHUNK; i < songs.length; i += PLAY_CHUNK) {
+				await hear(async () => {
+					const a = await core.enqueueSongs(songs.slice(i, i + PLAY_CHUNK), false);
+					qids.push(...a.qids.map((q) => `q${q}`));
+					return a;
+				});
+			}
+		});
+		chain = run.then(pollSoon, () => {});
+		try {
+			await run;
+		} catch (e) {
+			if (e instanceof Refused) report(e);
+		}
+		return qids;
 	},
 	playAll(items, opts) {
 		return player.playItems(items, state.shuffle ? anyPlace(items.length) : 0, opts);

@@ -108,6 +108,12 @@ export interface PlayerAPI {
 	playAll(items: LibraryItem[], opts?: PlayOptions): Promise<void>;
 	/** A list's Shuffle button: shuffle on, and the list plays from a song picked at random. */
 	shuffleAll(items: LibraryItem[], opts?: PlayOptions): Promise<void>;
+	/**
+	 * Plays songs known only by their description (a Community post's): the library's own copy, else one found through the add-ons. The
+	 * first 100 start the queue, the rest follow in chunks of 100. Answers the queue ids of the songs queued (`q<qid>`, as `QueueItem.qid`),
+	 * in order; none when the pick was refused (tuned in to a session) or the core could not find any.
+	 */
+	playDescribed(items: LibraryItem[], start: number, opts?: PlayOptions): Promise<string[]>;
 	/** Replaces the queue with the whole library in title order and plays from row `offset` (the list is too long to hand over song by song). */
 	playLibrary(offset: number, opts?: PlayOptions): Promise<void>;
 	/** Replaces the queue with these rows of the library, in this order, and plays from `startIndex` (Statistics' lists). */
