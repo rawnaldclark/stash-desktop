@@ -13,7 +13,7 @@ const FILES: Record<Cat, string[]> = {
 	scrobbling: [],
 	shortcuts: ['../../lib/desktop/Shortcuts.svelte'],
 	appearance: ['./Appearance.svelte'],
-	about: []
+	about: ['./FromStash.svelte']
 };
 const pages = import.meta.glob(['./*.svelte', '../../lib/desktop/{YourPhone,Blocked,Shortcuts}.svelte'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
 const read = (f: string) => pages[f] ?? '';

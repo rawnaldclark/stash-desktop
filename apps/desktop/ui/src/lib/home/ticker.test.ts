@@ -1,22 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { ANNOUNCEMENT_EVERY, LEGACY_SUPPORTERS, TICKER_ANNOUNCEMENTS, checkAnnouncements, checkEvery, checkSupporters, loadSupporters, loadTicker, passSeconds, resolveAnnouncements, tickerSegments, today, withLegacy, type Supporter } from './ticker';
+import { ANNOUNCEMENT_EVERY, LEGACY_SUPPORTERS, TICKER_ANNOUNCEMENTS, checkAnnouncements, checkEvery, checkSupporters, loadSupporters, loadTicker, resolveAnnouncements, today, withLegacy, type Supporter } from './ticker';
 
 const s = (name: string, amountUsd = 5, message = ''): Supporter => ({ name, amountUsd, message });
-
-describe('tickerSegments', () => {
-	it('weaves an announcement after every third supporter and ends with the unused ones', () => {
-		const out = tickerSegments([s('a'), s('b'), s('c'), s('d')]);
-		expect(out.map((x) => x.kind)).toEqual(['shout', 'shout', 'shout', 'note', 'shout', 'note']);
-		expect(out[3]).toEqual({ kind: 'note', text: TICKER_ANNOUNCEMENTS[0] });
-		expect(out[5]).toEqual({ kind: 'note', text: TICKER_ANNOUNCEMENTS[1] });
-	});
-	it('with no supporters still carries every announcement', () => {
-		expect(tickerSegments([]).map((x) => (x.kind === 'note' ? x.text : ''))).toEqual(TICKER_ANNOUNCEMENTS);
-	});
-	it('writes the amount in dollars', () => {
-		expect(tickerSegments([s('a', 10, 'hi')])[0]).toEqual({ kind: 'shout', name: 'a', amount: '$10', message: 'hi' });
-	});
-});
 
 describe('withLegacy', () => {
 	it('adds the legacy donors after the live ones, skipping a name already live', () => {
@@ -31,13 +16,6 @@ describe('announcements', () => {
 		const all = TICKER_ANNOUNCEMENTS.join(' ');
 		expect(all).toContain('Bandcamp');
 		expect(all).not.toMatch(/developers wanted|PRs/i);
-	});
-});
-
-describe('passSeconds', () => {
-	it('runs at 31 px a second, never faster than 20 s a pass', () => {
-		expect(passSeconds(3100)).toBe(100);
-		expect(passSeconds(100)).toBe(20);
 	});
 });
 
@@ -76,7 +54,6 @@ describe('remote announcements', () => {
 	it('replaces them with the remote list, in order, with its cadence; an empty list is no announcements', () => {
 		expect(resolveAnnouncements({ announcements: [a('b'), a('a')], every: 5 }, day)).toEqual({ texts: ['text b', 'text a'], every: 5 });
 		expect(resolveAnnouncements({ announcements: [], every: null }, day).texts).toEqual([]);
-		expect(tickerSegments([s('a')], [], 3).map((x) => x.kind)).toEqual(['shout']);
 	});
 	it('filters by the device date (inclusive) and by app', () => {
 		const list = [a('future', { from: '2026-12-13' }), a('from', { from: day }), a('until', { until: day }), a('past', { until: '2026-12-11' }), a('web', { apps: ['web'] }), a('mine', { apps: ['desktop', 'android'] })];
