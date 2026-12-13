@@ -59,7 +59,7 @@ const SHARE_DEFAULT: &str = "https://stashfm.app";
 /// The setting that keeps this computer's Community key.
 const KEY_SETTING: &str = "community.key";
 /// The header the key travels in, to this core and on to the share service.
-const KEY_HEADER: &str = "X-Stash-Community-Key";
+pub(crate) const KEY_HEADER: &str = "X-Stash-Community-Key";
 /// How long the share service is waited for, and how much of its answer is read.
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(8);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -78,7 +78,7 @@ const POSITION_CAP_MS: f64 = 24.0 * 3600.0 * 1000.0;
 /// is tuned in to one.
 pub(crate) struct Sessions {
     /// The share service's origin; `None`: Sessions are off here.
-    share: Option<Url>,
+    pub(crate) share: Option<Url>,
     /// The id ([`stash_core::player::PlayerState::queue_id`]) of the queue `POST /api/player/songs` made for a session,
     /// which autoplay adds nothing to; 0 for none. A queue that replaces it has another id, so it is autoplay's again.
     /// [`ARRIVING`] while such a queue is being made (its id is not known yet): autoplay adds to no queue then.
@@ -89,6 +89,8 @@ pub(crate) struct Sessions {
     listening: AtomicBool,
     /// Calls to the share service under way.
     asking: AtomicUsize,
+    /// Calls to the share service under way for Community (its own count: a Home load never makes Sessions busy).
+    pub(crate) community_asking: AtomicUsize,
 }
 
 /// [`Sessions::quiet`] while a session's queue is being made: no queue has this id.
@@ -98,7 +100,7 @@ const ARRIVING: u64 = u64::MAX;
 pub(crate) const TUNED_IN: &str = "You are tuned in to a session: the DJ plays";
 /// How many calls to the share service may be under way at once: one that hangs holds that many of the core's request
 /// workers, never all of them.
-const MOST_AT_ONCE: usize = 4;
+pub(crate) const MOST_AT_ONCE: usize = 4;
 
 impl Sessions {
     /// As `STASH_SHARE_URL` says, else stashfm.app.
@@ -113,6 +115,7 @@ impl Sessions {
             quiet: AtomicU64::new(0),
             listening: AtomicBool::new(false),
             asking: AtomicUsize::new(0),
+            community_asking: AtomicUsize::new(0),
         }
     }
 
@@ -259,7 +262,7 @@ fn rooms_socket(base: &Url) -> String {
 }
 
 /// A Community key as the share service takes one: base64url of 32 bytes, 43 characters.
-fn is_key(text: &str) -> bool {
+pub(crate) fn is_key(text: &str) -> bool {
     text.len() == 43 && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
@@ -269,11 +272,11 @@ fn is_station_id(text: &str) -> bool {
 }
 
 /// A refusal in the share service's own shape.
-fn fail(status: u16, code: &str) -> Reply {
+pub(crate) fn fail(status: u16, code: &str) -> Reply {
     reply_json(status, json!({ "error": code }))
 }
 
-fn header_of(request: &Request, name: &'static str) -> Option<String> {
+pub(crate) fn header_of(request: &Request, name: &'static str) -> Option<String> {
     request
         .headers()
         .iter()
@@ -342,7 +345,7 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
     Ok(Some(pass(base, method, &asked.upstream(), key.as_deref(), body)))
 }
 
-fn not_allowed(allowed: &[&str]) -> Reply {
+pub(crate) fn not_allowed(allowed: &[&str]) -> Reply {
     fail(405, "method_not_allowed").with_header(header("Allow", &allowed.join(", ")))
 }
 
@@ -545,7 +548,7 @@ fn agent() -> &'static ureq::Agent {
 /// Asks the share service and hands its answer back as it is: its status and its JSON body (and, for a 429 or a 503,
 /// how long to wait). Not reached: 502 `unreachable`. An answer that is not JSON, too long, or a redirect: 502
 /// `bad_answer`.
-fn pass(base: &Url, method: &str, path: &str, key: Option<&str>, body: Option<Vec<u8>>) -> Reply {
+pub(crate) fn pass(base: &Url, method: &str, path: &str, key: Option<&str>, body: Option<Vec<u8>>) -> Reply {
     let Ok(url) = base.join(path) else {
         return fail(502, "unreachable");
     };

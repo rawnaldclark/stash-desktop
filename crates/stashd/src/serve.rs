@@ -3542,6 +3542,9 @@ fn route(state: &State, request: &mut Request) -> Result<(Reply, bool)> {
     if let Some(response) = crate::supporters::route(state, request, &path)? {
         return Ok((response, false));
     }
+    if let Some(response) = crate::community::route(state, request, &path)? {
+        return Ok((response, false));
+    }
     if let Some(response) = crate::sessions::route(state, request, &path)? {
         return Ok((response, false));
     }
@@ -3848,6 +3851,14 @@ fn route(state: &State, request: &mut Request) -> Result<(Reply, bool)> {
             200,
             json!({ "lrclib": library().setting(LRCLIB_SETTING)?.as_deref() != Some("0") }),
         ),
+        (Method::Get, "/api/settings/community") => {
+            reply_json(200, json!({ "on": crate::community::switched_on(&library())? }))
+        }
+        (Method::Post, "/api/settings/community") => {
+            let on = body_json(request)?.get("on").and_then(Value::as_bool).unwrap_or(true);
+            library().set_setting(crate::community::SETTING, if on { "1" } else { "0" })?;
+            reply_json(200, json!({ "on": on }))
+        }
         // The artists each credit names (two or more), each with their artist here when the library knows them by
         // themselves: the window links each name to its own page. One credit names one artist: no parts.
         (Method::Post, "/api/credits") => {
