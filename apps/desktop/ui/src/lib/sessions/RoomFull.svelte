@@ -41,11 +41,11 @@
 
 	function back() {
 		if (history.length > 1) history.back();
-		else void goto('/sessions');
+		else void goto('/community?tab=sessions');
 	}
 	function leave() {
 		session.leave();
-		void goto('/sessions');
+		void goto('/community?tab=sessions');
 	}
 	async function heart() {
 		if (!item) return;
@@ -112,7 +112,7 @@
 			<div class="ssf-ended">
 				<span class="ss-eye">Session ended</span>
 				<p>{session.endedLine}</p>
-				<button type="button" class="btn" onclick={() => (session.dismiss(), goto('/sessions'))}>Find another session</button>
+				<button type="button" class="btn" onclick={() => (session.dismiss(), goto('/community?tab=sessions'))}>Find another session</button>
 			</div>
 		{:else}
 			<div class="ssf-g">

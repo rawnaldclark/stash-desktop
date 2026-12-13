@@ -67,7 +67,7 @@
 		<div class="ss-ended">
 			<span class="ss-eye">Session ended</span>
 			<p>{session.endedLine}</p>
-			<button type="button" class="btn" onclick={() => (session.dismiss(), goto('/sessions'))}>Find another session</button>
+			<button type="button" class="btn" onclick={() => (session.dismiss(), goto('/community?tab=sessions'))}>Find another session</button>
 		</div>
 	{:else if s}
 		<div class="ss-rhead">
@@ -78,7 +78,7 @@
 			<a class="ss-mini" href="/now" aria-label="Full screen" title="Full screen" style="padding: 0 8px"><Icon name="open_in_full" /></a>
 		</div>
 		<div style="display: grid; gap: 6px">
-			<a class="ss-rname" href="/sessions">{s.name}</a>
+			<a class="ss-rname" href="/community?tab=sessions">{s.name}</a>
 			{#if s.vibe}<p class="ss-vibe">“{s.vibe}”</p>{/if}
 			<span class="ss-booth" class:away={session.info?.presence === 'away'}><b style="color: {session.hostId ? personColor(session.hostId) : 'inherit'}">{session.hostName}</b>&nbsp;{session.info?.presence === 'away' ? 'stepped away' : 'is in the booth'}</span>
 		</div>

@@ -217,3 +217,6 @@
 .ss-req-h { grid-template-columns: 36px minmax(0, 1fr); }
 .ss-req-h > span:last-child { grid-column: 1 / -1; justify-content: flex-end; }
 
+
+/* under /community's Sessions tab the page heading is Community's own */
+.ss-sub-top { margin-top: 0; }

@@ -1,4 +1,4 @@
-<!-- /sessions: Community's live listening (the web player's page; keep them in step). Live now (the stations this computer follows first, then everyone, highest voted first)
+<!-- The Sessions tab of /community (it was the /sessions page; the web player's page is its sibling, keep them in step). Live now (the stations this computer follows first, then everyone, highest voted first)
      and Upcoming (stations on a schedule). Tune in opens the room in the side panel (the mockups' B) and the player follows the DJ.
      Tuning in needs Community joined (nothing is sent before); "coming soon" while Sessions aren't on in this player. -->
 <script lang="ts">
@@ -7,7 +7,9 @@
 	import JoinCommunity from '../community/JoinCommunity.svelte';
 	import GoLive from './GoLive.svelte';
 	import { ui } from '../ui/state.svelte';
-	import { client, directory, MAX_ROOM_NAME, session } from './session.svelte';
+	import { client, directory, session } from './session.svelte';
+	import NamePrompt from './NamePrompt.svelte';
+	import { tuneIn } from './tune-in.svelte';
 	import { sessionsMessage } from './client';
 	import { personColor } from './words';
 	import type { Live, StationSummary, Window } from './rules';
@@ -15,6 +17,9 @@
 	import './sessions.css';
 
 	/** Not launched in this build (flag.ts), or the service says it is off: "coming soon", nothing to press. */
+	/** Under /community's Sessions tab: Community's own heading is above, so this one is not drawn. */
+	let { embedded = false }: { embedded?: boolean } = $props();
+
 	const off = $derived(!SESSIONS_ENABLED || directory.on === false);
 
 	let tab = $state<'live' | 'up'>('live');
@@ -45,21 +50,7 @@
 		wasJoined = j;
 	});
 
-	/** The station waiting on the one-time "what should the room call you?" before its first tune-in. */
-	let naming = $state<string | null>(null);
-	let nameDraft = $state('');
-
-	async function tuneIn(id: string) {
-		if (session.name === null && !(session.inSession && session.station?.id === id)) {
-			naming = id;
-			return;
-		}
-		naming = null;
-		const r = await session.tuneIn(id);
-		if (r === 'join') ui.toast('Join Community first: it’s how a session knows you.');
-		if (r === 'hosting') ui.toast('You’re live. End your session in the booth to tune in somewhere else.');
-		if (r === 'ok') ui.setTab('room');
-	}
+	const tune = (id: string) => void tuneIn.start(id);
 
 	const here = (n: number) => (n === 1 ? '1 here' : `${n} here`);
 	const nowPlaying = (l: Live) => (l.paused ? 'Paused' : l.track ? `${l.track.t} · ${l.track.a}` : 'Starting');
@@ -112,12 +103,12 @@
 	</span>
 {/snippet}
 
-<div class="view view-in view-sessions">
+<div class={embedded ? 'view-sessions' : 'view view-in view-sessions'}>
 	<div class="ss-head">
 		<div style="min-width: 0">
-			<p class="ss-eye">Community</p>
-			<h1 class="ss-title">Sessions</h1>
-			<p class="ss-sub">Tune in to someone’s station and hear what they play, as they play it. Request a song, react, and vote up the stations you like.</p>
+			{#if !embedded}<p class="ss-eye">Community</p>
+			<h1 class="ss-title">Sessions</h1>{/if}
+			<p class="ss-sub" class:ss-sub-top={embedded}>Tune in to someone’s station and hear what they play, as they play it. Request a song, react, and vote up the stations you like.</p>
 		</div>
 		{#if !off}
 			{#if session.role === 'host' && session.inSession}
@@ -136,17 +127,7 @@
 			<div style="margin-top: 20px"><JoinCommunity lead="Join Community to tune in: it’s how a session knows you’re there, and lets you request songs, react and vote." /></div>
 		{/if}
 
-		{#if naming}
-			<form class="ss-name" onsubmit={(e) => (e.preventDefault(), session.setName(nameDraft), tuneIn(naming!))}>
-				<label for="ss-name-in"><b>What should the room call you?</b><span class="ss-fine">The DJ and everyone tuned in see it. It’s kept on this computer.</span></label>
-				<div class="ss-name-row">
-					<!-- svelte-ignore a11y_autofocus -->
-					<input id="ss-name-in" type="text" bind:value={nameDraft} maxlength={MAX_ROOM_NAME} autocomplete="nickname" placeholder="Your name" autofocus />
-					<button type="submit" class="btn">Tune in</button>
-					<button type="button" class="btn ghost" onclick={() => (session.setName(''), tuneIn(naming!))}>Skip</button>
-				</div>
-			</form>
-		{/if}
+		<NamePrompt />
 
 		<div class="seg ss-tabs" role="tablist" aria-label="Sessions">
 			<button type="button" role="tab" class="seg-i" aria-selected={tab === 'live'} onclick={() => (tab = 'live')}>Live{liveCount ? ` · ${liveCount}` : ''}</button>
@@ -166,13 +147,13 @@
 							{@render art(s, s.live)}
 							<div class="ss-cb">
 								<span class="ss-live">LIVE</span>
-								<button type="button" class="ss-cn" onclick={() => tuneIn(s.id)}>{s.name}</button>
+								<button type="button" class="ss-cn" onclick={() => tune(s.id)}>{s.name}</button>
 								{#if s.vibe}<p class="ss-vibe">“{s.vibe}”</p>{/if}
 								{#if s.live}<p class="ss-np"><span class="ss-eq" aria-hidden="true"><i></i><i></i><i></i></span><span>{nowPlaying(s.live)}</span></p>{/if}
 								<div class="ss-cf">
 									<span class="ss-here">{s.hostName ? `${s.hostName} · ` : ''}{here(s.live?.listeners ?? 0)}</span>
 									{@render voteCtl(s)}
-									{#if s.live?.full}<span class="ss-tag full">Full</span>{:else}<button type="button" class="btn" onclick={() => tuneIn(s.id)}>{session.station?.id === s.id && session.inSession ? (session.role === 'host' ? 'Your station' : 'Listening') : 'Tune in'}</button>{/if}
+									{#if s.live?.full}<span class="ss-tag full">Full</span>{:else}<button type="button" class="btn" onclick={() => tune(s.id)}>{session.station?.id === s.id && session.inSession ? (session.role === 'host' ? 'Your station' : 'Listening') : 'Tune in'}</button>{/if}
 								</div>
 							</div>
 						</div>
@@ -187,11 +168,11 @@
 						<div class="ss-row">
 							<span class="ss-rk">{i + 1}</span>
 							{@render art(l.station, l)}
-							<button type="button" class="ss-n" onclick={() => tuneIn(l.station.id)}><b>{l.station.name}</b>{#if l.station.vibe}<i>“{l.station.vibe}”</i>{/if}</button>
+							<button type="button" class="ss-n" onclick={() => tune(l.station.id)}><b>{l.station.name}</b>{#if l.station.vibe}<i>“{l.station.vibe}”</i>{/if}</button>
 							<span class="ss-np"><span class="ss-eq" aria-hidden="true"><i></i><i></i><i></i></span><span>{nowPlaying(l)}</span></span>
 							<span class="ss-count">{here(l.listeners)}</span>
 							{@render voteCtl(l.station)}
-							{#if l.full}<span class="ss-tag full">Full</span>{:else}<button type="button" class="btn" onclick={() => tuneIn(l.station.id)}>{session.station?.id === l.station.id && session.inSession ? (session.role === 'host' ? 'Your station' : 'Listening') : 'Tune in'}</button>{/if}
+							{#if l.full}<span class="ss-tag full">Full</span>{:else}<button type="button" class="btn" onclick={() => tune(l.station.id)}>{session.station?.id === l.station.id && session.inSession ? (session.role === 'host' ? 'Your station' : 'Listening') : 'Tune in'}</button>{/if}
 						</div>
 					{/each}
 				</div>

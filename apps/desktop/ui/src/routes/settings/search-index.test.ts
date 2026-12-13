@@ -4,7 +4,7 @@ import { CAT_NAMES, ENTRIES, hrefOf, search, shown, type Cat, type Ctx } from '.
 /** The files each category is drawn from (+page.svelte holds the headings and the General row). */
 const FILES: Record<Cat, string[]> = {
 	stash: ['./YourStash.svelte'],
-	general: [],
+	general: ['./GeneralCommunity.svelte'],
 	phone: ['../../lib/desktop/YourPhone.svelte'],
 	sound: ['./Sound.svelte'],
 	playback: ['./Playback.svelte', '../../lib/desktop/Blocked.svelte'],

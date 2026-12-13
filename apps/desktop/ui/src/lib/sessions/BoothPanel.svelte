@@ -41,7 +41,7 @@
 		<div class="ss-ended">
 			<span class="ss-eye">Session ended</span>
 			<p>{session.endedLine}</p>
-			<button type="button" class="btn" onclick={() => (session.dismiss(), goto('/sessions'))}>Back to Sessions</button>
+			<button type="button" class="btn" onclick={() => (session.dismiss(), goto('/community?tab=sessions'))}>Back to Sessions</button>
 		</div>
 	{:else if s}
 		<div class="ss-rhead">

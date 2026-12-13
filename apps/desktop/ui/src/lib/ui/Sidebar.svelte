@@ -10,7 +10,6 @@
 	import SideLibrary from './SideLibrary.svelte';
 	import { ui } from './state.svelte';
 	import { isCollection } from '../desktop/library-sections';
-	import { SESSIONS_ENABLED } from '../sessions/flag';
 	import { NF } from '../desktop/unfound.svelte';
 	import { T } from '../desktop/youtube.svelte';
 	import type { IconName } from './icons';
@@ -33,7 +32,6 @@
 			...(!ui.local ? [{ href: '/library?tab=downloads', label: 'Downloads', nav: 'downloads' as const, on: onTab('downloads'), count: NF.open }] : []),
 			{ href: '/stats', label: 'Statistics', nav: 'stats', on: page.url.pathname === '/stats' }
 		];
-		if (!ui.local && SESSIONS_ENABLED) out.push({ href: '/sessions', label: 'Sessions', icon: 'groups', on: page.url.pathname === '/sessions' });
 		if (!ui.local && ((T.on && T.signedIn) || onTab('youtube'))) out.push({ href: '/library?tab=youtube', label: 'YouTube Music', icon: 'library_music', on: onTab('youtube') });
 		return out;
 	});

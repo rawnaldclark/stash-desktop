@@ -7,6 +7,8 @@
 	import { albumHref, albumLink } from '../lib/identity';
 	import HomePins from '../lib/home/HomePins.svelte';
 	import HomeTicker from '../lib/home/HomeTicker.svelte';
+	import HomeCommunity from '../lib/community/HomeCommunity.svelte';
+	import { communityHome } from '../lib/community/home.svelte';
 	import { H, pinMenu } from '../lib/home/pins.svelte';
 	import type { AlbumMeta, PinRef } from '../lib/home/pins';
 	import { atEvent } from '../lib/desktop/playlist-folders';
@@ -19,6 +21,9 @@
 	import { jumpBackIn } from '../lib/home/jump';
 	import { M } from '../lib/desktop/mixes.svelte';
 	import { tubeItem } from '../lib/app';
+
+	// Whether Community shows on Home is the core's switch, read here: it decides whether its section is drawn at all.
+	void communityHome.load();
 
 	/** Stash's mixes with songs, Home's first shelf (Android's Discover). */
 	const mixes = $derived(M.list.filter((m) => m.songs.length).map((m) => ({ ...m, items: m.songs.map(tubeItem) })));
@@ -108,13 +113,13 @@
 		<p class="empty-line">Add a music folder or import a library to begin.</p>
 		<a class="btn" href="/settings#library">Open Settings</a>
 	</section>
-	{#if tube || L.releases.length || mixes.length}<div class="view view-in">{@render made()}{@render fresh()}{@render youtube()}</div>{/if}
+	{#if tube || L.releases.length || mixes.length || communityHome.shown}<div class="view view-in">{@render made()}{@render fresh()}<HomeCommunity />{@render youtube()}</div>{/if}
 {:else if quiet}
 	<section class="empty" aria-label="Get started">
 		<p class="empty-line">Play a song and it shows up here.</p>
 		<a class="btn" href="/library?tab=songs">Open your library</a>
 	</section>
-	{#if tube || mixes.length}<div class="view view-in"><HomeTicker />{@render made()}{@render youtube()}</div>{/if}
+	{#if tube || mixes.length || communityHome.shown}<div class="view view-in"><HomeTicker />{@render made()}<HomeCommunity />{@render youtube()}</div>{/if}
 {:else}
 	<div class="view view-in">
 		<HomeTicker />
@@ -130,6 +135,7 @@
 				</div>
 			</div>
 		{/if}
+		<HomeCommunity />
 		{@render fresh()}
 		{#if L.playlists.length}
 			<h2 class="vh2">Your playlists <a class="vh2-more" href="/library?tab=playlists">Show all</a></h2>

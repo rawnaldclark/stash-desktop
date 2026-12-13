@@ -19,6 +19,7 @@
 	import Playback from './Playback.svelte';
 	import Sound from './Sound.svelte';
 	import HowStashRuns from '../../lib/desktop/HowStashRuns.svelte';
+	import GeneralCommunity from './GeneralCommunity.svelte';
 	import YourPhone from '../../lib/desktop/YourPhone.svelte';
 	import { L, ui } from '../../lib/ui/state.svelte';
 	import Cover from '../../lib/ui/Cover.svelte';
@@ -239,6 +240,7 @@
 								<p class="set-name" id="how-l" style="margin: 0 0 10px">How Stash runs</p>
 								<HowStashRuns />
 							</section>
+							{#if !ui.local}<GeneralCommunity />{/if}
 						{:else if cat === 'phone'}
 							<YourPhone />
 						{:else if cat === 'sound'}

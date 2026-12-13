@@ -33,6 +33,7 @@ export const ENTRIES: Entry[] = [
 	{ cat: 'stash', label: 'Sign out everywhere', desc: 'If someone else knows your password', keywords: ['log out', 'logout', 'security', 'all devices'], target: 'st-all', needs: ['accounts', 'signedIn'] },
 
 	{ cat: 'general', label: 'How Stash runs', desc: 'Streaming and your own files, or your own files only', keywords: ['mode', 'local files only', 'local', 'streaming', 'internet', 'online', 'accounts', 'choose'], target: 'how-l' },
+	{ cat: 'general', label: 'Community on Home', desc: 'Show who is live and what people posted on Home', keywords: ['community', 'sessions', 'live', 'playlists', 'posts', 'home', 'shelf', 'hide', 'turn off'], target: 'cm-l', needs: ['online'] },
 
 	{ cat: 'phone', label: 'Use your phone as the remote', desc: 'Pair your phone to play here, add to the queue and control what plays', keywords: ['pair', 'link', 'qr', 'qr code', 'remote control', 'android', 'connect'], target: 'phone-remote', needs: ['online'] },
 

@@ -1,0 +1,6 @@
+/* Community on Home and the /community pages: the small caption over a part of the section (the mockups' .cm-cap). */
+.cm-cap { display: flex; align-items: center; gap: 8px; margin: 18px 0 8px; font: 600 11px/1.4 var(--font-body); letter-spacing: .08em; text-transform: uppercase; color: var(--wp-text-2); }
+.cm-cap span { letter-spacing: 0; text-transform: none; font: 400 12px/1 var(--font-body); color: var(--wp-num); }
+.cm-cap .cm-cap-r { margin-left: auto; font: 600 12.5px/1 var(--font-body); color: var(--wp-text-2); }
+.cm-cap a.cm-cap-r:hover { color: var(--wp-text); }
+.vh2 + .cm-cap { margin-top: 0; }
