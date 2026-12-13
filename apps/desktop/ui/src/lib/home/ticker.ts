@@ -1,12 +1,11 @@
 /**
- * Home's ticker tape: the station's announcements (and the donors from before the Ko-fi webhook) as one scrolling strip. The same
+ * Settings › About's "From Stash" and "Supporters": the station's announcements (and the donors from before the Ko-fi webhook), as still lines. The same
  * words and rules as the web player (`lib/support.ts`) and the phone (`TickerTape.kt`).
  * The live supporters come through the core (`/api/supporters`: the page never reaches the network itself); any failure, or being
  * offline, leaves the early supporters alone, as the web player does.
  */
 
 export type Supporter = { name: string; amountUsd: number; message: string };
-export type TickerSegment = { kind: 'shout'; name: string; amount: string; message: string } | { kind: 'note'; text: string };
 
 /** Donors from before the Ko-fi webhook (the phone's HomeScreen.kt LEGACY_SUPPORTERS): they always ride the tape. */
 export const LEGACY_SUPPORTERS: Supporter[] = [
@@ -105,31 +104,9 @@ export const TICKER_ANNOUNCEMENTS = [
 	'Supporting your favorite artists can cost as little as 50¢. On Bandcamp, buying a track is simple and the money goes straight to the artist.'
 ];
 export const ANNOUNCEMENT_EVERY = 3;
-/** The tape's speed, as the phone's. */
-export const PIXELS_PER_SECOND = 31;
-/** The slowest a pass may run, in seconds. */
-export const MIN_SECONDS = 20;
-
-/**
- * One announcement after every `every` supporters (cycling), and any announcement not used yet at the end, so each pass of the
- * tape carries the whole station voice even with a handful of supporters.
- */
-export function tickerSegments(supporters: Supporter[], announcements: string[] = TICKER_ANNOUNCEMENTS, every = ANNOUNCEMENT_EVERY): TickerSegment[] {
-	const out: TickerSegment[] = [];
-	let next = 0;
-	supporters.forEach((s, i) => {
-		out.push({ kind: 'shout', name: s.name, amount: `$${s.amountUsd}`, message: s.message });
-		if ((i + 1) % every === 0 && announcements.length) out.push({ kind: 'note', text: announcements[next++ % announcements.length]! });
-	});
-	while (next < announcements.length) out.push({ kind: 'note', text: announcements[next++]! });
-	return out;
-}
-
 /** Live supporters first, then the legacy ones not already among them (by name, ignoring case). */
 export function withLegacy(live: Supporter[]): Supporter[] {
 	const names = new Set(live.map((s) => s.name.toLowerCase()));
 	return [...live, ...LEGACY_SUPPORTERS.filter((s) => !names.has(s.name.toLowerCase()))];
 }
 
-/** Seconds for one pass of a tape `width` pixels wide. */
-export const passSeconds = (width: number) => Math.max(MIN_SECONDS, Math.round(width / PIXELS_PER_SECOND));
