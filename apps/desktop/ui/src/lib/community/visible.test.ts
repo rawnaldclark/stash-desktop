@@ -20,6 +20,10 @@ describe('when Home shows Community', () => {
 		expect(communityOff({ ...base, on: false })).toBe('switched-off');
 		expect(communityOff({ ...base, unavailable: 'off' })).toBe('switched-off');
 	});
+	it('shows nothing, and asks nothing, until the core has said how Stash runs', () => {
+		expect(communityOff({ ...base, modeKnown: false })).toBe('unknown');
+		expect(communityOff({ ...base, modeKnown: true })).toBeNull();
+	});
 	it('shows nothing until the core has said what the switch is', () => {
 		expect(communityOff({ ...base, on: null })).toBe('unknown');
 		expect(communityShown({ ...base, on: null })).toBe(false);

@@ -34,7 +34,7 @@
 	});
 </script>
 
-<p class="cm-cap">Live now{#if cards.length}<span>{cards.length}</span>{:else if directory.live !== null}<span>nobody right now</span>{/if}</p>
+<p class="cm-cap">Live now{#if cards.length}<span>{cards.length}</span>{:else if directory.live !== null}<span>nobody right now</span>{/if}<a class="cm-cap-r" href="/community?tab=sessions">All sessions</a></p>
 <NamePrompt />
 <div class="lv-wrap">
 	<div class="lv-row" aria-label="Live sessions">
@@ -56,10 +56,6 @@
 			<span class="lv-ic" aria-hidden="true"><Icon name="sensors" /></span>
 			<span class="lv-t"><b>{hosting ? 'You’re live' : 'Go live'}</b><i>{hosting ? 'Open the booth' : 'Play your own station'}</i></span>
 		</button>
-		<a class="lv lv-end" href="/community?tab=sessions">
-			<span class="lv-ic" aria-hidden="true"><Icon name="groups" /></span>
-			<span class="lv-t"><b>All sessions</b><i>Upcoming and the stations you follow</i></span>
-		</a>
 	</div>
 </div>
 {#if going}<GoLive onclose={() => ((going = false), void directory.load())} />{/if}
@@ -67,7 +63,7 @@
 <style>
 	.lv-row { display: flex; gap: 10px; overflow-x: auto; scrollbar-width: none; margin: 0 -2px; padding: 2px; }
 	.lv-row::-webkit-scrollbar { display: none; }
-	.lv { flex: 0 0 auto; display: flex; align-items: center; gap: 12px; width: 300px; height: 72px; padding: 0 12px 0 8px; border-radius: 12px; background: color-mix(in srgb, var(--wp-text) 6%, transparent); border: 1px solid var(--wp-line); text-align: left; transition: background-color 150ms var(--ease-standard); }
+	.lv { flex: 0 0 auto; display: flex; align-items: center; gap: 12px; width: min(300px, 88%); height: 72px; padding: 0 12px 0 8px; border-radius: 12px; background: color-mix(in srgb, var(--wp-text) 6%, transparent); border: 1px solid var(--wp-line); text-align: left; transition: background-color 150ms var(--ease-standard); }
 	.lv:disabled { opacity: .6; }
 	@media (hover: hover) and (pointer: fine) { .lv:hover:not(:disabled) { background: color-mix(in srgb, var(--wp-text) 10%, transparent); } }
 	.lv-a { position: relative; width: 56px; height: 56px; flex: none; border-radius: 8px; overflow: clip; display: block; }
@@ -79,7 +75,7 @@
 	.lv-t i { font: 400 12px/1.35 var(--font-body); color: var(--wp-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.lv-t em { font: 400 12px/1.35 var(--font-body); font-style: normal; color: var(--wp-num); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.lv-go { flex: none; height: 30px; padding: 0 12px; border-radius: 999px; background: var(--wp-text); color: #121212; font: 600 12.5px/30px var(--font-body); }
-	.lv-end { width: 230px; background: transparent; border: 1.5px dashed var(--wp-line-2); }
+	.lv-end { width: min(250px, 80%); background: transparent; border: 1.5px dashed var(--wp-line-2); }
 	.lv-ic { display: grid; place-items: center; width: 40px; height: 40px; margin-left: 8px; border-radius: 50%; flex: none; color: var(--wp-text-2); background: var(--wp-hover); }
 	.lv-ic :global(.ic) { width: 22px; height: 22px; }
 	@media (hover: hover) and (pointer: fine) { .lv-end:hover .lv-ic { color: var(--acc-text); } }

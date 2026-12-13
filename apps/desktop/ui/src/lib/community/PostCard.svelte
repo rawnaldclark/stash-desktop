@@ -32,10 +32,8 @@
 	<PostCover {post} />
 	<b title={post.title}>{post.title}</b>
 	<i>{postFacts(post)}</i>
-	<span class="cm-foot">
-		<i class="cm-by" title={by}>{by}</i>
-		<VoteControl {post} />
-	</span>
+	<i class="cm-by" title={by}>{by}</i>
+	<span class="cm-vote"><VoteControl {post} /></span>
 	{#if post.kind === 'song'}
 		<button type="button" class="card-hit" aria-label="Play {post.title}{post.artist ? ` by ${post.artist}` : ''}" aria-busy={busy} onclick={play}></button>
 	{:else}
@@ -44,7 +42,7 @@
 </div>
 
 <style>
-	.cm-foot { position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; margin-top: 2px; }
-	.cm-by { min-width: 0; flex: 1; }
+	/* the vote sits under the poster's line, its arrow lined up with the text above; it lies over the card's link */
+	.cm-vote { position: relative; z-index: 2; justify-self: start; margin: 2px 0 -2px -4px; }
 	.cm-card :global(.card-hit[aria-busy='true']) { cursor: progress; }
 </style>

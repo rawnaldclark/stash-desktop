@@ -219,4 +219,4 @@
 
 
 /* under /community's Sessions tab the page heading is Community's own */
-.ss-sub-top { margin-top: 0; }
+.ss-sub-top { margin-top: 0; max-width: 48ch; }

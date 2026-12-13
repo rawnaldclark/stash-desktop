@@ -33,7 +33,7 @@ class CommunityHome {
 	}
 
 	private get where() {
-		return { local: ui.local, offline: ui.offline, on: this.on, unavailable: communityState.unavailable };
+		return { local: ui.local, modeKnown: ui.mode !== undefined, offline: ui.offline, on: this.on, unavailable: communityState.unavailable };
 	}
 	/** Why Community isn't on Home now, or null. */
 	get off() {

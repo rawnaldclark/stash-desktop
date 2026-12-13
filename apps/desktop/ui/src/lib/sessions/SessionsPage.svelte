@@ -3,6 +3,7 @@
      Tuning in needs Community joined (nothing is sent before); "coming soon" while Sessions aren't on in this player. -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { artUrl } from '../core';
 	import { community } from '../community/key';
 	import JoinCommunity from '../community/JoinCommunity.svelte';
 	import GoLive from './GoLive.svelte';
@@ -54,7 +55,7 @@
 
 	const here = (n: number) => (n === 1 ? '1 here' : `${n} here`);
 	const nowPlaying = (l: Live) => (l.paused ? 'Paused' : l.track ? `${l.track.t} · ${l.track.a}` : 'Starting');
-	const cover = (s: StationSummary, l?: Live | null) => ({ art: l?.track?.art, c1: personColor(s.id), c2: personColor(s.id.split('').reverse().join('')) });
+	const cover = (s: StationSummary, l?: Live | null) => ({ art: artUrl(l?.track?.art), c1: personColor(s.id), c2: personColor(s.id.split('').reverse().join('')) });
 	function when(w: Window): string {
 		const start = new Date(w.start);
 		const now = Date.now();
