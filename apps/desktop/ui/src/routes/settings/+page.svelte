@@ -15,6 +15,7 @@
 	import Icon from '../../lib/ui/Icon.svelte';
 	import type { IconName } from '../../lib/ui/icons';
 	import Appearance from './Appearance.svelte';
+	import FromStash from './FromStash.svelte';
 	import Library from './Library.svelte';
 	import Playback from './Playback.svelte';
 	import Sound from './Sound.svelte';
@@ -256,6 +257,7 @@
 						{:else if cat === 'appearance'}
 							<Appearance />
 						{:else}
+							<FromStash />
 							<div class="set-card">
 								<div class="set-row">
 									<span class="set-name">Version</span>

@@ -67,6 +67,8 @@ export const ENTRIES: Entry[] = [
 	{ cat: 'appearance', label: 'Pure black', desc: 'For OLED screens', keywords: ['oled', 'amoled', 'black', 'dark', 'background', 'true black'], target: 'bk-l' },
 	{ cat: 'appearance', label: 'Keep playing when closed', desc: 'Stash stays in the tray', keywords: ['tray', 'background', 'close', 'minimize', 'minimise', 'exit', 'quit', 'system tray', 'notification area'], target: 'tray-l', needs: ['window'] },
 
+	{ cat: 'about', label: 'From Stash', desc: 'Announcements from Stash', keywords: ['announcements', 'news', 'updates', 'notices', 'messages', 'bandcamp'], target: 'from-stash' },
+	{ cat: 'about', label: 'Supporters', desc: 'The people who keep Stash going, and a way to support it on Ko-fi', keywords: ['ko-fi', 'kofi', 'support', 'donate', 'donation', 'tip', 'tip jar', 'thanks', 'sponsor'], target: 'supporters' },
 	{ cat: 'about', label: 'Version', desc: 'Which version of Stash this is', keywords: ['about', 'update', 'build', 'release', 'number'], target: 'set-title' }
 ];
 
