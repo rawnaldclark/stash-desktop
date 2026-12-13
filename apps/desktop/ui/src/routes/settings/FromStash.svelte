@@ -9,7 +9,7 @@
 	import { SUPPORT_URL, loadTicker, resolveAnnouncements, withLegacy, type RemoteTicker, type Supporter } from '../../lib/home/ticker';
 
 	/** How many supporters are listed before "and N more": the tip jar can send up to 500. */
-	const SHOWN = 30;
+	const SHOWN = 12;
 
 	let live = $state.raw<Supporter[]>([]);
 	// The tip jar's announcements (null = none sent: the built-in lines stay).
@@ -40,8 +40,9 @@
 	}
 </script>
 
-{#if notes.length}
-	<section class="set-part" id="from-stash" aria-labelledby="h-from-stash">
+<!-- The section stays in the page even with no announcements (the tip jar sent an empty list), so the search jump to it never lands on nothing. -->
+<section class="set-part" id="from-stash" aria-labelledby={notes.length ? 'h-from-stash' : undefined}>
+	{#if notes.length}
 		<h3 class="set-h" id="h-from-stash">From Stash</h3>
 		<div class="set-card">
 			<ul class="fs-list" aria-labelledby="h-from-stash">
@@ -50,22 +51,22 @@
 				{/each}
 			</ul>
 		</div>
-	</section>
-{/if}
+	{/if}
+</section>
 
 <section class="set-part" id="supporters" aria-labelledby="h-supporters">
 	<h3 class="set-h" id="h-supporters">Supporters</h3>
 	<div class="set-card">
+		<div class="set-row">
+			<span class="set-sub">Stash is free. Supporters keep it going.</span>
+			<button type="button" class="btn" onclick={support}>Support Stash on Ko-fi</button>
+		</div>
 		<ul class="fs-list" aria-labelledby="h-supporters">
 			{#each listed as s, i (i)}
 				<li><span class="set-name">{s.name} · ${s.amountUsd}</span>{#if s.message}<span class="set-sub">“{s.message}”</span>{/if}</li>
 			{/each}
 			{#if all.length > listed.length}<li class="set-sub">and {all.length - listed.length} more</li>{/if}
 		</ul>
-		<div class="set-row">
-			<span class="set-sub">Stash is free. Supporters keep it going.</span>
-			<button type="button" class="btn" onclick={support}>Support Stash on Ko-fi</button>
-		</div>
 	</div>
 </section>
 
