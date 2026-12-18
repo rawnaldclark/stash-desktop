@@ -1,0 +1,104 @@
+# Tests Stash desktop on Windows and builds the installer a release carries. Runs for release/** branches and by hand,
+# never for pull requests: the installer job reads the build-time values (repository secrets), which a fork must not get.
+# It publishes nothing. The installer is an artifact; a release is made from it by hand, once both jobs are green.
+name: Windows installer
+
+on:
+  push:
+    branches: ['release/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # No phone transfer while the tests run.
+      STASH_NO_PHONE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/ui/package-lock.json
+      - name: libmpv
+        shell: powershell
+        run: ./scripts/fetch-mpv.ps1
+      - name: UI tests
+        working-directory: apps/desktop/ui
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+      - name: Rust tests
+        run: cargo test -p stash-core -p stashd --no-fail-fast
+
+  installer:
+    name: Installer (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/ui/package-lock.json
+      - name: libmpv
+        shell: powershell
+        run: ./scripts/fetch-mpv.ps1
+      - name: Build the window
+        working-directory: apps/desktop/ui
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Build the installer
+        working-directory: apps/desktop/src-tauri
+        shell: bash
+        env:
+          STASH_LASTFM_KEY: ${{ secrets.STASH_LASTFM_KEY }}
+          STASH_LASTFM_SECRET: ${{ secrets.STASH_LASTFM_SECRET }}
+          STASH_LASTFM_PROXY: ${{ secrets.STASH_LASTFM_PROXY }}
+          STASH_DROPBOX_KEY: ${{ secrets.STASH_DROPBOX_KEY }}
+          STASH_ONEDRIVE_ID: ${{ secrets.STASH_ONEDRIVE_ID }}
+          STASH_HOME_RELAY: ${{ secrets.STASH_HOME_RELAY }}
+          STASH_LOSSLESS_CONFIG_URL: ${{ secrets.STASH_LOSSLESS_CONFIG_URL }}
+          STASH_LOSSLESS_CONFIG_PUBKEY: ${{ secrets.STASH_LOSSLESS_CONFIG_PUBKEY }}
+          STASH_TIPJAR_URL: ${{ secrets.STASH_TIPJAR_URL }}
+          # Stash accounts are on in the shipped build; stashd reads this when it is compiled.
+          STASH_ACCOUNTS: "1"
+        run: |
+          names="STASH_LASTFM_KEY STASH_LASTFM_SECRET STASH_LASTFM_PROXY STASH_DROPBOX_KEY STASH_ONEDRIVE_ID STASH_HOME_RELAY STASH_LOSSLESS_CONFIG_URL STASH_LOSSLESS_CONFIG_PUBKEY STASH_TIPJAR_URL"
+          for n in $names; do [ -n "${!n}" ] || { echo "::error::$n is not set"; exit 1; }; done
+          npx --yes @tauri-apps/cli@2 build
+          # Says only whether each value is in the program, never the value.
+          exe=../../../target/release/stash-desktop.exe
+          for n in $names; do grep -qaF -- "${!n}" "$exe" || { echo "::error::$n did not reach the program"; exit 1; }; echo "$n: in the program"; done
+      - name: Report
+        shell: bash
+        run: |
+          cd target/release/bundle/nsis
+          ls -l *.exe | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256sum *.exe | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stash-windows-installer
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
