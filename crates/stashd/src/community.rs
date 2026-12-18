@@ -21,6 +21,8 @@ pub(crate) const SETTING: &str = "community.on";
 const POST_CAP: u64 = 256 * 1024;
 /// How many posts the feed is asked for (the service's most; it has no paging).
 const FEED_LIMIT: u32 = 100;
+/// The most songs a post may hold (the service's own limit): what `/api/community/songs` is asked about at most.
+const POST_SONGS: usize = 500;
 
 /// Whether Community is switched on here (the setting is anything but "0").
 pub(crate) fn switched_on(library: &Library) -> Result<bool> {
@@ -178,6 +180,28 @@ fn written(request: &mut Request) -> std::result::Result<Value, Reply> {
     serde_json::from_slice(&bytes).map_err(|_| fail(400, "bad_request"))
 }
 
+/// `POST /api/community/songs {ids}` → `{ songs }`: songs of the library as a post carries them (`t a al d isrc sp yt
+/// art`, and the row's `id`). Answered from the library: nothing is asked of the share service.
+fn songs(state: &State, request: &mut Request) -> Result<Reply> {
+    if *request.method() != Method::Post {
+        return Ok(not_allowed(&["POST"]));
+    }
+    let sent = match written(request) {
+        Ok(sent) => sent,
+        Err(refusal) => return Ok(refusal),
+    };
+    let ids: Option<Vec<i64>> = sent
+        .get("ids")
+        .and_then(Value::as_array)
+        .filter(|ids| ids.len() <= POST_SONGS)
+        .and_then(|ids| ids.iter().map(Value::as_i64).collect());
+    let Some(ids) = ids else {
+        return Ok(fail(400, "bad_request"));
+    };
+    let songs = state.library.lock().unwrap().songs_to_post(&ids)?;
+    Ok(reply_json(200, json!({ "songs": songs })))
+}
+
 /// `/api/community/*` but the key's own two routes (`/api/community`, `/api/community/join`: Sessions'). `None`: the
 /// path is not one of Community's.
 pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<Option<Reply>> {
@@ -197,6 +221,9 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
             200,
             json!({ "on": enabled && reachable, "enabled": enabled, "offline": offline }),
         )));
+    }
+    if path == "/api/community/songs" {
+        return songs(state, request).map(Some);
     }
     let Some(asked) = Asked::of(path) else {
         return Ok(Some(fail(404, "not_found")));

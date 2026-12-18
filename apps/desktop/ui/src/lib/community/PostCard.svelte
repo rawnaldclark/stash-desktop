@@ -9,7 +9,7 @@
 	import { ui } from '../ui/state.svelte';
 	import VoteControl from './VoteControl.svelte';
 
-	let { post, now }: { post: PostSummary; now: number } = $props();
+	let { post, now, own = false }: { post: PostSummary; now: number; /** On Your posts: says how long it stays up and if votes hid it, and a song's card opens its page too (to take it down) */ own?: boolean } = $props();
 
 	let busy = $state(false);
 	/** A song post: its song is fetched (the feed holds no songs) and played from the post. */
@@ -25,7 +25,7 @@
 			busy = false;
 		}
 	}
-	const by = $derived(post.mine ? ['You', posterLine(post, now)].join(' · ') : posterLine(post, now));
+	const by = $derived(own ? posterLine(post, now, true) : post.mine ? ['You', posterLine(post, now)].join(' · ') : posterLine(post, now));
 </script>
 
 <div class="card card-m cm-card">
@@ -33,8 +33,9 @@
 	<b title={post.title}>{post.title}</b>
 	<i>{postFacts(post)}</i>
 	<i class="cm-by" title={by}>{by}</i>
+	{#if own && post.hidden}<i>Hidden by votes</i>{/if}
 	<span class="cm-vote"><VoteControl {post} /></span>
-	{#if post.kind === 'song'}
+	{#if post.kind === 'song' && !own}
 		<button type="button" class="card-hit" aria-label="Play {post.title}{post.artist ? ` by ${post.artist}` : ''}" aria-busy={busy} onclick={play}></button>
 	{:else}
 		<a class="card-hit" href="/community/{post.id}" aria-label="{post.title}, {postFacts(post)}"></a>

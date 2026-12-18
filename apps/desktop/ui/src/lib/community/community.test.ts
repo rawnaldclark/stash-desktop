@@ -478,6 +478,21 @@ describe('your posts and the rest', () => {
 		expect(r.state.revision).toBe(was + 1);
 	});
 
+	it('a post made has a fresh feed reload, and drops one asked for before it', async () => {
+		const r = rig({ feed: [post(A)] });
+		await r.state.load();
+		const old = later<PostSummary[]>();
+		r.on.feed(() => old.p);
+		const before = r.state.load();
+		r.state.posted();
+		r.on.feed(async () => [post(B), post(A)]);
+		await r.state.load({ ifStale: true });
+		old.ok([post(A)]);
+		await before;
+		expect(r.state.feed?.map((p) => p.id)).toEqual([B, A]);
+		expect(r.state.feedLoading).toBe(false);
+	});
+
 	it('a post made raises the revision', () => {
 		const r = rig();
 		r.state.posted();

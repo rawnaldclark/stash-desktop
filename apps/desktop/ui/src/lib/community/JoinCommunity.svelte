@@ -5,7 +5,7 @@
 	import { ui } from '../ui/state.svelte';
 	import { community } from './key';
 
-	let { lead }: { /** The sentence over Join: what joining is for */ lead: string } = $props();
+	let { lead, onjoin }: { /** The sentence over Join: what joining is for */ lead: string; /** Joined: what waited for it goes on */ onjoin?: () => void } = $props();
 	let busy = $state(false);
 
 	async function join() {
@@ -13,6 +13,7 @@
 		busy = true;
 		try {
 			await community.join();
+			onjoin?.();
 		} catch {
 			ui.toast('Couldn’t join Community. Try again.');
 		} finally {

@@ -2,6 +2,7 @@
      the vote. Songs the library has play from the library, the rest are found through the add-ons (lib/community/live.svelte.ts). -->
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { player } from '../../../lib/app';
 	import { artUrl } from '../../../lib/core';
@@ -49,6 +50,28 @@
 		player.enqueue(itemsOf(p), { next: true });
 		ui.toast(`Added ${p.title} to Up next`);
 	};
+	// ---- taking your own post down
+	let asking = $state(false);
+	let going = $state(false);
+	$effect(() => {
+		void id;
+		asking = false;
+	});
+	async function takeDown(p: Post) {
+		if (going) return;
+		going = true;
+		try {
+			if (!(await communityState.takeDown(p.id))) return; // said why
+			ui.toast('Post taken down');
+			await goto('/community?tab=mine');
+		} finally {
+			going = false;
+			asking = false;
+		}
+	}
+	/** The service counts a post toward the day's three for 24 hours, taken down or not. */
+	const countsToday = (p: Post) => now - p.createdAt < 86_400_000;
+
 	const headline = $derived(open?.status === 'ok' ? postHeadline(open.post) : post ? postFacts(post) : '');
 </script>
 
@@ -81,6 +104,15 @@
 				<button type="button" class="act-ib" aria-label="Shuffle {p.title}" title="Shuffle" onclick={() => shuffle(p)}><Icon name="shuffle" /></button>
 				<button type="button" class="act-ib" aria-label="Add {p.title} to Up next" title="Add to Up next" onclick={() => queue(p)}><Icon name="queue_play_next" /></button>
 				<span class="cm-vote"><VoteControl post={p} big /></span>
+				{#if p.mine}
+					{#if asking}
+						<button type="button" class="btn danger" disabled={going} aria-busy={going} aria-describedby="cm-td" onclick={() => void takeDown(p)}>Take down</button>
+						<button type="button" class="btn ghost" disabled={going} onclick={() => (asking = false)}>Cancel</button>
+						<span class="cm-td" id="cm-td" role="status">Take down this post? It leaves Community for everyone.{countsToday(p) ? ' It still counts toward today’s three posts.' : ''}</span>
+					{:else}
+						<button type="button" class="act-ib" aria-label="Take down my post" title="Take down my post" onclick={() => (asking = true)}><Icon name="delete" /></button>
+					{/if}
+				{/if}
 			</div>
 			<p class="s-hint cm-note">{p.mine ? 'Your post: it can’t be voted on.' : p.heard ? 'Thanks for listening: your vote counts.' : 'Play it for 30 seconds, then vote.'}</p>
 			<div class="trk-list">
@@ -101,5 +133,6 @@
 	.cm-back :global(.ic) { width: 20px; height: 20px; }
 	@media (hover: hover) and (pointer: fine) { .cm-back:hover { color: var(--wp-text); background: var(--wp-hover); } }
 	.cm-vote { margin-left: 4px; }
+	.cm-td { flex: 1 0 100%; margin-top: -4px; color: var(--wp-text-2); font: 400 13px/1.4 var(--font-body); }
 	.cm-note { margin: 0 0 8px; }
 </style>

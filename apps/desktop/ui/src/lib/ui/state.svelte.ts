@@ -217,6 +217,8 @@ class UIState {
 	 * `title`: the one song's name, or the artist's. `then`: called once they are gone, with how many went.
 	 */
 	deleting = $state<{ what: { ids: number[] } | { artist: number }; title: string; then?: (removed: number) => void } | null>(null);
+	/** The Post to Community dialog is open (lib/community/PostDialog.svelte; composer.svelte.ts holds what it shows). */
+	posting = $state(false);
 	/** The desktop has no lyrics yet, so the panel opens on Up next unless the listener chose Lyrics. */
 	panelTab = $state<'lyrics' | 'next' | 'room'>(LS.get('stash.panelTab') === 'lyrics' ? 'lyrics' : 'next');
 	/** Tuned in to a session, or just out of one (lib/sessions/): the side panel has its Room tab (the room, or why it ended). */

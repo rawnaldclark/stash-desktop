@@ -8,6 +8,7 @@ import { library } from '../app';
 import type { Playlist, PlaylistFolder } from '../api';
 import { L, ui, type Choice } from '../ui/state.svelte';
 import { pinChoices } from '../home/pins.svelte';
+import { postChoice } from '../community/posting.svelte';
 
 /** Where a menu opens: a point, and the element focus goes back to. */
 export type At = { x: number; y: number; anchor?: HTMLElement | null; up?: boolean };
@@ -41,7 +42,7 @@ export function moveTo(p: Pick<Playlist, 'id' | 'name' | 'folder'>, folder: numb
 /** A playlist's menu: the folder it is in (or none), and a new folder for it. `pin`: with "Pin to Home" first (a right-click's menu;
  * the folder button's menu is only about folders). */
 export function playlistMenu(p: Playlist, at: At, pin = false): void {
-	const choices: Choice[] = pin ? pinChoices({ kind: 'playlist', id: p.id }) : [];
+	const choices: Choice[] = pin ? [...pinChoices({ kind: 'playlist', id: p.id }), ...postChoice({ kind: 'playlist', id: p.id })] : [];
 	choices.push(...L.folders.map((f): Choice => ({ icon: 'folder', label: f.name, checked: p.folder === f.id, run: () => moveTo(p, f.id) })));
 	choices.push({ icon: 'library_music', label: 'Not in a folder', checked: !p.folder, run: () => moveTo(p, null) });
 	choices.push({
@@ -54,6 +55,11 @@ export function playlistMenu(p: Playlist, at: At, pin = false): void {
 		}
 	});
 	ui.openChoices({ ...at, label: pin ? `Options for ${p.name}` : `Folder for ${p.name}`, title: pin ? p.name : 'Move to folder', choices });
+}
+
+/** A mix of Stash's: its right-click menu (pins, and posting it to Community). */
+export function mixMenu(id: string, name: string, at: At): void {
+	ui.openChoices({ ...at, label: `Options for ${name}`, choices: [...pinChoices({ kind: 'mix', id }), ...postChoice({ kind: 'mix', id })] });
 }
 
 /** Deletes a folder; its playlists stay, out of any folder. Said with a way back: the folder again, with them in it. */

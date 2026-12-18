@@ -1,4 +1,4 @@
-<!-- /community: Community's See all. Top (this week, then Earlier), New, and Sessions (the old Sessions tab: live now, upcoming, Go live).
+<!-- /community: Community's See all. Top (this week, then Earlier), New, Your posts, and Sessions (the old Sessions tab: live now, upcoming, Go live).
      Kind chips (?kind=lists|songs) narrow Top and New. Switched off, it says so and offers to turn it on; a session in progress stays
      reachable (the player bar's badge lands on the Sessions tab, even then). -->
 <script lang="ts">
@@ -11,13 +11,15 @@
 	import { communityState } from '../../lib/community/live.svelte';
 	import PostCard from '../../lib/community/PostCard.svelte';
 	import type { PostSummary } from '../../lib/community/rules';
+	import { composer } from '../../lib/community/posting.svelte';
+	import Icon from '../../lib/ui/Icon.svelte';
 	import { SESSIONS_ENABLED } from '../../lib/sessions/flag';
 	import SessionsPage from '../../lib/sessions/SessionsPage.svelte';
 	import { ui } from '../../lib/ui/state.svelte';
 	import '../../lib/community/community.css';
 
-	type Tab = 'top' | 'new' | 'sessions';
-	const tabOf = (v: string | null): Tab => (v === 'new' || (v === 'sessions' && SESSIONS_ENABLED) ? v : 'top');
+	type Tab = 'top' | 'new' | 'mine' | 'sessions';
+	const tabOf = (v: string | null): Tab => (v === 'new' || v === 'mine' || (v === 'sessions' && SESSIONS_ENABLED) ? v : 'top');
 	const KINDS = [
 		['all', 'All'],
 		['lists', 'Playlists & mixes'],
@@ -32,7 +34,12 @@
 	const sessionsOnly = $derived(off === 'switched-off' && tab === 'sessions');
 
 	let now = $state(Date.now());
-	const list = $derived(listUi({ source: 'feed', posts: communityState.feed, failed: communityState.feedFailed }, tab === 'new' ? 'new' : 'top', now));
+	const list = $derived(
+		tab === 'mine'
+			? // Before Join there is none (and nothing is asked).
+				listUi({ source: 'mine', posts: communityState.joined === false ? [] : communityState.mine, failed: communityState.mineFailed }, 'mine', now)
+			: listUi({ source: 'feed', posts: communityState.feed, failed: communityState.feedFailed }, tab === 'new' ? 'new' : 'top', now)
+	);
 	const ofKind = (posts: PostSummary[]) => posts.filter((p) => (kind === 'all' ? true : kind === 'songs' ? p.kind === 'song' : p.kind !== 'song'));
 
 	function go(next: { tab?: Tab; kind?: Kind }) {
@@ -40,7 +47,7 @@
 		const t = next.tab ?? tab;
 		const k = next.kind ?? kind;
 		if (t !== 'top') q.set('tab', t);
-		if (k !== 'all' && t !== 'sessions') q.set('kind', k);
+		if (k !== 'all' && t !== 'sessions' && t !== 'mine') q.set('kind', k);
 		void goto(`/community${q.size ? `?${q}` : ''}`, { replaceState: true });
 	}
 
@@ -53,12 +60,12 @@
 		if (off !== null || tab === 'sessions') return;
 		untrack(() => {
 			now = Date.now();
-			void communityState.load({ ifStale: true });
+			void (tab === 'mine' ? communityState.loadMine() : communityState.load({ ifStale: true }));
 		});
 	});
 	const refresh = () => {
 		now = Date.now();
-		void communityState.load();
+		void (tab === 'mine' ? communityState.loadMine() : communityState.load());
 	};
 	const noun = $derived(kind === 'songs' ? 'songs' : kind === 'lists' ? 'playlists or mixes' : 'posts');
 </script>
@@ -67,13 +74,22 @@
 
 {#snippet grid(posts: PostSummary[])}
 	<div class="cards">
-		{#each posts as p (p.id)}<PostCard post={p} {now} />{/each}
+		{#each posts as p (p.id)}<PostCard post={p} {now} own={tab === 'mine'} />{/each}
 	</div>
+{/snippet}
+
+{#snippet nothing(line: string, body: string, action: string)}
+	<section class="empty cm-empty" aria-label={line}>
+		<p class="empty-line">{line}</p>
+		<p class="s-hint cm-off-sub">{body}</p>
+		<button type="button" class="btn" aria-haspopup="dialog" onclick={() => composer.pick()}>{action}</button>
+	</section>
 {/snippet}
 
 <div class="view view-in view-community">
 	<div class="pg-head">
 		<h1 class="pg-title">Community</h1>
+		{#if off === null && tab !== 'sessions'}<button type="button" class="btn" aria-haspopup="dialog" onclick={() => composer.pick()}><Icon name="add" />Post</button>{/if}
 	</div>
 
 	{#if off === 'local'}
@@ -94,10 +110,11 @@
 				{#if !sessionsOnly}
 					<button type="button" role="tab" class="seg-i" aria-selected={tab === 'top'} onclick={() => go({ tab: 'top' })}>Top</button>
 					<button type="button" role="tab" class="seg-i" aria-selected={tab === 'new'} onclick={() => go({ tab: 'new' })}>New</button>
+					<button type="button" role="tab" class="seg-i" aria-selected={tab === 'mine'} onclick={() => go({ tab: 'mine' })}>Your posts</button>
 				{/if}
 				{#if SESSIONS_ENABLED}<button type="button" role="tab" class="seg-i" aria-selected={tab === 'sessions'} onclick={() => go({ tab: 'sessions' })}>Sessions</button>{/if}
 			</div>
-			{#if tab !== 'sessions'}
+			{#if tab === 'top' || tab === 'new'}
 				<div class="cm-kinds" role="group" aria-label="Show">
 					{#each KINDS as [id, label] (id)}
 						<button type="button" class="chip" class:on={kind === id} aria-pressed={kind === id} onclick={() => go({ kind: id })}>{label}</button>
@@ -119,7 +136,15 @@
 			{:else if list.kind === 'failed'}
 				<p class="s-hint">Couldn’t reach Community. <button type="button" class="lnk" onclick={refresh}>Try again</button></p>
 			{:else if list.kind === 'empty'}
-				<p class="s-hint">Nothing has been posted yet.</p>
+				{#if tab === 'mine'}
+					{@render nothing('You have no posts up', 'A post stays up for 90 days.', 'Share something')}
+				{:else if tab === 'new'}
+					{@render nothing('Nothing new yet', 'Share a song or playlist you love.', 'Be the first')}
+				{:else}
+					{@render nothing('Nothing posted this week yet', 'Share a song or playlist you love.', 'Be the first')}
+				{/if}
+			{:else if tab === 'mine'}
+				{@render grid(list.rows.map((r) => r.post))}
 			{:else if tab === 'new'}
 				{@const posts = ofKind(list.rows.map((r) => r.post))}
 				{#if posts.length}{@render grid(posts)}{:else}<p class="s-hint">No {noun} yet.</p>{/if}
@@ -147,6 +172,7 @@
 	.cm-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin: 0 0 20px; }
 	.cm-kinds { display: flex; flex-wrap: wrap; gap: 8px; }
 	.cm-off-sub { margin: 0; text-align: center; }
+	.cm-empty { gap: 12px; padding-top: 48px; }
 	.cm-off-note { margin: 0 0 8px; }
 	.view-community :global(.vh2:not(:first-child)) { margin-top: 32px; }
 </style>
