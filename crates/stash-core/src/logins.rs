@@ -1,14 +1,14 @@
-//! The logins the library holds, sealed: a library file that is read by anything but Stash, as this Windows user, gives none of
-//! them away. They are sealed with [`crate::secrets`] (DPAPI on Windows; elsewhere there is no seal yet, and they are kept as
-//! they are).
+//! The logins the library holds, sealed: a library file that is read by anything but Stash, as this user, gives none of them
+//! away. They are sealed with [`crate::secrets`]: DPAPI on Windows, a key the system keeps elsewhere (the macOS Keychain, the
+//! Secret Service on Linux, else a key file beside the library that only its owner can read).
 //!
 //! Every one is written through [`seal`] and read through [`open`]: the settings named in [`SETTINGS`] (by
 //! [`crate::Library::setting`] and `set_setting`, so a caller has nothing to do), the scrobbling services' tokens, the cloud
 //! accounts' sign-ins and the add-ons' links (which can carry the listener's own key). A value without [`MARK`] was kept by a
 //! version before this and is read as it is, so an update signs nobody out; [`seal_kept`] then seals those where they lie.
 //!
-//! Sealed for one Windows user: a library carried to another computer keeps its songs, and its services are signed in to
-//! again there.
+//! Sealed for one user on one computer: a library carried to another computer keeps its songs, and its services are signed in
+//! to again there.
 
 use std::path::Path;
 
@@ -43,15 +43,15 @@ const SWEPT: &str = "logins.swept";
 
 /// `plain` as the library keeps it. Nothing stays nothing.
 pub fn seal(plain: &str) -> Result<String> {
-    if plain.is_empty() || !cfg!(windows) {
+    if plain.is_empty() {
         return Ok(plain.to_string());
     }
     let sealed = secrets::seal(plain.as_bytes())
-        .map_err(|_| Error::Refused("Windows could not encrypt that sign-in, so it was not kept. Restart the computer and try again.".into()))?;
+        .map_err(|_| Error::Refused("This computer could not encrypt that sign-in, so it was not kept. Restart the computer and try again.".into()))?;
     Ok(format!("{MARK}{}", B64.encode(sealed)))
 }
 
-/// What `kept` holds: None when it was sealed for another Windows user or computer, or is damaged (signed in to again then).
+/// What `kept` holds: None when it was sealed for another user or computer, or is damaged (signed in to again then).
 pub fn open(kept: &str) -> Option<String> {
     let Some(sealed) = kept.strip_prefix(MARK) else { return Some(kept.to_string()) };
     let plain = secrets::unseal(&B64.decode(sealed).ok()?).ok()?;
@@ -61,9 +61,6 @@ pub fn open(kept: &str) -> Option<String> {
 /// Seals what a version before this kept readable in the library at `path` (open as `conn`) and in the safety copies beside it.
 /// Never fails an open: what could not be sealed works as it did, and is tried again at the next one.
 pub(crate) fn seal_kept(conn: &mut Connection, path: &Path, copies: &[std::path::PathBuf]) {
-    if !cfg!(windows) {
-        return;
-    }
     if let Err(e) = seal_all(conn) {
         eprintln!("stash: the logins in {} are not all sealed yet: {e}", path.display());
     }
@@ -119,7 +116,7 @@ fn seal_all(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::Library;
@@ -148,7 +145,7 @@ mod tests {
         assert_eq!(open(&sealed).as_deref(), Some("SAPISID=abc"));
         assert_eq!(open("kept-before").as_deref(), Some("kept-before"));
         assert_eq!(seal("").unwrap(), "");
-        assert_eq!(open(&format!("{MARK}AAAA")), None);
+        assert_eq!(open(&format!("{MARK}{}", B64.encode([&b"stash-seal-1\0"[..], &[7u8; 40]].concat()))), None);
     }
 
     #[test]
@@ -223,8 +220,10 @@ mod tests {
         let dir = scratch("other");
         let db = dir.join("library.db");
         let mut library = Library::open(&db).unwrap();
-        library.conn.execute("INSERT INTO settings(key, value) VALUES ('youtube.login', ?1)", [format!("{MARK}AAAA")]).unwrap();
-        library.conn.execute("INSERT INTO addons(id, link, manifest, position, added_at) VALUES ('a', ?1, '{}', 1, 1)", [format!("{MARK}AAAA")]).unwrap();
+        // Sealed with a key this computer doesn't have (DPAPI refuses it too).
+        let foreign = format!("{MARK}{}", B64.encode([&b"stash-seal-1\0"[..], &[7u8; 40]].concat()));
+        library.conn.execute("INSERT INTO settings(key, value) VALUES ('youtube.login', ?1)", [&foreign]).unwrap();
+        library.conn.execute("INSERT INTO addons(id, link, manifest, position, added_at) VALUES ('a', ?1, '{}', 1, 1)", [&foreign]).unwrap();
         assert_eq!(library.setting("youtube.login").unwrap(), None);
         assert_eq!(library.addons().unwrap()[0].link, "");
         library.set_setting("youtube.login", "again").unwrap();

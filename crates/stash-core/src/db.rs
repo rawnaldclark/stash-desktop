@@ -652,6 +652,9 @@ pub fn open(path: &std::path::Path) -> Result<Connection> {
         prune_copies(path, &copy);
     }
     let mut conn = prepare(conn)?;
+    if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::secrets::keep_key_in(folder);
+    }
     let copies: Vec<_> = copies_of(path).into_iter().map(|(_, p)| p).collect();
     crate::logins::seal_kept(&mut conn, path, &copies);
     Ok(conn)

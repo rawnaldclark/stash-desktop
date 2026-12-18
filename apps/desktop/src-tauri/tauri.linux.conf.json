@@ -1,0 +1,15 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "category": "Audio",
+    "linux": {
+      "deb": {
+        "depends": ["libmpv2"],
+        "section": "sound"
+      },
+      "rpm": {
+        "depends": ["mpv-libs"]
+      }
+    }
+  }
+}
