@@ -127,10 +127,11 @@ mod keyed {
         }
     }
 
-    /// The folder for the key file: in a unit test, one of the test run's own.
+    /// The folder for the key file. In a unit test, one of the test run's own for the whole run: tests open libraries in
+    /// scratch folders they delete, and the key must outlive them.
     fn folder() -> Option<PathBuf> {
         if cfg!(test) {
-            return Some(FOLDER.get().cloned().unwrap_or_else(|| std::env::temp_dir().join(format!("stash-seal-test-{}", std::process::id()))));
+            return Some(std::env::temp_dir().join(format!("stash-seal-test-{}", std::process::id())));
         }
         FOLDER.get().cloned()
     }
