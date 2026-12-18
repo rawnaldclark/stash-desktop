@@ -26,7 +26,7 @@ export function shareableArt(item: Pick<LibraryItem, 'artwork'>): string | undef
 	for (const a of item.artwork ?? []) {
 		let url = a.url;
 		try {
-			const u = new URL(url);
+			const u = new URL(url, 'http://core.invalid'); // the core's own address is relative when it serves the page
 			const inner = u.searchParams.get('u');
 			if (inner && (u.pathname === '/art' || u.pathname.endsWith('/art/remote'))) url = inner;
 		} catch {
