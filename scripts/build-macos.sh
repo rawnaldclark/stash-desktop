@@ -36,20 +36,34 @@ echo "== Tauri macOS bundle: .app + .dmg (ad-hoc signed) =="
 # ---- Self-contained macOS: bundle libmpv.2.dylib + its transitive dylibs, rewrite to @loader_path, re-sign ad-hoc.
 APP="$ROOT/target/release/bundle/macos/Stash.app"
 MPV_LIB="${STASH_MPV_LIBRARY:-$(brew --prefix mpv 2>/dev/null)/lib/libmpv.2.dylib}"
-[ -f "$MPV_LIB" ] || { echo "libmpv.2.dylib not found for bundling (set STASH_MPV_LIBRARY); app will need brew mpv at runtime"; MPV_LIB=""; }
-if [ -n "$MPV_LIB" ] && command -v dylibbundler >/dev/null; then
+# A Stash.app without its own libmpv plays nothing on a Mac without Homebrew's mpv: that is a failed build, not a warning.
+[ -f "$MPV_LIB" ] || { echo "libmpv.2.dylib not found for bundling: brew install mpv, or set STASH_MPV_LIBRARY"; exit 1; }
+command -v dylibbundler >/dev/null || { echo "dylibbundler not found: brew install dylibbundler"; exit 1; }
+{
   mkdir -p "$APP/Contents/Frameworks"
   cp -L "$MPV_LIB" "$APP/Contents/MacOS/libmpv.2.dylib"
-  dylibbundler -b -x "$APP/Contents/MacOS/libmpv.2.dylib" -d "$APP/Contents/Frameworks" -p "@loader_path/../Frameworks" -cd -of -ns || true
-  install_name_tool -id @loader_path/libmpv.2.dylib "$APP/Contents/MacOS/libmpv.2.dylib" || true
+  dylibbundler -b -x "$APP/Contents/MacOS/libmpv.2.dylib" -d "$APP/Contents/Frameworks" -p "@loader_path/../Frameworks" -cd -of -ns
+  install_name_tool -id @loader_path/libmpv.2.dylib "$APP/Contents/MacOS/libmpv.2.dylib"
   # dylibbundler can add @loader_path/../Frameworks twice; dyld rejects duplicate LC_RPATH. Remove extra copies (loop until one remains).
   while [ "$(otool -l "$APP/Contents/MacOS/libmpv.2.dylib" | grep -c '@loader_path/../Frameworks')" -gt 1 ]; do
     install_name_tool -delete_rpath "@loader_path/../Frameworks/" "$APP/Contents/MacOS/libmpv.2.dylib" 2>/dev/null \
       || install_name_tool -delete_rpath "@loader_path/../Frameworks" "$APP/Contents/MacOS/libmpv.2.dylib" 2>/dev/null || break
   done
-  codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+  codesign --force --deep --sign - "$APP"
   echo "Bundled libmpv.2.dylib + deps; ad-hoc signed."
-fi
+}
+
+# Tauri made its .dmg before libmpv went into the .app: made again from the finished .app, with the Applications shortcut.
+DMG_DIR="$ROOT/target/release/bundle/dmg"
+VERSION="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$ROOT/apps/desktop/src-tauri/tauri.conf.json" | head -1)"
+DMG="$DMG_DIR/Stash_${VERSION}_$(uname -m | sed 's/arm64/aarch64/').dmg"
+STAGE="$(mktemp -d)"
+cp -R "$APP" "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+mkdir -p "$DMG_DIR"
+rm -f "$DMG_DIR"/*.dmg
+hdiutil create -volname Stash -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+rm -rf "$STAGE"
 
 echo "Built:"
 echo "  $ROOT/target/release/bundle/macos/Stash.app"

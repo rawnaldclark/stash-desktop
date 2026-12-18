@@ -1,0 +1,112 @@
+# Builds and tests Stash desktop on macOS and Linux: every push to main and every pull request, and by hand.
+# The Windows build is still made on the maintainer's PC (scripts in the release notes); this is the Mac and Linux side.
+# Nothing private goes in: these are test builds, without the Last.fm key or the service addresses a release carries.
+name: macOS and Linux
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # No phone transfer during tests, and the seal's key in a file, never the runner's keychain.
+  STASH_NO_PHONE: "1"
+  STASH_SEAL_STORE: file
+
+jobs:
+  linux:
+    name: Linux (x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages (Tauri's, and libmpv)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl file libssl-dev libxdo-dev libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf libmpv-dev libmpv2 xdg-utils
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/ui/package-lock.json
+      - name: Rust tests
+        env:
+          STASH_MPV_LIBRARY: /usr/lib/x86_64-linux-gnu/libmpv.so.2
+        run: cargo test -p stash-core -p stashd
+      - name: UI tests
+        working-directory: apps/desktop/ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+      - name: Build .deb and AppImage
+        working-directory: apps/desktop/src-tauri
+        run: |
+          (cd ../ui && npm run build)
+          npx --yes @tauri-apps/cli@2 build --bundles deb,appimage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stash-linux-x86_64
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+
+  macos:
+    name: macOS (Apple Silicon)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: libmpv and the bundler
+        run: brew install mpv dylibbundler
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/ui/package-lock.json
+      - name: Rust tests
+        run: |
+          export STASH_MPV_LIBRARY="$(brew --prefix mpv)/lib/libmpv.2.dylib"
+          cargo test -p stash-core -p stashd
+      - name: UI tests
+        working-directory: apps/desktop/ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+      - name: Build the app (.app with libmpv inside, and .dmg)
+        run: bash scripts/build-macos.sh
+      - name: The app carries its own libmpv
+        run: |
+          APP=target/release/bundle/macos/Stash.app
+          test -f "$APP/Contents/MacOS/libmpv.2.dylib"
+          # Nothing it loads may point outside the app, at Homebrew.
+          ! otool -L "$APP/Contents/MacOS/libmpv.2.dylib" "$APP"/Contents/Frameworks/*.dylib | grep -E "/opt/homebrew|/usr/local/(opt|Cellar)"
+          codesign --verify --deep --strict "$APP"
+          # The .dmg holds that same app, libmpv and all.
+          DMG="$(ls target/release/bundle/dmg/*.dmg)"
+          hdiutil attach -nobrowse -readonly -mountpoint /tmp/stash-dmg "$DMG"
+          test -f /tmp/stash-dmg/Stash.app/Contents/MacOS/libmpv.2.dylib
+          hdiutil detach /tmp/stash-dmg
+          ditto -c -k --keepParent "$APP" Stash-macos-arm64.app.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stash-macos-arm64
+          path: |
+            Stash-macos-arm64.app.zip
+            target/release/bundle/dmg/*.dmg
+          if-no-files-found: error

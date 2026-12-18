@@ -81,8 +81,8 @@ fn windows_default_output() -> Option<String> {
     }
 }
 
-/// The libmpv to load: the one [`LIBRARY_ENV`] names, else one beside the running program, else (macOS) a
-/// system/Homebrew `libmpv.2.dylib`. See [`find_library_in`] + [`brew_dirs`].
+/// The libmpv to load: the one [`LIBRARY_ENV`] names, else one beside the running program, else the system's (Homebrew's on
+/// macOS, the distribution's on Linux). See [`find_library_in`] + [`brew_dirs`].
 pub fn find_library() -> Option<PathBuf> {
     let env = std::env::var_os(LIBRARY_ENV).map(PathBuf::from);
     let exe_dir = std::env::current_exe()
@@ -127,7 +127,8 @@ fn library_name() -> &'static str {
     }
 }
 
-/// On macOS, system/Homebrew locations libmpv installs to; empty elsewhere (Windows uses one beside the program).
+/// Where the system's libmpv is: Homebrew's places on macOS, the distribution's library folders on Linux (the `libmpv2`
+/// package and its kin); none on Windows, which uses the one beside the program.
 fn brew_dirs() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     {
@@ -136,7 +137,15 @@ fn brew_dirs() -> Vec<PathBuf> {
             .map(PathBuf::from)
             .collect()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let multiarch = format!("/usr/lib/{}-linux-gnu", std::env::consts::ARCH);
+        [multiarch.as_str(), "/usr/lib64", "/usr/lib", "/usr/local/lib", "/app/lib"]
+            .iter()
+            .map(PathBuf::from)
+            .collect()
+    }
+    #[cfg(windows)]
     {
         Vec::new()
     }
@@ -428,10 +437,18 @@ mod tests {
         assert!(dirs.iter().any(|d| d == Path::new("/usr/local/lib"))); // Intel
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     #[test]
-    fn brew_dirs_empty_off_macos() {
+    fn no_system_places_on_windows() {
         assert!(brew_dirs().is_empty());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn linux_looks_in_the_distribution_s_library_folders() {
+        let dirs = brew_dirs();
+        assert!(dirs.iter().any(|d| d == Path::new("/usr/lib")));
+        assert!(dirs.iter().any(|d| d.to_string_lossy().ends_with("-linux-gnu")));
     }
 
     #[test]
