@@ -10,7 +10,7 @@
 	import { communityHome } from '../lib/community/home.svelte';
 	import { H, pinMenu } from '../lib/home/pins.svelte';
 	import type { AlbumMeta, PinRef } from '../lib/home/pins';
-	import { atEvent } from '../lib/desktop/playlist-folders';
+	import { atEvent, mixMenu } from '../lib/desktop/playlist-folders';
 	import Card from '../lib/ui/Card.svelte';
 	import { L, ui } from '../lib/ui/state.svelte';
 	import { T } from '../lib/desktop/youtube.svelte';
@@ -65,7 +65,7 @@
 		<div class="shelf-w" use:shelf>
 			<div class="shelf">
 				{#each mixes as m (m.id)}
-					<Card title={m.title} sub={m.description} items={m.items} href="/mix/{m.id}" pin={pinOf({ kind: 'mix', id: m.id })} />
+					<Card title={m.title} sub={m.description} items={m.items} href="/mix/{m.id}" pin={pinOf({ kind: 'mix', id: m.id })} oncontext={(e) => { e.preventDefault(); mixMenu(m.id, m.title, atEvent(e)); }} />
 				{/each}
 			</div>
 		</div>

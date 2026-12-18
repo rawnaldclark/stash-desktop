@@ -10,6 +10,7 @@
 	import Tile from '../../../lib/ui/Tile.svelte';
 	import TrackRow from '../../../lib/ui/TrackRow.svelte';
 	import WindowRows from '../../../lib/ui/WindowRows.svelte';
+	import { canPost, composer } from '../../../lib/community/posting.svelte';
 	import { untrack } from 'svelte';
 	import { P, type PickList } from '../../../lib/ui/pick.svelte';
 	import { reorder } from '../../../lib/ui/reorder';
@@ -161,6 +162,7 @@
 			<button type="button" class="act-ib" aria-label="Move to folder" title={folder ? `In ${folder.name}` : 'Move to folder'} aria-haspopup="menu" onclick={(e) => playlistMenu(pl, under(e.currentTarget))}><Icon name="drive_file_move" /></button>
 			<button type="button" class="act-ib" aria-label="Rename playlist" title="Rename" onclick={() => { draft = pl.name; editing = true; }}><Icon name="edit" /></button>
 			<button type="button" class="act-ib" aria-label="Save as a playlist file" title="Save as a playlist file (.m3u8)" onclick={() => void savePlaylistFile(pl.id)}><Icon name="ios_share" /></button>
+			{#if canPost()}<button type="button" class="act-ib" aria-label="Post {pl.name} to Community" title="Post to Community" aria-haspopup="dialog" onclick={() => void composer.post({ kind: 'playlist', id: pl.id })}><Icon name="groups" /></button>{/if}
 			{#if confirmDelete}
 				<button type="button" class="btn danger" disabled={removal?.how === 'notYet'} onclick={remove}>Delete this playlist</button>
 				<button type="button" class="btn ghost" onclick={() => (confirmDelete = false)}>Keep it</button>
