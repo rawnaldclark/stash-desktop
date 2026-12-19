@@ -169,17 +169,29 @@ fn main() -> Result<()> {
                     }
                 })?;
             // Set before any of the page's own script runs.
-            let script = format!("window.__STASH_CORE__ = 'http://127.0.0.1:{port}'; window.__STASH_KEY__ = '{key}'; window.__STASH_BENCH__ = {measuring};");
-            let window = WebviewWindowBuilder::new(app, windows::MAIN, WebviewUrl::App("index.html".into()))
+            // macOS keeps the system's window frame (the traffic lights on the left). Windows and Linux have none: the page
+            // draws its own top bar (TitleBar.svelte), with the window's three buttons. The page is told which it is.
+            let native_frame = cfg!(target_os = "macos");
+            let script = format!(
+                "window.__STASH_CORE__ = 'http://127.0.0.1:{port}'; window.__STASH_KEY__ = '{key}'; window.__STASH_BENCH__ = {measuring}; window.__STASH_NATIVE_FRAME__ = {native_frame};"
+            );
+            let builder = WebviewWindowBuilder::new(app, windows::MAIN, WebviewUrl::App("index.html".into()))
                 .title("Stash")
                 .inner_size(1400.0, 900.0)
                 .min_inner_size(640.0, 400.0)
-                // No system frame: the page draws its own top bar (TitleBar.svelte), with the window's three buttons. The
-                // edges still resize it, and Windows still gives it its shadow.
-                .decorations(false)
+                // Without a system frame the edges still resize the window, and Windows still gives it its shadow.
+                .decorations(native_frame)
                 .shadow(true)
-                .initialization_script(&script)
-                .build()?;
+                .initialization_script(&script);
+            // macOS only (the port's choice): the window opens in the system's own full screen, the menu bar and the Dock hidden.
+            #[cfg(target_os = "macos")]
+            let builder = builder.fullscreen(true);
+            let window = builder.build()?;
+            // The page inspector: every debug build has it, a release build only when built with `--features devtools`.
+            #[cfg(any(debug_assertions, feature = "devtools"))]
+            if std::env::var_os("STASH_DEVTOOLS").is_some_and(|v| v == "1") {
+                window.open_devtools();
+            }
             app.manage(windows::PageScript(script));
             if !measuring {
                 media_controls::start(app.handle().clone(), &window, port);
