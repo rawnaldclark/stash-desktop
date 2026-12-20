@@ -5,6 +5,7 @@
 	import { player, tubeItem } from '../../../lib/app';
 	import { Refused } from '../../../lib/core';
 	import { M, mixOf, refreshMix, type Mix } from '../../../lib/desktop/mixes.svelte';
+	import { canPost, composer } from '../../../lib/community/posting.svelte';
 	import Icon from '../../../lib/ui/Icon.svelte';
 	import Tile from '../../../lib/ui/Tile.svelte';
 	import TrackRow from '../../../lib/ui/TrackRow.svelte';
@@ -96,6 +97,7 @@
 			<button type="button" class="act-ib" aria-label="Shuffle {mix.title}" title="Shuffle" disabled={!items.length} onclick={() => void player.shuffleAll(items, { from: mix?.title })}><Icon name="shuffle" /></button>
 			<button type="button" class="act-ib" aria-label="Add {mix.title} to Up next" title="Add to Up next" disabled={!items.length} onclick={upNext}><Icon name="queue_play_next" /></button>
 			<button type="button" class="act-ib" class:spin={refreshing} aria-label="Refresh {mix.title}" title={refreshing ? 'Finding songs…' : 'Refresh: other songs now'} disabled={refreshing || ui.offline} onclick={() => void refresh()}><Icon name="refresh" /></button>
+			{#if canPost()}<button type="button" class="act-ib" aria-label="Post {mix.title} to Community" title="Post to Community" aria-haspopup="dialog" disabled={!items.length} onclick={() => void composer.post({ kind: 'mix', id: id })}><Icon name="groups" /></button>{/if}
 		</div>
 		{#if items.length}
 			<div class="trk-list">

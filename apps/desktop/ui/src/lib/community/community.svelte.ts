@@ -336,8 +336,13 @@ export class CommunityState {
 
 	// ---- posts
 
-	/** A post was made (Phase 5's dialog): the lists reload. */
+	/** A post was made (PostDialog.svelte): the lists reload. A load already out may have been answered before the post, so it is dropped. */
 	posted(): void {
+		this.feedSeq++;
+		this.loadingFeed = null;
+		this.feedLoading = false;
+		this.loadedAt = 0;
+		this.me = null;
 		this.revision++;
 	}
 

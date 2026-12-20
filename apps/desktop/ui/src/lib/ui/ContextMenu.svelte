@@ -13,6 +13,7 @@
 	import { said } from '../core';
 	import { albumHref, albumLink, artistHref, artistLink } from '../identity';
 	import Icon from './Icon.svelte';
+	import { canPost, composer } from '../community/posting.svelte';
 	import type { IconName } from './icons';
 	import { L, S, ui } from './state.svelte';
 	import { requestSong } from './request';
@@ -248,6 +249,10 @@
 				{@render entry(allLiked ? 'check_circle' : 'add_circle_outline', allLiked ? 'Remove from Likes' : `Like all ${targets.length}`, () => run(likeAll))}
 			{:else}
 				{@render entry(L.isLiked(m.item) ? 'check_circle' : 'add_circle_outline', L.isLiked(m.item) ? 'Remove from Likes' : 'Like', () => run(() => L.toggleLike(m.item)))}
+			{/if}
+			{#if !isGroup && canPost()}
+				{@const item = m.item}
+				{@render entry('groups', 'Post to Community', () => run(() => composer.post({ kind: 'song', item })))}
 			{/if}
 			{#if m.downloads}
 				<!-- Picked on Downloads: each song by its own state. -->

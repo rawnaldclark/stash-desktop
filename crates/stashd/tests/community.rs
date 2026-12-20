@@ -596,3 +596,34 @@ fn a_share_service_that_hangs_holds_only_a_few_calls_and_sessions_are_not_among_
     assert_eq!(client.get("/api/community/feed").status, 200);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn songs_to_post_are_read_from_the_library_and_nothing_is_asked_of_the_share_service() {
+    let dir = scratch("songs");
+    let db = dir.join("library.db");
+    let ids = {
+        let mut library = stash_core::Library::open(&db).unwrap();
+        let song = |title: &str| stash_core::import::Song { title: title.into(), artist: "Someone".into(), ..Default::default() };
+        let ids = library.adopt_songs(&[song("Alpha"), song("Other")]).unwrap();
+        library.set_art_if_none(ids[0], "https://i.scdn.co/image/a").unwrap();
+        ids
+    };
+    let share = Upstream::start();
+    let client = Client::new(&core(&db, &share.url));
+    let answer = client.send("POST", "/api/community/songs", None, &json!({ "ids": [ids[1], ids[0], 999] }));
+    assert_eq!(
+        (answer.status, answer.json()),
+        (
+            200,
+            json!({ "songs": [
+                { "id": ids[1], "t": "Other", "a": "Someone" },
+                { "id": ids[0], "t": "Alpha", "a": "Someone", "art": "https://i.scdn.co/image/a" },
+            ] })
+        )
+    );
+    for bad in [json!({}), json!({ "ids": "1" }), json!({ "ids": ["1"] }), json!({ "ids": vec![1; 501] })] {
+        assert_eq!(client.send("POST", "/api/community/songs", None, &bad).status, 400);
+    }
+    assert_eq!(client.get("/api/community/songs").status, 405);
+    assert_eq!(share.count(), 0);
+}
