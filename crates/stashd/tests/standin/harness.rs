@@ -1,6 +1,8 @@
 //! A test core on a scratch library against the stand-in, and the window's calls to it.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once};
 use std::time::Duration;
 
@@ -23,6 +25,29 @@ pub fn quiet() {
         std::env::set_var("STASH_NO_PHONE", "1");
         std::env::set_var("STASH_SEAL_STORE", "file");
     });
+}
+
+/// The cores the test on this thread started. They stop when the test ends (its thread ends, passed or failed): a
+/// core holds some thirty threads, and a Mac gives one program about two thousand, fewer than a run of every test in a
+/// file would hold if each core ran to the end of the run.
+struct Started(Vec<Arc<AtomicBool>>);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        for stop in &self.0 {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+thread_local! {
+    static STARTED: RefCell<Started> = const { RefCell::new(Started(Vec::new())) };
+}
+
+/// Runs `core` on a thread of its own until the test that started it ends.
+fn start(core: Core) {
+    STARTED.with(|started| started.borrow_mut().0.push(core.stopper()));
+    std::thread::spawn(move || core.run());
 }
 
 /// A scratch folder for one test (its library, its downloads folder `Music`, and what the core keeps beside the library).
@@ -54,7 +79,7 @@ pub fn core_at(dir: &Path, standin: &Arc<Standin>, base: &str, mpv: Option<PathB
         .with_accounts(true)
         .with_account_kdf(KDF_SMALL.0, KDF_SMALL.1, KDF_SMALL.2);
     let base = format!("http://127.0.0.1:{}", core.port());
-    std::thread::spawn(move || core.run());
+    start(core);
     base
 }
 
@@ -71,7 +96,7 @@ pub fn core_cut(dir: &Path, standin: &Arc<Standin>, part_bytes: usize) -> String
         .with_account_kdf(KDF_SMALL.0, KDF_SMALL.1, KDF_SMALL.2)
         .with_mirror_part_bytes(part_bytes);
     let base = format!("http://127.0.0.1:{}", core.port());
-    std::thread::spawn(move || core.run());
+    start(core);
     base
 }
 
@@ -88,7 +113,7 @@ pub fn core_pausing_deletes(dir: &Path, standin: &Arc<Standin>, ms: u64) -> Stri
         .with_account_kdf(KDF_SMALL.0, KDF_SMALL.1, KDF_SMALL.2)
         .with_mirror_delete_pause(ms);
     let base = format!("http://127.0.0.1:{}", core.port());
-    std::thread::spawn(move || core.run());
+    start(core);
     base
 }
 
@@ -105,7 +130,7 @@ pub fn core_saving_code_to(dir: &Path, standin: &Arc<Standin>, file: &Path) -> S
         .with_account_kdf(KDF_SMALL.0, KDF_SMALL.1, KDF_SMALL.2)
         .with_recovery_file_at(file.to_path_buf());
     let base = format!("http://127.0.0.1:{}", core.port());
-    std::thread::spawn(move || core.run());
+    start(core);
     base
 }
 
@@ -119,7 +144,7 @@ pub fn core_without_accounts(dir: &Path, standin: &Arc<Standin>) -> String {
         .with_sync_transport(Arc::new(Via(Arc::clone(standin))), "http://127.0.0.1:9")
         .with_accounts(false);
     let base = format!("http://127.0.0.1:{}", core.port());
-    std::thread::spawn(move || core.run());
+    start(core);
     base
 }
 

@@ -35,7 +35,7 @@ jobs:
             build-essential curl file libssl-dev libxdo-dev libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev librsvg2-dev patchelf libmpv2 libdbus-1-dev pkg-config xdg-utils \
             git meson ninja-build libavcodec-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev \
-            libswscale-dev libass-dev libplacebo-dev liblua5.2-dev libpulse-dev libasound2-dev libpipewire-0.3-dev
+            libswscale-dev libass-dev liblua5.2-dev libpulse-dev libasound2-dev libpipewire-0.3-dev python3-jinja2
       - name: The libmpv Stash carries (kept between runs)
         id: mpv
         uses: actions/cache@v4

@@ -112,7 +112,7 @@ Outputs: `target/release/bundle/macos/Stash.app` and `target/release/bundle/dmg/
 
 ## Linux (x86_64)
 
-Built on Ubuntu 24.04 as a `.deb` and an AppImage (`.github/workflows/platforms.yml`). Both carry their own `libmpv.so.2`, mpv 0.40 built by `scripts/build-libmpv-linux.sh`, in `/usr/lib/stash/`. Stash loads that one before the system's, because a distribution's mpv may not do: 0.37 (Ubuntu 24.04) has no `pitch` property, which Tuning needs, and 0.41 (Ubuntu 26.04) drops a few milliseconds of audio each time the equalizer changes mid-song. The carried library uses the system's FFmpeg, which is why the `.deb` still depends on `libmpv2`: that package brings the same libraries.
+Built on Ubuntu 24.04 as a `.deb` and an AppImage (`.github/workflows/platforms.yml`). Both carry their own `libmpv.so.2` in `/usr/lib/stash/`: mpv 0.42, the release the Windows and macOS builds play with, built by `scripts/build-libmpv-linux.sh`. Stash loads that one before the system's, because a distribution's mpv may not do: 0.37 (Ubuntu 24.04) has no `pitch` property, which Tuning needs, and 0.41 (Ubuntu 26.04) drops a few milliseconds of audio each time the equalizer changes mid-song. The carried library uses the system's FFmpeg, which is why the `.deb` still depends on `libmpv2`: that package brings the same libraries.
 
 To build it yourself: install the packages the workflow's first step lists, run `bash scripts/build-libmpv-linux.sh apps/desktop/src-tauri/linux`, build the UI, then in `apps/desktop/src-tauri` run `npx @tauri-apps/cli@2 build --bundles deb,appimage`. To run the tests against it, point `STASH_MPV_LIBRARY` at `apps/desktop/src-tauri/linux/libmpv.so.2`.
 
