@@ -10,14 +10,14 @@ const FILES: Record<Cat, string[]> = {
 	playback: ['./Playback.svelte', '../../lib/desktop/Blocked.svelte'],
 	sources: ['./Sources.svelte'],
 	library: ['./Library.svelte'],
-	scrobbling: [],
+	scrobbling: ['./DiscordStatus.svelte'],
 	shortcuts: ['../../lib/desktop/Shortcuts.svelte'],
 	appearance: ['./Appearance.svelte'],
 	about: ['./FromStash.svelte']
 };
 const pages = import.meta.glob(['./*.svelte', '../../lib/desktop/{YourPhone,Blocked,Shortcuts}.svelte'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
 const read = (f: string) => pages[f] ?? '';
-const all: Ctx = { online: true, accounts: true, signedIn: true, sound: true, outputs: true, tuning: true, radio: true, shortcuts: true, room: true, window: true };
+const all: Ctx = { online: true, accounts: true, signedIn: true, sound: true, outputs: true, tuning: true, radio: true, shortcuts: true, room: true, window: true, discord: true };
 const off = Object.fromEntries(Object.keys(all).map((k) => [k, false])) as Ctx;
 
 describe('settings search index', () => {
@@ -48,6 +48,7 @@ describe('settings search index', () => {
 		expect(search('oled', ENTRIES)[0].target).toBe('bk-l');
 		expect(search('dark mode', ENTRIES)[0].target).toBe('th-l');
 		expect(search('lastfm', ENTRIES).map((e) => e.cat)).toContain('scrobbling');
+		expect(search('rich presence', ENTRIES)[0].target).toBe('dc-l');
 		expect(search('headphon', ENTRIES).map((e) => e.target)).toContain('corr-l');
 		expect(search('m3u', ENTRIES)[0].target).toBe('m3u-l');
 		expect(search('  ', ENTRIES)).toEqual([]);
@@ -67,6 +68,9 @@ describe('settings search index', () => {
 		expect(t(local)).not.toContain('phone-remote');
 		expect(t(local)).not.toContain('sk-l');
 		expect(t(local)).toContain('folders-l');
+		expect(t(local)).not.toContain('dc-l');
+		expect(t({ ...all, discord: false })).not.toContain('dc-l');
+		expect(t(all)).toContain('dc-l');
 		expect(t({ ...all, signedIn: false })).not.toContain('st-pw');
 		expect(t({ ...all, signedIn: false })).toContain('set-title');
 		expect(t(off)).toContain('how-l');

@@ -1086,6 +1086,10 @@ export function lyrics(song: { id: number } | { title: string; artist: string; a
 /** Whether songs like the last ones are added when the queue ends. */
 export const autoplaySettings = () => get<{ on: boolean }>('/api/settings/autoplay');
 export const setAutoplay = (on: boolean) => post<{ on: boolean }>('/api/settings/autoplay', { on });
+/** Whether the song playing is shown on the listener's Discord profile, and whether this program can tell Discord at all. */
+export type DiscordSettings = { available: boolean; on: boolean };
+export const discordSettings = () => get<DiscordSettings>('/api/settings/discord');
+export const setDiscordSettings = (on: boolean) => post<DiscordSettings>('/api/settings/discord', { on });
 /** Whether this build has similar music from Last.fm (radio), and whether it is on. */
 export type SimilarSettings = { available: boolean; on: boolean };
 export const similarSettings = () => get<SimilarSettings>('/api/settings/similar');

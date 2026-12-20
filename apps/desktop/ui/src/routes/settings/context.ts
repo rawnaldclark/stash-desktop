@@ -15,5 +15,6 @@ export const settingsCtx = (): Ctx => ({
 	radio: R.available,
 	shortcuts: prefs.shortcutsOk === true,
 	room: prefs.room != null,
-	window: !measuring
+	window: !measuring,
+	discord: prefs.discord?.available === true
 });

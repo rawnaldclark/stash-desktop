@@ -144,6 +144,13 @@ fn main() -> Result<()> {
             } else {
                 core.with_youtube(Default::default(), stash_core::reach::Reach::Internet)
             };
+            // The song playing on the listener's Discord profile, when this build was given Stash's Discord
+            // application (its id is no secret). Left out of a measurement.
+            let discord = std::env::var("STASH_DISCORD_APP").ok();
+            let core = match stashd::discord::app_id(discord.as_deref().or(option_env!("STASH_DISCORD_APP"))) {
+                Some(app) if !measuring => core.with_discord(app),
+                _ => core,
+            };
             // The page may ask for the mini player (a measurement keeps the one window it measures).
             let core = if measuring {
                 core
