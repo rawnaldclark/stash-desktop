@@ -28,12 +28,23 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: System packages (Tauri's, and libmpv)
+      - name: System packages (Tauri's, and what libmpv is built from)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential curl file libssl-dev libxdo-dev libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev librsvg2-dev patchelf libmpv-dev libmpv2 libdbus-1-dev pkg-config xdg-utils
+            libayatana-appindicator3-dev librsvg2-dev patchelf libmpv2 libdbus-1-dev pkg-config xdg-utils \
+            git meson ninja-build libavcodec-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev \
+            libswscale-dev libass-dev libplacebo-dev liblua5.2-dev libpulse-dev libasound2-dev libpipewire-0.3-dev
+      - name: The libmpv Stash carries (kept between runs)
+        id: mpv
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/src-tauri/linux
+          key: libmpv-linux-x86_64-${{ hashFiles('scripts/build-libmpv-linux.sh') }}
+      - name: Build it
+        if: steps.mpv.outputs.cache-hit != 'true'
+        run: bash scripts/build-libmpv-linux.sh apps/desktop/src-tauri/linux
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
@@ -41,10 +52,10 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: apps/desktop/ui/package-lock.json
-      - name: Rust tests
-        env:
-          STASH_MPV_LIBRARY: /usr/lib/x86_64-linux-gnu/libmpv.so.2
-        run: cargo test -p stash-core -p stashd
+      - name: Rust tests, on the libmpv Stash carries
+        run: |
+          export STASH_MPV_LIBRARY="$PWD/apps/desktop/src-tauri/linux/libmpv.so.2"
+          cargo test -p stash-core -p stashd
       - name: UI tests
         working-directory: apps/desktop/ui
         run: |
@@ -56,6 +67,21 @@ jobs:
         run: |
           (cd ../ui && npm run build)
           npx --yes @tauri-apps/cli@2 build --bundles deb,appimage
+      - name: Both packages carry that libmpv, and it finds its libraries
+        run: |
+          DEB="$(ls target/release/bundle/deb/*.deb)"
+          dpkg -c "$DEB" | grep -E " \./usr/lib/stash/libmpv\.so\.2$"
+          dpkg -I "$DEB" | grep -E "^ Depends:.*libmpv2"
+          # Installed, every library it names is there (libmpv2's own are the same ones).
+          sudo apt-get install -y --no-install-recommends "./$DEB" > /dev/null
+          ! ldd /usr/lib/stash/libmpv.so.2 | grep "not found"
+          APPIMAGE="$(ls "$PWD"/target/release/bundle/appimage/*.AppImage)"
+          chmod +x "$APPIMAGE"
+          (cd "$RUNNER_TEMP" && "$APPIMAGE" --appimage-extract > /dev/null)
+          test -f "$RUNNER_TEMP/squashfs-root/usr/lib/stash/libmpv.so.2"
+          # What of its libraries the AppImage brings itself, and what it leaves to the system.
+          ls "$RUNNER_TEMP/squashfs-root/usr/lib" | grep -cE "^lib(av|sw|ass|placebo|lua)" || true
+          LD_LIBRARY_PATH="$RUNNER_TEMP/squashfs-root/usr/lib" ldd "$RUNNER_TEMP/squashfs-root/usr/lib/stash/libmpv.so.2" | grep -E "libav|libass|libplacebo|not found" | sed 's/(0x.*//'
       - uses: actions/upload-artifact@v4
         with:
           name: stash-linux-x86_64

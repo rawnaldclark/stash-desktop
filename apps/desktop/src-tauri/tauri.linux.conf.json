@@ -5,7 +5,15 @@
     "linux": {
       "deb": {
         "depends": ["libmpv2"],
+        "files": {
+          "/usr/lib/stash/libmpv.so.2": "linux/libmpv.so.2"
+        },
         "section": "sound"
+      },
+      "appimage": {
+        "files": {
+          "/usr/lib/stash/libmpv.so.2": "linux/libmpv.so.2"
+        }
       },
       "rpm": {
         "depends": ["mpv-libs"]

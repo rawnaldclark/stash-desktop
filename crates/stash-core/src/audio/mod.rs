@@ -81,14 +81,28 @@ fn windows_default_output() -> Option<String> {
     }
 }
 
-/// The libmpv to load: the one [`LIBRARY_ENV`] names, else one beside the running program, else the system's (Homebrew's on
-/// macOS, the distribution's on Linux). See [`find_library_in`] + [`brew_dirs`].
+/// The libmpv to load: the one [`LIBRARY_ENV`] names, else one beside the running program, else on Linux the one Stash
+/// carries ([`carried_dir`]), else the system's (Homebrew's on macOS, the distribution's on Linux). See
+/// [`find_library_in`] + [`brew_dirs`].
 pub fn find_library() -> Option<PathBuf> {
     let env = std::env::var_os(LIBRARY_ENV).map(PathBuf::from);
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    find_library_in(env, exe_dir, library_name(), &brew_dirs())
+    let mut dirs = Vec::new();
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        dirs.extend(exe_dir.as_deref().and_then(carried_dir));
+    }
+    dirs.extend(brew_dirs());
+    find_library_in(env, exe_dir, library_name(), &dirs)
+}
+
+/// Where a Linux package of Stash puts the libmpv it carries, for a program in `exe_dir`: `lib/stash` beside the
+/// program's `bin` (`/usr/lib/stash` for the .deb's `/usr/bin`, and the same inside an AppImage). It comes before the
+/// system's: a distribution's mpv may lack what Tuning needs, or drop audio when the equalizer changes
+/// (`scripts/build-libmpv-linux.sh`).
+fn carried_dir(exe_dir: &Path) -> Option<PathBuf> {
+    Some(exe_dir.parent()?.join("lib").join("stash"))
 }
 
 /// Pure core of [`find_library`], in order:
@@ -416,6 +430,26 @@ mod tests {
         assert_eq!(find_library_in(None, Some(empty_exe), name, &[]), None);
         assert_eq!(find_library_in(None, None, name, &[]), None);
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_linux_package_s_own_libmpv_comes_before_the_system_s() {
+        let name = library_name();
+        let root = tmp_root("carried");
+        let (bin, system) = (root.join("usr").join("bin"), root.join("system"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let carried = carried_dir(&bin).unwrap();
+        assert_eq!(carried, root.join("usr").join("lib").join("stash"));
+        touch(&system.join(name));
+        let dirs = [carried.clone(), system.clone()];
+        // Not there (a build run from the source tree): the system's.
+        assert_eq!(find_library_in(None, Some(bin.clone()), name, &dirs), Some(system.join(name)));
+        touch(&carried.join(name));
+        assert_eq!(find_library_in(None, Some(bin.clone()), name, &dirs), Some(carried.join(name)));
+        // One beside the program still wins.
+        touch(&bin.join(name));
+        assert_eq!(find_library_in(None, Some(bin.clone()), name, &dirs), Some(bin.join(name)));
         let _ = std::fs::remove_dir_all(&root);
     }
 
