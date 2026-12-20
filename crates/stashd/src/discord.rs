@@ -44,6 +44,10 @@ pub(crate) fn on(library: &Library) -> bool {
     library.setting(SETTING).ok().flatten().as_deref() == Some("1")
 }
 
+/// Stash's own Discord application, the name a profile shows above the song ("Stash"). An application's id is no
+/// secret: Discord shows it to anyone.
+pub const STASH: &str = "1532188030285385869";
+
 /// The application id as Discord gives it (only digits), or none.
 pub fn app_id(given: Option<&str>) -> Option<String> {
     let id = given?.trim();
@@ -653,5 +657,6 @@ mod tests {
         assert_eq!(app_id(Some("12345")), None);
         assert_eq!(app_id(Some("12345678901234567x")), None);
         assert_eq!(app_id(None), None);
+        assert_eq!(app_id(Some(STASH)).as_deref(), Some(STASH));
     }
 }

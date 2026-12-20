@@ -144,10 +144,12 @@ fn main() -> Result<()> {
             } else {
                 core.with_youtube(Default::default(), stash_core::reach::Reach::Internet)
             };
-            // The song playing on the listener's Discord profile, when this build was given Stash's Discord
-            // application (its id is no secret). Left out of a measurement.
+            // The song playing on the listener's Discord profile, under Stash's own Discord application. Another
+            // application can be named when the app is built or started (STASH_DISCORD_APP; one that is no
+            // application id, such as 0, leaves Discord out). Left out of a measurement.
             let discord = std::env::var("STASH_DISCORD_APP").ok();
-            let core = match stashd::discord::app_id(discord.as_deref().or(option_env!("STASH_DISCORD_APP"))) {
+            let discord = discord.as_deref().or(option_env!("STASH_DISCORD_APP")).unwrap_or(stashd::discord::STASH);
+            let core = match stashd::discord::app_id(Some(discord)) {
                 Some(app) if !measuring => core.with_discord(app),
                 _ => core,
             };
