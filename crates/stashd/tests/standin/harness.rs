@@ -17,8 +17,12 @@ pub const KDF_SMALL: (u32, u32, u32) = (32 * 1024, 2, 1);
 
 pub fn quiet() {
     static ONCE: Once = Once::new();
-    // A core run on a test library never looks at a real phone (set before any core starts).
-    ONCE.call_once(|| unsafe { std::env::set_var("STASH_NO_PHONE", "1") });
+    // A core run on a test library never looks at a real phone, and never asks the system's key store (on a Mac the
+    // Keychain, which stops a test at a prompt nobody answers): set before any core starts.
+    ONCE.call_once(|| unsafe {
+        std::env::set_var("STASH_NO_PHONE", "1");
+        std::env::set_var("STASH_SEAL_STORE", "file");
+    });
 }
 
 /// A scratch folder for one test (its library, its downloads folder `Music`, and what the core keeps beside the library).
