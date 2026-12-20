@@ -48,6 +48,32 @@ fn until(player: &Player, what: &str, wanted: impl Fn(&PlayerState) -> bool) -> 
     }
 }
 
+/// The WAV the engine wrote, once the engine has closed it: its header then says how long it is. The engine closes the
+/// file when it rests after the last song, and writes it from the start again when the next song opens the output, so
+/// a song's samples are read in between.
+fn closed_wav(path: &Path) -> Wav {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let bytes = std::fs::read(path).unwrap_or_default();
+        let data = bytes.windows(4).position(|w| w == b"data");
+        let said = data
+            .filter(|at| at + 8 <= bytes.len())
+            .map(|at| u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize);
+        if let (Some(at), Some(said)) = (data, said) {
+            if said > 0 && at + 8 + said == bytes.len() {
+                return read_wav(path);
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "waited 30 s for the engine to close {}: {} bytes, its header says {said:?}",
+            path.display(),
+            bytes.len()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The samples of a WAV the engine wrote, as floats: 16-bit, 32-bit or float.
 fn floats(wav: &Wav) -> Vec<f32> {
     match (wav.format, wav.bits) {
@@ -654,6 +680,8 @@ fn turned_off_mid_song_it_glides_out_and_the_samples_come_back_exact() {
     player.set_paused(false).unwrap();
     until(&player, "the end", |s| s.resting);
     *after.lock().unwrap() = player.filters();
+    // Read before the next song: it opens the output in another format, which starts the file again.
+    let got = floats(&closed_wav(&out));
     // The next song clears what is left.
     player.play(vec![item(2, &song)]).unwrap();
     until(&player, "the engine on the second song", |s| {
@@ -669,7 +697,6 @@ fn turned_off_mid_song_it_glides_out_and_the_samples_come_back_exact() {
     );
     assert_eq!(cleared, "", "the next song plays with no filter at all");
 
-    let got = floats(&read_wav(&out));
     let base = to_floats(&input);
     // The first song: from where the last step landed on, the samples are the song's own, exactly.
     let first = &got[..input.len()];
