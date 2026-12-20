@@ -55,7 +55,7 @@ jobs:
       - name: Rust tests, on the libmpv Stash carries
         run: |
           export STASH_MPV_LIBRARY="$PWD/apps/desktop/src-tauri/linux/libmpv.so.2"
-          cargo test -p stash-core -p stashd
+          cargo test -p stash-core -p stashd --no-fail-fast
       - name: UI tests
         working-directory: apps/desktop/ui
         run: |
@@ -107,7 +107,7 @@ jobs:
       - name: Rust tests
         run: |
           export STASH_MPV_LIBRARY="$(brew --prefix mpv)/lib/libmpv.2.dylib"
-          cargo test -p stash-core -p stashd
+          cargo test -p stash-core -p stashd --no-fail-fast
       - name: UI tests
         working-directory: apps/desktop/ui
         run: |

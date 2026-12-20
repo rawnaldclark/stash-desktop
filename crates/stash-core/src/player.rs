@@ -2266,6 +2266,12 @@ impl Player {
         self.ctx.engine.filters()
     }
 
+    /// Tests only: no step of a change to the equalizer waits to be sent (the engine holds what was asked for).
+    #[doc(hidden)]
+    pub fn eq_settled(&self) -> bool {
+        !self.ctx.eq.lock().unwrap().busy()
+    }
+
     /// Tests only: the engine's whole filter list as mpv holds it, the tuner's entry included ("" for none).
     #[doc(hidden)]
     pub fn whole_filters(&self) -> String {

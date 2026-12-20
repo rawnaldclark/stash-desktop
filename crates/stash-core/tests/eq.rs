@@ -1325,6 +1325,9 @@ fn in_real_time_the_signal_says_when_the_equalizer_changes_the_samples() {
     within("equalized again", 1.5, &|s| {
         s.signal.as_ref().is_some_and(|g| g.equalized)
     });
+    // "Equalized" is said as soon as the chain is in the list, still at flat. Only once its gains have been sent is
+    // there something to glide out: a chain still at flat changes no sample and may go at once, paused or not.
+    within("its gains sent", 10.0, &|_| player.eq_settled());
     player.set_paused(true).unwrap();
     within("the pause", 1.5, &|s| s.status == "paused");
     player.set_eq(off).unwrap();
