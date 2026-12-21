@@ -1,5 +1,5 @@
-//! Discord status: while a song plays, the listener's Discord profile says they listen to Stash, with the song, its
-//! artist, its cover and how far along it is. Off until the listener switches it on (Settings › Scrobbling), and only
+//! Discord status: while a song plays, the listener's Discord profile says "Listening to" and the song's title, and
+//! its card shows the song, its artist, its album, its cover and how far along it is, with a link to stashfm.app. Off until the listener switches it on (Settings › Scrobbling), and only
 //! in a program that was given Stash's Discord application (`Core::with_discord`).
 //!
 //! The song is told to the Discord app running on this computer, over the pipe Discord opens for the programs beside
@@ -34,6 +34,15 @@ const ADDRESS_MAX: usize = 256;
 const FRAME_MAX: usize = 1 << 20;
 /// How many pipes Discord may have opened (one for each Discord running: stable, PTB, Canary).
 const PIPES: u32 = 10;
+
+/// The picture of a song that has no cover Discord can open: Stash's own mark.
+const MARK: &str = "https://play.stashfm.app/icons/icon-512.png";
+/// Where the card's button leads, and what the button says.
+const SITE: &str = "https://stashfm.app";
+const SITE_WORDS: &str = "stashfm.app";
+/// Which line a profile's short status takes ("Listening to ..."): 2 is the first line, the song's title. Without
+/// it Discord says the application's name there.
+const STATUS_IS_THE_TITLE: u8 = 2;
 
 const HANDSHAKE: u32 = 0;
 const FRAME: u32 = 1;
@@ -143,13 +152,17 @@ fn line(words: &str) -> String {
     line
 }
 
-/// The song as Discord's "activity": listening (2), the title, the artist under it, the cover with the album's name,
-/// and when it began and ends, from which Discord draws the bar.
+/// The song as Discord's "activity": listening (2), the title, the artist under it, the cover (Stash's mark without
+/// one) with the album's name, and when it began and ends, from which Discord draws the bar. The profile's short
+/// status says the title ("Listening to Santeria"), and a button leads to stashfm.app.
 pub(crate) fn activity(song: &Song) -> Value {
     let mut activity = json!({
         "type": 2,
+        "status_display_type": STATUS_IS_THE_TITLE,
         "details": line(&song.title),
         "timestamps": { "start": song.started_ms },
+        "assets": { "large_image": song.art.as_deref().unwrap_or(MARK) },
+        "buttons": [{ "label": SITE_WORDS, "url": SITE }],
     });
     if !song.artist.is_empty() {
         activity["state"] = json!(line(&song.artist));
@@ -157,13 +170,21 @@ pub(crate) fn activity(song: &Song) -> Value {
     if let Some(length) = song.length_ms {
         activity["timestamps"]["end"] = json!(song.started_ms + length as i64);
     }
-    if let Some(art) = &song.art {
-        activity["assets"] = json!({ "large_image": art });
-        if let Some(album) = &song.album {
-            activity["assets"]["large_text"] = json!(line(album));
-        }
+    if let Some(album) = &song.album {
+        activity["assets"]["large_text"] = json!(line(album));
     }
     activity
+}
+
+/// The same song said the old way, for a Discord that refuses the newer words: no line chosen for the status and
+/// no button. The card is the same; the status says "Listening to Stash".
+pub(crate) fn plain(activity: &Value) -> Value {
+    let mut plain = activity.clone();
+    if let Some(words) = plain.as_object_mut() {
+        words.remove("status_display_type");
+        words.remove("buttons");
+    }
+    plain
 }
 
 /// What is said to Discord next, and when: at most one change every `GAP`, the newest.
@@ -380,6 +401,8 @@ pub(crate) fn follow(library: &std::sync::Mutex<Library>, player: &Player, app: 
     let mut teller = Teller::default();
     let mut away_until: Option<Instant> = None;
     let mut nonce = 0u64;
+    // Whether this Discord refused the newer words (see `plain`): asked again with each Discord that is found.
+    let mut old_words = false;
     // One trouble is said once, not every time Discord is looked for.
     let mut troubled = String::new();
     let mut trouble = |what: String| {
@@ -402,7 +425,10 @@ pub(crate) fn follow(library: &std::sync::Mutex<Library>, player: &Player, app: 
         if teller.due(&want, now) {
             if open.is_none() && away_until.is_none_or(|until| now >= until) {
                 match find(app) {
-                    Ok(found) => open = Some(found),
+                    Ok(found) => {
+                        open = Some(found);
+                        old_words = false;
+                    }
                     Err(e) => {
                         // Not open is no trouble; anything else is said.
                         if e.kind() != io::ErrorKind::NotFound {
@@ -414,12 +440,21 @@ pub(crate) fn follow(library: &std::sync::Mutex<Library>, player: &Player, app: 
             }
             match open.as_mut() {
                 Some(pipe) => {
-                    nonce += 1;
                     let activity = match &want {
+                        Want::Song(song) if old_words => Some(plain(&activity(song))),
                         Want::Song(song) => Some(activity(song)),
                         _ => None,
                     };
-                    match show(pipe, activity.as_ref(), nonce) {
+                    nonce += 1;
+                    let mut shown = show(pipe, activity.as_ref(), nonce);
+                    // A Discord that does not know the newer words refuses the whole song: it is said the old way,
+                    // now and from here on.
+                    if let (Ok(false), Some(activity), false) = (&shown, &activity, old_words) {
+                        old_words = true;
+                        nonce += 1;
+                        shown = show(pipe, Some(&plain(activity)), nonce);
+                    }
+                    match shown {
                         Ok(taken) => {
                             if !taken {
                                 trouble("Discord did not take the song".into());
@@ -490,6 +525,23 @@ mod tests {
             activity(&song),
             json!({
                 "type": 2,
+                "status_display_type": 2,
+                "details": "Santeria",
+                "state": "Sublime",
+                "timestamps": { "start": 970_000, "end": 1_170_000 },
+                "assets": { "large_image": "https://covers.example/santeria.jpg", "large_text": "Sublime" },
+                "buttons": [{ "label": "stashfm.app", "url": "https://stashfm.app" }],
+            })
+        );
+    }
+
+    #[test]
+    fn a_discord_that_refuses_the_newer_words_is_told_the_song_the_old_way() {
+        let song = song(&playing(&santeria(), "playing", 30_000), 1_000_000);
+        assert_eq!(
+            plain(&activity(&song)),
+            json!({
+                "type": 2,
                 "details": "Santeria",
                 "state": "Sublime",
                 "timestamps": { "start": 970_000, "end": 1_170_000 },
@@ -521,7 +573,8 @@ mod tests {
         let shown = unknown(&track, 5_000);
         assert_eq!(shown["details"], "X\u{200B}");
         assert!(shown.get("state").is_none());
-        assert!(shown.get("assets").is_none());
+        // No cover Discord can open, and no album: Stash's mark, with no words to it.
+        assert_eq!(shown["assets"], json!({ "large_image": MARK }));
         assert_eq!(shown["timestamps"], json!({ "start": 5_000 }));
 
         track.title = "é".repeat(300);
@@ -530,11 +583,11 @@ mod tests {
         let details = shown["details"].as_str().unwrap();
         assert_eq!(details.chars().count(), 128);
         assert!(details.ends_with('…'));
-        assert!(shown.get("assets").is_none());
+        assert_eq!(shown["assets"]["large_image"], MARK);
 
         // A cover over plain http is not one Discord is sent to.
         track.art = Some("http://covers.example/a.jpg".into());
-        assert!(unknown(&track, 0).get("assets").is_none());
+        assert_eq!(unknown(&track, 0)["assets"]["large_image"], MARK);
     }
 
     #[test]
