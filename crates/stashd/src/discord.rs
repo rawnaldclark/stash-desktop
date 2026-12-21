@@ -44,7 +44,7 @@ const MARK_WORDS: &str = "Stash";
 const ON_STASH: &str = "on Stash";
 /// Where the card's button leads, and what the button says.
 const SITE: &str = "https://stashfm.app";
-const SITE_WORDS: &str = "stashfm.app";
+const SITE_WORDS: &str = "Listen on Stash";
 /// Which line a profile's short status takes ("Listening to ..."): 2 is the first line, the song's title. Without
 /// it Discord says the application's name there.
 const STATUS_IS_THE_TITLE: u8 = 2;
@@ -566,7 +566,7 @@ mod tests {
                     "small_image": MARK,
                     "small_text": "Stash",
                 },
-                "buttons": [{ "label": "stashfm.app", "url": "https://stashfm.app" }],
+                "buttons": [{ "label": "Listen on Stash", "url": "https://stashfm.app" }],
             })
         );
     }
