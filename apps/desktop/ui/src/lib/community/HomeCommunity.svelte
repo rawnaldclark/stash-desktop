@@ -15,6 +15,8 @@
 	import InlineJoin from './InlineJoin.svelte';
 	import LiveStrip from './LiveStrip.svelte';
 	import PostCard from './PostCard.svelte';
+	import ShareCard from './ShareCard.svelte';
+	import { composer } from './posting.svelte';
 	import { atEvent } from '../desktop/playlist-folders';
 	import './community.css';
 
@@ -30,6 +32,7 @@
 		void communityHome.load();
 	});
 	$effect(() => {
+		void communityState.revision; // a post made or taken down
 		if (!shown) return;
 		untrack(() => {
 			now = Date.now();
@@ -56,11 +59,12 @@
 	}
 </script>
 
-{#if shown && ready && (anything || strip)}
+{#if shown && ready}
 	<section class="hsec cm-home" aria-label="Community">
 		<h2 class="vh2">
 			Community
 			<span class="vh2-r">
+				<button type="button" class="vh2-more" aria-haspopup="dialog" onclick={() => composer.pick()}>Post</button>
 				<a class="vh2-more" href="/community">See all</a>
 				<button type="button" class="act-ib cm-menu" aria-label="Options for Community" aria-haspopup="menu" title="Options" onclick={menu}><Icon name="more_horiz" /></button>
 			</span>
@@ -72,6 +76,7 @@
 			<div class="shelf-w" use:shelf>
 				<div class="shelf">
 					{#each shelves.lists as p (p.id)}<PostCard post={p} {now} />{/each}
+					{#if !shelves.songs.length}<ShareCard />{/if}
 				</div>
 			</div>
 		{/if}
@@ -80,14 +85,19 @@
 			<div class="shelf-w" use:shelf>
 				<div class="shelf">
 					{#each shelves.songs as p (p.id)}<PostCard post={p} {now} />{/each}
+					<ShareCard />
 				</div>
 			</div>
+		{/if}
+		{#if shelves && !anything}
+			<p class="s-hint cm-none"><b>Nothing posted this week yet.</b> Share a song or playlist you love. <button type="button" class="lnk" aria-haspopup="dialog" onclick={() => composer.pick()}>Be the first</button></p>
 		{/if}
 	</section>
 {/if}
 
 <style>
 	.cm-home { margin-top: 32px; }
+	.cm-none b { color: var(--wp-text); font-weight: 600; }
 	.vh2-r { display: flex; align-items: center; gap: 10px; }
 	.cm-menu { width: 32px; height: 32px; margin: -6px -4px -6px 0; }
 </style>

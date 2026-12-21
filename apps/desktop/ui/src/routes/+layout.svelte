@@ -34,6 +34,7 @@
 	import { NF } from '../lib/desktop/unfound.svelte';
 	import { DEFAULT_PALETTE, forScheme, loadPalette, paletteStyle, wordmarkInk, type Palette } from '../lib/ui/palette';
 	import { S, ui } from '../lib/ui/state.svelte';
+	import { communityHome } from '../lib/community/home.svelte';
 	import { cameToFront, readAccount } from '../lib/account/live.svelte';
 	import type { LayoutProps } from './$types';
 
@@ -51,6 +52,15 @@
 	let AccountFlow = $state<Component | null>(null);
 	$effect(() => {
 		if (ui.accountFlow && !AccountFlow) void import('../lib/account/AccountFlow.svelte').then((m) => (AccountFlow = m.default as Component)).catch(() => {});
+	});
+	/** Post to Community: its own chunk, fetched the first time it opens. */
+	let PostDialog = $state<Component | null>(null);
+	$effect(() => {
+		if (ui.posting && !PostDialog)
+			void import('../lib/community/PostDialog.svelte').then(
+				(m) => (PostDialog = m.default as Component),
+				() => (ui.posting = false)
+			);
 	});
 	let palette = $state<Palette>(DEFAULT_PALETTE);
 	let mainEl = $state<HTMLElement>();
@@ -145,6 +155,8 @@
 		if (!measuring) void NF.refresh();
 		if (!measuring) void R.refresh();
 		void readOffline();
+		// Whether Community is on decides whether the menus offer to post to it.
+		if (!measuring && !mini) void communityHome.load();
 		// Stash accounts: what the core says of the account (the pill, Settings), and a mirror run each time the window comes to
 		// the front (the core keeps it to one every 30 s).
 		if (!measuring && !mini) void readAccount();
@@ -214,7 +226,7 @@
 			return;
 		}
 		// Ctrl+1 to Ctrl+6: Library's sections. Ctrl+,: Settings. Alt+Left and Alt+Right: back and forward.
-		const dialog = ui.palette || ui.keys || !!ui.smart || !!ui.editing || !!ui.deleting || ui.filling || !!ui.menu || !!ui.choices;
+		const dialog = ui.palette || ui.keys || !!ui.smart || !!ui.editing || !!ui.deleting || ui.filling || ui.posting || !!ui.menu || !!ui.choices;
 		if (!mini && !dialog && !e.defaultPrevented) {
 			if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
 				const section = sectionForKey(e.key);
@@ -295,6 +307,7 @@
 	{#if ui.deleting}<DeleteSongs />{/if}
 	{#if ui.editing}<EditTags />{/if}
 	{#if ui.filling}<FillTags />{/if}
+	{#if ui.posting && PostDialog}<PostDialog />{/if}
 	{#if ui.accountFlow && AccountFlow}{@const Flow = AccountFlow}<Flow />{/if}
 </div>
 {/if}

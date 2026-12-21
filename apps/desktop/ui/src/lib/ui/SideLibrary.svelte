@@ -9,7 +9,7 @@
 	import { library, tubeItem } from '../app';
 	import type { Artwork, LibraryItem, Playlist, PlaylistFolder } from '../api';
 	import * as core from '../core';
-	import { atEvent, folderMenu, moveTo, newMenu, playlistMenu, playlistsWord, under } from '../desktop/playlist-folders';
+	import { atEvent, folderMenu, mixMenu, moveTo, newMenu, playlistMenu, playlistsWord, under } from '../desktop/playlist-folders';
 	import { M } from '../desktop/mixes.svelte';
 	import { S, pinMenu } from '../home/pins.svelte';
 	import { pinKey, type AlbumMeta } from '../home/pins';
@@ -309,7 +309,7 @@
 		if (o.t === 'playlist') playlistMenu(o.p, atEvent(ev), true);
 		else if (o.t === 'folder') folderMenu(o.f, atEvent(ev));
 		else if (o.t === 'liked') pinMenu({ kind: 'liked' }, e.name, atEvent(ev));
-		else if (o.t === 'mix') pinMenu({ kind: 'mix', id: o.id }, e.name, atEvent(ev));
+		else if (o.t === 'mix') mixMenu(o.id, e.name, atEvent(ev));
 		else pinMenu({ kind: 'album', source: o.source, id: o.id }, e.name, atEvent(ev), o.meta);
 	}
 	/** A playlist carried onto a folder, or out of one. */

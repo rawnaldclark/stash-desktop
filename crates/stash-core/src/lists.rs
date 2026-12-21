@@ -771,6 +771,45 @@ impl Library {
             .flatten())
     }
 
+    /// The songs `ids` as a Community post carries them (the share service's field names: `t a al d isrc sp yt art`),
+    /// each with its `id`, in the order asked; an id the library does not have is left out. The cover is the one on the
+    /// web, also for a song whose own file has a picture: a picture on this computer means nothing to anyone else.
+    pub fn songs_to_post(&self, ids: &[i64]) -> Result<Vec<Value>> {
+        let mut song = self.conn.prepare_cached(
+            "SELECT t.title, a.name, al.title, t.duration_ms, t.isrc, t.art_url,
+                    (SELECT ref FROM track_refs WHERE track_id = t.id AND source = 'spotify'),
+                    (SELECT ref FROM track_refs WHERE track_id = t.id AND source = 'youtube')
+             FROM tracks t JOIN artists a ON a.id = t.artist_id LEFT JOIN albums al ON al.id = t.album_id
+             WHERE t.id = ?1",
+        )?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let found = song
+                .query_row([id], |r| {
+                    let mut item = Map::new();
+                    item.insert("id".into(), json!(id));
+                    item.insert("t".into(), json!(r.get::<_, String>(0)?));
+                    item.insert("a".into(), json!(r.get::<_, String>(1)?));
+                    let duration_ms: i64 = r.get(3)?;
+                    if duration_ms > 0 {
+                        item.insert("d".into(), json!(duration_ms));
+                    }
+                    for (name, at) in [("al", 2), ("isrc", 4), ("sp", 6), ("yt", 7)] {
+                        if let Some(value) = r.get::<_, Option<String>>(at)? {
+                            item.insert(name.into(), json!(value));
+                        }
+                    }
+                    if let Some(art) = r.get::<_, Option<String>>(5)?.filter(|art| art.starts_with("https://")) {
+                        item.insert("art".into(), json!(art));
+                    }
+                    Ok(Value::Object(item))
+                })
+                .optional()?;
+            out.extend(found);
+        }
+        Ok(out)
+    }
+
     /// The song's place on its album, when the library knows it.
     pub fn track_number(&self, id: i64) -> Result<Option<u32>> {
         Ok(self
@@ -2783,6 +2822,37 @@ mod tests {
         let art = library.art_of(&ids).unwrap();
         assert_eq!(art.get(&ids[0]).map(String::as_str), Some("https://covers.example/a.jpg"));
         assert!(!art.contains_key(&ids[1]));
+    }
+
+    #[test]
+    fn a_song_to_post_has_its_cover_on_the_web_and_its_ids() {
+        let mut library = Library::open_in_memory().unwrap();
+        let song = |title: &str| crate::import::Song {
+            title: title.into(),
+            artist: "Someone".into(),
+            ..Default::default()
+        };
+        let ids = library.adopt_songs(&[song("Alpha"), song("Other")]).unwrap();
+        library.set_art_if_none(ids[0], "https://i.scdn.co/image/a").unwrap();
+        // A saved file with a picture of its own: the lists show that picture, a post still has the one on the web.
+        library
+            .conn
+            .execute("UPDATE tracks SET origin = 'file', cover = 1, duration_ms = 1000, isrc = 'X1' WHERE id = ?1", [ids[0]])
+            .unwrap();
+        for (source, theirs) in [("spotify", "sp1"), ("youtube", "yt1")] {
+            library
+                .conn
+                .execute("INSERT INTO track_refs(track_id, source, ref) VALUES (?1, ?2, ?3)", params![ids[0], source, theirs])
+                .unwrap();
+        }
+        assert_eq!(
+            library.songs_to_post(&[ids[1], 999, ids[0]]).unwrap(),
+            vec![
+                json!({ "id": ids[1], "t": "Other", "a": "Someone" }),
+                json!({ "id": ids[0], "t": "Alpha", "a": "Someone", "d": 1000, "isrc": "X1", "sp": "sp1", "yt": "yt1",
+                        "art": "https://i.scdn.co/image/a" }),
+            ]
+        );
     }
 
     #[test]

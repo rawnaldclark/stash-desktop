@@ -81,14 +81,42 @@ fn windows_default_output() -> Option<String> {
     }
 }
 
-/// The libmpv to load: the one [`LIBRARY_ENV`] names, else one beside the running program, else (macOS) a
-/// system/Homebrew `libmpv.2.dylib`. See [`find_library_in`] + [`brew_dirs`].
+/// The libmpv to load: the one [`LIBRARY_ENV`] names, else one beside the running program, else on Linux the one Stash
+/// carries ([`carried_dir`]), else the system's (Homebrew's on macOS, the distribution's on Linux). See
+/// [`find_library_in`] + [`brew_dirs`].
 pub fn find_library() -> Option<PathBuf> {
     let env = std::env::var_os(LIBRARY_ENV).map(PathBuf::from);
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    find_library_in(env, exe_dir, library_name(), &brew_dirs())
+    let mut dirs = Vec::new();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    dirs.extend(
+        exe_dir
+            .as_deref()
+            .and_then(carried_dir)
+            .filter(|dir| loads(&dir.join(library_name()))),
+    );
+    dirs.extend(brew_dirs());
+    find_library_in(env, exe_dir, library_name(), &dirs)
+}
+
+/// Where a Linux package of Stash puts the libmpv it carries, for a program in `exe_dir`: `lib/stash` beside the
+/// program's `bin` (`/usr/lib/stash` for the .deb's `/usr/bin`, and the same inside an AppImage). It comes before the
+/// system's: a distribution's mpv may lack what Tuning needs, or drop audio when the equalizer changes
+/// (`scripts/build-libmpv-linux.sh`).
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn carried_dir(exe_dir: &Path) -> Option<PathBuf> {
+    Some(exe_dir.parent()?.join("lib").join("stash"))
+}
+
+/// Whether the system can load the library at `path`. The libmpv Stash carries on Linux is built on one
+/// distribution's FFmpeg; where another is installed it cannot be loaded, and the system's own libmpv plays instead
+/// (music still plays; what that mpv lacks, it lacks).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn loads(path: &Path) -> bool {
+    // Loaded and let go of: the engine loads it again when it starts.
+    path.is_file() && unsafe { libloading::Library::new(path) }.is_ok()
 }
 
 /// Pure core of [`find_library`], in order:
@@ -127,7 +155,8 @@ fn library_name() -> &'static str {
     }
 }
 
-/// On macOS, system/Homebrew locations libmpv installs to; empty elsewhere (Windows uses one beside the program).
+/// Where the system's libmpv is: Homebrew's places on macOS, the distribution's library folders on Linux (the `libmpv2`
+/// package and its kin); none on Windows, which uses the one beside the program.
 fn brew_dirs() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     {
@@ -136,7 +165,15 @@ fn brew_dirs() -> Vec<PathBuf> {
             .map(PathBuf::from)
             .collect()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let multiarch = format!("/usr/lib/{}-linux-gnu", std::env::consts::ARCH);
+        [multiarch.as_str(), "/usr/lib64", "/usr/lib", "/usr/local/lib", "/app/lib"]
+            .iter()
+            .map(PathBuf::from)
+            .collect()
+    }
+    #[cfg(windows)]
     {
         Vec::new()
     }
@@ -411,6 +448,37 @@ mod tests {
     }
 
     #[test]
+    fn a_linux_package_s_own_libmpv_comes_before_the_system_s() {
+        let name = library_name();
+        let root = tmp_root("carried");
+        let (bin, system) = (root.join("usr").join("bin"), root.join("system"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let carried = carried_dir(&bin).unwrap();
+        assert_eq!(carried, root.join("usr").join("lib").join("stash"));
+        touch(&system.join(name));
+        let dirs = [carried.clone(), system.clone()];
+        // Not there (a build run from the source tree): the system's.
+        assert_eq!(find_library_in(None, Some(bin.clone()), name, &dirs), Some(system.join(name)));
+        touch(&carried.join(name));
+        assert_eq!(find_library_in(None, Some(bin.clone()), name, &dirs), Some(carried.join(name)));
+        // One beside the program still wins.
+        touch(&bin.join(name));
+        assert_eq!(find_library_in(None, Some(bin.clone()), name, &dirs), Some(bin.join(name)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_carried_libmpv_that_cannot_be_loaded_is_passed_over() {
+        let root = tmp_root("unloadable");
+        let file = root.join(library_name());
+        assert!(!loads(&file), "a file that is not there");
+        touch(&file);
+        assert!(!loads(&file), "a file that is no library");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn library_name_matches_platform() {
         #[cfg(windows)]
         assert_eq!(library_name(), "libmpv-2.dll");
@@ -428,10 +496,18 @@ mod tests {
         assert!(dirs.iter().any(|d| d == Path::new("/usr/local/lib"))); // Intel
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     #[test]
-    fn brew_dirs_empty_off_macos() {
+    fn no_system_places_on_windows() {
         assert!(brew_dirs().is_empty());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn linux_looks_in_the_distribution_s_library_folders() {
+        let dirs = brew_dirs();
+        assert!(dirs.iter().any(|d| d == Path::new("/usr/lib")));
+        assert!(dirs.iter().any(|d| d.to_string_lossy().ends_with("-linux-gnu")));
     }
 
     #[test]

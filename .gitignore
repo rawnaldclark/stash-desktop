@@ -7,5 +7,7 @@ dist/
 .env
 *.pem
 third_party/
+# The libmpv the Linux packages carry (scripts/build-libmpv-linux.sh).
+apps/desktop/src-tauri/linux/
 
 **/.DS_Store

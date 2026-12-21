@@ -11,6 +11,7 @@
 import { player } from '../app';
 import { sessionActive } from './active';
 import { community } from '../community/key';
+import { NAME_KEY } from '../community/name';
 import { wireTrackOf, itemFromWire } from '../share/links';
 import type { WireTrack } from '../share/rules';
 import type { LibraryItem } from '../identity';
@@ -49,7 +50,6 @@ export type MyRequest = { id: string | null; track: WireTrack; state: 'waiting' 
 export type { Request };
 
 const HEARD_MS = 120_000;
-const NAME_KEY = 'stash.sessions.name';
 /** The most a name in a room may be (the room's own cap). */
 export const MAX_ROOM_NAME = 40;
 const FEED_MAX = 5;
