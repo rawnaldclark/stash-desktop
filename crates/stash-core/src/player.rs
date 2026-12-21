@@ -1929,9 +1929,24 @@ impl Player {
             Engine,
             To(usize),
         }
+        // Where the engine is now, by its own word (as in `next` and `state`): just after a skip it is on the next
+        // track before its event says so, and Previous judged by the place kept would start that track over as if
+        // it were the one skipped from (the first track's "start over", on the second).
+        let engine_pos = self
+            .ctx
+            .engine
+            .mpv()
+            .get("playlist-pos")
+            .and_then(|v| v.parse::<i64>().ok())
+            .and_then(|i| usize::try_from(i).ok());
         let back = {
             let shared = self.ctx.shared.lock().unwrap();
-            match (shared.index(), shared.starting) {
+            let pos = match engine_pos {
+                Some(p) if shared.pos.is_some() && p < shared.slots.len() => Some(p),
+                _ => shared.pos,
+            };
+            let index = pos.and_then(|p| shared.slots.get(p)).map(|s| s.queue);
+            match (index, shared.starting) {
                 (None, None) => match shared.resting() {
                     Some((place, _)) if place > 0 => Back::To(place - 1),
                     Some((place, _)) => Back::To(place),
@@ -1940,8 +1955,7 @@ impl Player {
                 (Some(0), _) | (None, Some(0)) => Back::Restart,
                 (None, Some(starting)) => Back::To(starting - 1),
                 (Some(current), _) => {
-                    let before = shared
-                        .pos
+                    let before = pos
                         .filter(|p| *p > 0)
                         .and_then(|p| shared.slots.get(p - 1))
                         .map(|s| s.queue);

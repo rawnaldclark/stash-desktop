@@ -76,7 +76,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           DEB="$(ls target/release/bundle/deb/*.deb)"
-          dpkg -c "$DEB" | grep -E " \./usr/lib/stash/libmpv\.so\.2$"
+          dpkg -c "$DEB" | grep -E "/(bin|lib)/" | head -20
+          dpkg -c "$DEB" | grep -qE "usr/lib/stash/libmpv\.so\.2$"
           dpkg -I "$DEB" | grep -E "^ Depends:.*libmpv2"
           # Installed, every library it names is there (libmpv2's own are the same ones).
           sudo apt-get install -y --no-install-recommends "./$DEB" > /dev/null
