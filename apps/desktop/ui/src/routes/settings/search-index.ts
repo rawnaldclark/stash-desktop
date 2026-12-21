@@ -4,7 +4,7 @@
 
 export type Cat = 'stash' | 'general' | 'phone' | 'sound' | 'playback' | 'sources' | 'library' | 'scrobbling' | 'shortcuts' | 'appearance' | 'about';
 /** What an entry needs before it is shown: the same conditions the page uses to draw the row at all. */
-export type Need = 'online' | 'accounts' | 'signedIn' | 'sound' | 'outputs' | 'tuning' | 'radio' | 'shortcuts' | 'room' | 'window';
+export type Need = 'online' | 'accounts' | 'signedIn' | 'sound' | 'outputs' | 'tuning' | 'radio' | 'shortcuts' | 'room' | 'window' | 'discord';
 export type Ctx = Record<Need, boolean>;
 export type Entry = { cat: Cat; label: string; desc: string; keywords: string[]; /** The id of the row (or its name) on the category's page. */ target: string; needs?: Need[] };
 
@@ -61,6 +61,7 @@ export const ENTRIES: Entry[] = [
 	{ cat: 'library', label: 'Import a playlist', desc: 'M3U files from other players', keywords: ['m3u', 'm3u8', 'playlist file', 'winamp', 'foobar', 'bring in'], target: 'm3u-l' },
 
 	{ cat: 'scrobbling', label: 'Scrobbling', desc: 'Send what you play to Last.fm or ListenBrainz', keywords: ['last.fm', 'lastfm', 'listenbrainz', 'scrobble', 'history', 'connect', 'plays', 'stats'], target: 'set-title', needs: ['online'] },
+	{ cat: 'scrobbling', label: 'Show what I’m playing on Discord', desc: 'Your Discord profile shows the song while it plays', keywords: ['discord', 'rich presence', 'rpc', 'status', 'activity', 'profile', 'listening to', 'friends', 'share'], target: 'dc-l', needs: ['online', 'discord'] },
 
 	{ cat: 'shortcuts', label: 'Global shortcuts', desc: 'Keys that work even when Stash is in the background', keywords: ['hotkeys', 'keyboard', 'media keys', 'keybindings', 'keys', 'shortcut', 'play pause', 'next', 'previous'], target: 'sk-l', needs: ['shortcuts'] },
 

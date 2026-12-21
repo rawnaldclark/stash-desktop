@@ -10,6 +10,8 @@ type Prefs = {
 	autoplay: boolean | null;
 	lrclib: boolean | null;
 	tray: boolean | null;
+	/** The song playing on the listener's Discord profile: whether this program can show it, and whether it is on. */
+	discord: core.DiscordSettings | null;
 	/** Whether this computer can hold keys system-wide (null until the core says). */
 	shortcutsOk: boolean | null;
 	/** Songs kept as they were played: how much room they may take. */
@@ -18,7 +20,7 @@ type Prefs = {
 	used: Record<string, core.AddonUse>;
 };
 
-export const prefs = $state<Prefs>({ outs: null, autoplay: null, lrclib: null, tray: null, shortcutsOk: null, room: null, used: {} });
+export const prefs = $state<Prefs>({ outs: null, autoplay: null, lrclib: null, tray: null, discord: null, shortcutsOk: null, room: null, used: {} });
 
 /** The outputs, read again whenever the window comes back to the front (one may have been plugged in). */
 export const readOuts = () =>
