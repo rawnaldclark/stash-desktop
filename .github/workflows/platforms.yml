@@ -21,6 +21,8 @@ env:
   # No phone transfer during tests, and the seal's key in a file, never the runner's keychain.
   STASH_NO_PHONE: "1"
   STASH_SEAL_STORE: file
+  # A failing test says where in the test it failed, not only in which helper.
+  RUST_BACKTRACE: "1"
 
 jobs:
   linux:

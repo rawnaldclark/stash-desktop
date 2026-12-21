@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -311,17 +310,9 @@ impl LastFm {
 struct Client {
     agent: ureq::Agent,
     base: String,
-    /// Ends the core this client asks.
-    stop: Arc<AtomicBool>,
 }
 
 impl Client {
-    /// The program is closed: its core stops answering and lets go of what it holds (its connections to the add-on
-    /// among them).
-    fn close(&self) {
-        self.stop.store(true, Ordering::Relaxed);
-    }
-
     fn get(&self, path: &str) -> (u16, Value) {
         let mut response = self
             .agent
@@ -475,14 +466,13 @@ impl Rig {
             None => core,
         };
         let base = format!("http://127.0.0.1:{}", core.port());
-        let stop = core.stopper();
         std::thread::spawn(move || core.run());
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(20)))
             .build()
             .into();
-        Client { agent, base, stop }
+        Client { agent, base }
     }
 
     fn id(&self, title: &str) -> i64 {
@@ -730,12 +720,8 @@ fn the_same_seed_is_asked_once_and_stop_takes_out_the_stations_songs() {
     assert_eq!(now["from"], "Teardrop radio");
     once(&rig);
 
-    // Another run on the same library asks nothing either. The first run is closed, as the program is before it is
-    // opened again: it lets go of its connections to the add-on (kept open, each holds one of the add-on's few
-    // threads, and a new run's first searches, several at once, could wait for one until the test gave up).
+    // Another run on the same library asks nothing either.
     client.post("/api/player/stop", json!({}));
-    rig.nothing_tells_the_address();
-    client.close();
     let second = Rig::open(&rig.db, Some(&rig.lastfm.url), &engine().unwrap());
     second.post(
         "/api/radio/start",
@@ -744,6 +730,7 @@ fn the_same_seed_is_asked_once_and_stop_takes_out_the_stations_songs() {
     second.station_settled("the radio in another run");
     once(&rig);
     second.post("/api/player/stop", json!({}));
+    rig.nothing_tells_the_address();
 }
 
 #[test]

@@ -178,6 +178,21 @@ fn door(mut listener: Option<TcpListener>, inside: SocketAddr, reach: Reach) {
     }
 }
 
+/// Opens a connection to the server and lets go of it, again and again, so that no connection waits unanswered.
+///
+/// The server (tiny_http) gives each connection one of its threads for as long as the connection is open, and hands a
+/// new one over by counting the threads that wait. Two connections arriving together can both be counted against one
+/// waiting thread: the second is then left in its list until some thread is done with a connection, and with the
+/// others kept open (as a client that asks again keeps them) that is not soon: a search, or the engine opening a
+/// stream, stood still for many seconds. A connection that closes at once is such a thread done: it takes what was
+/// left.
+fn knock(inside: SocketAddr) {
+    loop {
+        std::thread::sleep(Duration::from_millis(50));
+        drop(TcpStream::connect_timeout(&inside, Duration::from_millis(500)));
+    }
+}
+
 /// Passes on what comes from `from` to `to` until either ends, then ends both (and forgets the connection).
 fn pass(mut from: TcpStream, mut to: TcpStream, done: Option<(Open, u64)>) {
     std::thread::spawn(move || {
@@ -337,6 +352,7 @@ impl DemoAddon {
     pub fn run(mut self) {
         let (listener, inside, reach) = (self.listener.take(), self.inside, self.reach.clone());
         std::thread::spawn(move || door(listener, inside, reach));
+        std::thread::spawn(move || knock(inside));
         for request in self.server.incoming_requests() {
             self.handle(request);
         }
