@@ -1,5 +1,6 @@
-//! Discord status: while a song plays, the listener's Discord profile says "Listening to" and the song's title, and
-//! its card shows the song, its artist, its album, its cover and how far along it is, with a link to stashfm.app. Off until the listener switches it on (Settings › Scrobbling), and only
+//! Discord status: while a song plays, the listener's Discord profile says "Listening to" and the song's title, on
+//! the card's top line and in the short status, and the card shows the song, its artist, its album, its cover and
+//! how far along it is, with a link to stashfm.app. Off until the listener switches it on (Settings › Scrobbling), and only
 //! in a program that was given Stash's Discord application (`Core::with_discord`).
 //!
 //! The song is told to the Discord app running on this computer, over the pipe Discord opens for the programs beside
@@ -153,11 +154,13 @@ fn line(words: &str) -> String {
 }
 
 /// The song as Discord's "activity": listening (2), the title, the artist under it, the cover (Stash's mark without
-/// one) with the album's name, and when it began and ends, from which Discord draws the bar. The profile's short
-/// status says the title ("Listening to Santeria"), and a button leads to stashfm.app.
+/// one) with the album's name, and when it began and ends, from which Discord draws the bar. The card's top line and
+/// the profile's short status say the title ("Listening to Santeria"): the title is given as the activity's name,
+/// where Discord would put the application's ("Listening to Stash"). A button leads to stashfm.app.
 pub(crate) fn activity(song: &Song) -> Value {
     let mut activity = json!({
         "type": 2,
+        "name": line(&song.title),
         "status_display_type": STATUS_IS_THE_TITLE,
         "details": line(&song.title),
         "timestamps": { "start": song.started_ms },
@@ -176,11 +179,12 @@ pub(crate) fn activity(song: &Song) -> Value {
     activity
 }
 
-/// The same song said the old way, for a Discord that refuses the newer words: no line chosen for the status and
-/// no button. The card is the same; the status says "Listening to Stash".
+/// The same song said the old way, for a Discord that refuses the newer words: no name of its own, no line chosen
+/// for the status and no button. The card's lines are the same; its top line and the status say "Listening to Stash".
 pub(crate) fn plain(activity: &Value) -> Value {
     let mut plain = activity.clone();
     if let Some(words) = plain.as_object_mut() {
+        words.remove("name");
         words.remove("status_display_type");
         words.remove("buttons");
     }
@@ -525,6 +529,7 @@ mod tests {
             activity(&song),
             json!({
                 "type": 2,
+                "name": "Santeria",
                 "status_display_type": 2,
                 "details": "Santeria",
                 "state": "Sublime",
@@ -572,6 +577,7 @@ mod tests {
         track.duration_ms = None;
         let shown = unknown(&track, 5_000);
         assert_eq!(shown["details"], "X\u{200B}");
+        assert_eq!(shown["name"], "X\u{200B}");
         assert!(shown.get("state").is_none());
         // No cover Discord can open, and no album: Stash's mark, with no words to it.
         assert_eq!(shown["assets"], json!({ "large_image": MARK }));
