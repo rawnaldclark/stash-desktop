@@ -38,6 +38,10 @@ const PIPES: u32 = 10;
 
 /// The picture of a song that has no cover Discord can open: Stash's own mark.
 const MARK: &str = "https://play.stashfm.app/icons/icon-512.png";
+/// What the mark on a cover's corner says, and how the card's third line ends: with the title on the card's top
+/// line, these are where the card says the song is played in Stash.
+const MARK_WORDS: &str = "Stash";
+const ON_STASH: &str = "on Stash";
 /// Where the card's button leads, and what the button says.
 const SITE: &str = "https://stashfm.app";
 const SITE_WORDS: &str = "stashfm.app";
@@ -153,10 +157,27 @@ fn line(words: &str) -> String {
     line
 }
 
+/// The card's third line: the album and "on Stash" ("Sublime · on Stash"), or "on Stash" alone. A long album's name
+/// is cut, never "on Stash".
+fn third_line(album: Option<&str>) -> String {
+    let Some(album) = album else {
+        return ON_STASH.to_string();
+    };
+    let tail = format!(" · {ON_STASH}");
+    let room = LINE_MAX - tail.chars().count();
+    if album.chars().count() > room {
+        let cut: String = album.chars().take(room - 1).collect();
+        format!("{cut}…{tail}")
+    } else {
+        format!("{album}{tail}")
+    }
+}
+
 /// The song as Discord's "activity": listening (2), the title, the artist under it, the cover (Stash's mark without
 /// one) with the album's name, and when it began and ends, from which Discord draws the bar. The card's top line and
 /// the profile's short status say the title ("Listening to Santeria"): the title is given as the activity's name,
-/// where Discord would put the application's ("Listening to Stash"). A button leads to stashfm.app.
+/// where Discord would put the application's ("Listening to Stash"). Stash is named on the third line, after the
+/// album ("Sublime · on Stash"), and by its mark on the cover's corner. A button leads to stashfm.app.
 pub(crate) fn activity(song: &Song) -> Value {
     let mut activity = json!({
         "type": 2,
@@ -164,7 +185,10 @@ pub(crate) fn activity(song: &Song) -> Value {
         "status_display_type": STATUS_IS_THE_TITLE,
         "details": line(&song.title),
         "timestamps": { "start": song.started_ms },
-        "assets": { "large_image": song.art.as_deref().unwrap_or(MARK) },
+        "assets": {
+            "large_image": song.art.as_deref().unwrap_or(MARK),
+            "large_text": third_line(song.album.as_deref()),
+        },
         "buttons": [{ "label": SITE_WORDS, "url": SITE }],
     });
     if !song.artist.is_empty() {
@@ -173,8 +197,10 @@ pub(crate) fn activity(song: &Song) -> Value {
     if let Some(length) = song.length_ms {
         activity["timestamps"]["end"] = json!(song.started_ms + length as i64);
     }
-    if let Some(album) = &song.album {
-        activity["assets"]["large_text"] = json!(line(album));
+    // On a cover, Stash's mark in the corner; without a cover the mark is the picture itself.
+    if song.art.is_some() {
+        activity["assets"]["small_image"] = json!(MARK);
+        activity["assets"]["small_text"] = json!(MARK_WORDS);
     }
     activity
 }
@@ -534,7 +560,12 @@ mod tests {
                 "details": "Santeria",
                 "state": "Sublime",
                 "timestamps": { "start": 970_000, "end": 1_170_000 },
-                "assets": { "large_image": "https://covers.example/santeria.jpg", "large_text": "Sublime" },
+                "assets": {
+                    "large_image": "https://covers.example/santeria.jpg",
+                    "large_text": "Sublime · on Stash",
+                    "small_image": MARK,
+                    "small_text": "Stash",
+                },
                 "buttons": [{ "label": "stashfm.app", "url": "https://stashfm.app" }],
             })
         );
@@ -550,7 +581,12 @@ mod tests {
                 "details": "Santeria",
                 "state": "Sublime",
                 "timestamps": { "start": 970_000, "end": 1_170_000 },
-                "assets": { "large_image": "https://covers.example/santeria.jpg", "large_text": "Sublime" },
+                "assets": {
+                    "large_image": "https://covers.example/santeria.jpg",
+                    "large_text": "Sublime · on Stash",
+                    "small_image": MARK,
+                    "small_text": "Stash",
+                },
             })
         );
     }
@@ -579,8 +615,8 @@ mod tests {
         assert_eq!(shown["details"], "X\u{200B}");
         assert_eq!(shown["name"], "X\u{200B}");
         assert!(shown.get("state").is_none());
-        // No cover Discord can open, and no album: Stash's mark, with no words to it.
-        assert_eq!(shown["assets"], json!({ "large_image": MARK }));
+        // No cover Discord can open, and no album: Stash's mark as the picture, and "on Stash" alone.
+        assert_eq!(shown["assets"], json!({ "large_image": MARK, "large_text": "on Stash" }));
         assert_eq!(shown["timestamps"], json!({ "start": 5_000 }));
 
         track.title = "é".repeat(300);
@@ -590,6 +626,12 @@ mod tests {
         assert_eq!(details.chars().count(), 128);
         assert!(details.ends_with('…'));
         assert_eq!(shown["assets"]["large_image"], MARK);
+
+        // A long album's name is cut; "on Stash" stays.
+        track.album = Some("a".repeat(300));
+        let third = unknown(&track, 0)["assets"]["large_text"].as_str().unwrap().to_string();
+        assert_eq!(third.chars().count(), 128);
+        assert!(third.ends_with("… · on Stash"));
 
         // A cover over plain http is not one Discord is sent to.
         track.art = Some("http://covers.example/a.jpg".into());
