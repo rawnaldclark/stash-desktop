@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Window check</title>
+<style>
+	body { font: 14px/1.4 system-ui; background: #111; color: #eee; }
+	img, div.pic { width: 40px; height: 40px; display: inline-block; }
+</style>
+</head>
+<body>
+<p>Window check (never part of Stash)</p>
+<script>
+	// ----- a window out of sight: when its timers ran -----
+	const ticks = { second: [], quarter: [], late: [], asked: [] };
+	// What the page was told it is.
+	const seen = [document.visibilityState];
+	document.addEventListener('visibilitychange', () => seen.push(document.visibilityState));
+
+	if (window.__TIMER__) {
+		setInterval(() => ticks.second.push(Date.now()), 1000);
+		setInterval(() => ticks.quarter.push(Date.now()), 250);
+		// A song that starts at a given moment, as a session's follower starts it: how late it was.
+		const start = () => {
+			const at = Date.now() + 2000 + Math.random() * 5000;
+			setTimeout(() => { ticks.late.push([at, Date.now() - at]); start(); }, at - Date.now());
+		};
+		start();
+		// The page asks the core how the player is twice a second in a session.
+		if (window.__POLLS__) {
+			const ask = async () => {
+				await fetch(`http://127.0.0.1:${window.__PORT__}/poll`).catch(() => {});
+				ticks.asked.push(Date.now());
+				setTimeout(ask, 500);
+			};
+			ask();
+		}
+	}
+
+	function report(from, to) {
+		const of = (list) => {
+			const within = list.filter((t) => t >= from && t < to);
+			const ends = from ? [from, ...within, to] : within;
+			let longest = 0;
+			for (let i = 1; i < ends.length; i++) longest = Math.max(longest, ends[i] - ends[i - 1]);
+			const minutes = [];
+			if (from) for (let m = from; m < to; m += 60000) minutes.push(within.filter((t) => t >= m && t < m + 60000).length);
+			return { times: within.length, longest_gap_s: +(longest / 1000).toFixed(1), by_minute: minutes.join(' ') };
+		};
+		const late = ticks.late.filter(([at]) => at >= from && at < to).map(([, by]) => by).sort((a, b) => a - b);
+		return JSON.stringify({
+			every_second: of(ticks.second),
+			every_quarter: of(ticks.quarter),
+			asked_the_core: of(ticks.asked),
+			started_late_ms: { times: late.length, middle: Math.round(late[late.length >> 1] ?? 0), most: Math.round(late[late.length - 1] ?? 0) }
+		});
+	}
+
+	// ----- pictures from another address -----
+	let shown = {};
+	function pictures(base, name) {
+		// `name` null: the same address for all (the core's); else one address each, so the server can tell them apart.
+		const at = (kind) => (name === null ? base : base + kind);
+		const image = (kind, how) => {
+			const img = document.createElement('img');
+			for (const [key, value] of Object.entries(how)) img.setAttribute(key, value);
+			img.onload = () => (shown[kind] = `shown ${img.naturalWidth}x${img.naturalHeight}`);
+			img.onerror = () => (shown[kind] = 'REFUSED');
+			img.src = at(kind);
+			document.body.append(img);
+		};
+		const style = (kind, property) => {
+			const div = document.createElement('div');
+			div.className = 'pic';
+			div.style.setProperty(property, `url("${at(kind)}")`);
+			document.body.append(div);
+		};
+		image('plain', {});
+		image('crossorigin', { crossorigin: 'anonymous' });
+		image('no-referrer', { referrerpolicy: 'no-referrer' });
+		image('both', { crossorigin: 'anonymous', referrerpolicy: 'no-referrer' });
+		style('background', 'background-image');
+		style('mask', '-webkit-mask-image');
+		fetch(at('fetch')).then((r) => (shown.fetch = r.status), () => (shown.fetch = 'REFUSED'));
+	}
+</script>
+</body>
+</html>

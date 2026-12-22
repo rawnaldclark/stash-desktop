@@ -73,7 +73,7 @@ pub fn shell(app: AppHandle, folder: PathBuf) -> VerifyShell {
                 .min_inner_size(380.0, 520.0)
                 .data_directory(fresh.clone())
                 // Its own store on a Mac too, where the folder does nothing: wiping it leaves the main window's alone.
-                .incognito(cfg!(target_os = "macos"))
+                .incognito(cfg!(target_os = "macos") && std::env::var_os("CHECK_OLD").is_none())
                 .on_navigation(navigating)
                 .build();
             match built {

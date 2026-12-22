@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Window check",
+  "version": "0.0.1",
+  "identifier": "app.stashfm.window-check",
+  "build": {
+    "frontendDist": "page"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "../src-tauri/icons/icon.ico",
+      "../src-tauri/icons/icon.png",
+      "../src-tauri/icons/icon.icns"
+    ]
+  }
+}

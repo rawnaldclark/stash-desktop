@@ -726,7 +726,9 @@ fn bin() -> trash::TrashContext {
     #[cfg(target_os = "macos")]
     {
         use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        bin.set_delete_method(DeleteMethod::NsFileManager);
+        if std::env::var_os("CHECK_OLD").is_none() {
+            bin.set_delete_method(DeleteMethod::NsFileManager);
+        }
     }
     bin
 }

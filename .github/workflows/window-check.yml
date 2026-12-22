@@ -1,0 +1,140 @@
+# Never merged: runs for pushes to wip/mac-window-check only. Opens real windows on a Mac and on Linux with the settings and the
+# functions of fix/mac-linux-window, with and without the fix, and prints what they do (apps/desktop/src-tauri/src/bin/window-check.rs).
+name: Window check
+
+on:
+  push:
+    branches: [wip/mac-window-check]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: window-check
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  STASH_NO_PHONE: "1"
+  STASH_SEAL_STORE: file
+  RUST_BACKTRACE: "1"
+
+jobs:
+  macos:
+    name: macOS (Apple Silicon)
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: The program, as an app
+        run: |
+          sw_vers
+          cargo build -p stash-desktop --bin window-check
+          APP="$PWD/WindowCheck.app"
+          mkdir -p "$APP/Contents/MacOS"
+          cp target/debug/window-check "$APP/Contents/MacOS/"
+          cp apps/desktop/src-tauri/Info.plist "$APP/Contents/Info.plist"
+          put() { plutil -insert "$1" "$2" "$3" "$APP/Contents/Info.plist"; }
+          put CFBundleIdentifier -string app.stashfm.window-check
+          put CFBundleExecutable -string window-check
+          put CFBundleName -string WindowCheck
+          put CFBundlePackageType -string APPL
+          put CFBundleVersion -string 1
+          put CFBundleShortVersionString -string 0.0.1
+          put LSMinimumSystemVersion -string 11.0
+          put NSHighResolutionCapable -bool true
+          codesign --force --sign - --entitlements apps/desktop/src-tauri/Entitlements.plist "$APP"
+          codesign --verify --strict "$APP"
+      - name: FFmpeg from Homebrew, as a listener installs it
+        run: |
+          brew list ffmpeg > /dev/null 2>&1 || brew install ffmpeg
+          ls -l /opt/homebrew/bin/ffmpeg
+      - name: What the windows do
+        timeout-minutes: 40
+        run: |
+          APP="$PWD/WindowCheck.app"; export OUT="$PWD/out"; mkdir -p "$OUT"
+          # Opened as a listener opens an app (the system starts it, with the system's PATH), and waited for.
+          check() { open -n -W "$APP" --args "$1" "$2" "$OUT/$1-$2${3:+-$3}.txt" "${3:-}" || echo "$* did not open"; }
+          # Nine and a half minutes out of sight, each a program of its own, while the others run.
+          for how in old new; do for more in plain polls minimized; do check timer $how $more & done; done
+          for what in cookies store pictures pages; do for how in old new; do check $what $how; done; done
+          screencapture -x "$OUT/screen-1.png" || true
+          check ffmpeg new
+          check bin new
+          check bin old &
+          sleep 25; screencapture -x "$OUT/screen-bin-old.png" || true
+          wait
+      - name: What they did
+        if: ${{ !cancelled() }}
+        run: for f in out/*.txt; do echo "=== $(basename "$f" .txt)"; cat "$f"; echo; done
+      - name: The new tests, on this Mac
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test -p stash-desktop --bin window-check
+          cargo test -p stashd --lib a_mac_moves
+          cargo test -p stash-mornye --lib
+      - name: Without the fix they fail
+        if: ${{ !cancelled() }}
+        run: |
+          fails() { if "$@"; then echo "::error::passes without the fix: $*"; exit 1; fi; }
+          CHECK_OLD=1 fails cargo test -p stashd --lib a_mac_moves
+          perl -0pi -e 's/if cfg!\(target_os = "macos"\) \{\n        places/if false {\n        places/' crates/stash-mornye/src/ffmpeg.rs
+          git diff --stat
+          fails cargo test -p stash-mornye --lib it_is_looked_for
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: window-check-macos
+          path: out/
+
+  linux:
+    name: Linux (x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl file libssl-dev libxdo-dev libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config xdg-utils \
+            xvfb imagemagick openbox dbus-x11
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: The program
+        run: cargo build -p stash-desktop --bin window-check
+      - name: What the windows do
+        timeout-minutes: 30
+        run: |
+          mkdir -p out
+          cat > "$RUNNER_TEMP/run.sh" <<'END'
+          openbox > /dev/null 2>&1 &
+          check() { target/debug/window-check "$1" "$2" "out/$1-$2${3:+-$3}.txt" "${3:-}" > /dev/null 2>> out/errors.log || echo "$* ended with $?"; }
+          for more in plain polls minimized; do check timer new $more & done
+          for what in cookies store pictures pages; do check $what new; done
+          import -window root out/screen-1.png
+          check bin new
+          for job in $(jobs -p | tail -n +2); do wait "$job"; done
+          pkill -x openbox
+          END
+          LIBGL_ALWAYS_SOFTWARE=1 timeout 1700 xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash "$RUNNER_TEMP/run.sh"
+      - name: What they did
+        if: ${{ !cancelled() }}
+        run: for f in out/*.txt; do echo "=== $(basename "$f" .txt)"; cat "$f"; echo; done; tail -40 out/errors.log
+      - name: The new tests, on Linux
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test -p stash-desktop --bin window-check
+          cargo test -p stash-mornye --lib
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: window-check-linux
+          path: out/

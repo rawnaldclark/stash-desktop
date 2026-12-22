@@ -21,7 +21,7 @@ pub const LABEL: &str = "youtube-sign-in";
 /// YouTube Music's own "Sign in": Google's sign-in for YouTube, then YouTube's (which sets `LOGIN_INFO`), then YouTube
 /// Music.
 const START: &str = "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F";
-const MUSIC: &str = "https://music.youtube.com/";
+pub const MUSIC: &str = "https://music.youtube.com/";
 /// How often the window's cookies are looked at.
 const LOOK_EVERY: Duration = Duration::from_millis(800);
 /// Once `SAPISID` is set, how long `LOGIN_INFO` is waited for before the session is taken without it (the core's
@@ -45,7 +45,8 @@ pub fn shell(app: AppHandle, folder: PathBuf) -> SignInShell {
         let asked = app.run_on_main_thread(move || {
             // Wiped before it opens: no one else's session, and none half-made from last time.
             let _ = std::fs::remove_dir_all(&fresh);
-            let start = START.parse().expect("the sign-in address is well-formed");
+            let start = std::env::var("CHECK_START").unwrap_or(START.into());
+            let start = start.parse().expect("the sign-in address is well-formed");
             let built = WebviewWindowBuilder::new(&handle, LABEL, WebviewUrl::External(start))
                 .title("Sign in to YouTube Music")
                 .inner_size(480.0, 720.0)
@@ -53,7 +54,7 @@ pub fn shell(app: AppHandle, folder: PathBuf) -> SignInShell {
                 .data_directory(fresh)
                 // On a Mac every window shares one store, whatever its folder, and wiping this one would take the main
                 // window's pins, theme and names with it. Incognito, it has its own.
-                .incognito(cfg!(target_os = "macos"))
+                .incognito(cfg!(target_os = "macos") && std::env::var_os("CHECK_OLD").is_none())
                 .build();
             let _ = opened.send(built.is_ok());
         });
@@ -85,7 +86,7 @@ fn forget(folder: &Path) {
 
 /// The cookies the window sends to `address`. On a Mac they are picked from all it has: asked for one address, wry gives
 /// only those set for exactly its name there (tauri-apps/wry#1749), and Google sets the session's for `.youtube.com`.
-fn cookies_for(window: &WebviewWindow, address: &Url) -> Vec<Cookie<'static>> {
+pub fn cookies_for(window: &WebviewWindow, address: &Url) -> Vec<Cookie<'static>> {
     if cfg!(target_os = "macos") {
         let all = window.cookies().unwrap_or_default();
         return sent_to(address.host_str().unwrap_or_default(), all);
@@ -119,7 +120,11 @@ fn watch(app: &AppHandle) -> Option<String> {
         // Closed by the listener: nothing.
         let window = app.get_webview_window(LABEL)?;
         // Read off the main thread (on Windows it would wait on itself).
-        let cookies = cookies_for(&window, &music);
+        let cookies = if std::env::var_os("CHECK_OLD").is_none() {
+            cookies_for(&window, &music)
+        } else {
+            window.cookies_for_url(music.clone()).unwrap_or_default()
+        };
         let has = |name: &str| {
             cookies
                 .iter()
