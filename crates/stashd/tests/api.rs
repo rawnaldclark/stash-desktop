@@ -54,6 +54,45 @@ fn silence_for(path: &Path, seconds: u32) {
     std::fs::write(path, bytes).unwrap();
 }
 
+/// A FLAC of `seconds` of silence (up to 11, and a little over), 16-bit stereo at 44.1 kHz, written out by hand: a few
+/// hundred bytes. The player reads one once, from its first byte to its last.
+fn flac_silence(path: &Path, seconds: u32) {
+    const BLOCK: u32 = 4096;
+    /// The check value a FLAC gives its frames: `bits` wide, of the polynomial `poly`.
+    fn crc(bytes: &[u8], bits: u32, poly: u32) -> u32 {
+        let top = 1 << (bits - 1);
+        bytes.iter().fold(0, |crc, byte| {
+            (0..8).fold(crc ^ (u32::from(*byte) << (bits - 8)), |crc, _| {
+                ((crc << 1) ^ if crc & top == 0 { 0 } else { poly }) & (top * 2 - 1)
+            })
+        })
+    }
+    let frames = (44_100 * seconds).div_ceil(BLOCK);
+    assert!(
+        frames < 128,
+        "a frame's number takes one byte only up to there"
+    );
+    // What the file says of itself: the blocks' size, the frames' (not told), then in 64 bits the rate, the channels
+    // less one, the bits less one and the samples, and a checksum of the sound (not told).
+    let mut bytes = b"fLaC\x80\x00\x00\x22".to_vec();
+    bytes.extend_from_slice(&(BLOCK as u16).to_be_bytes());
+    bytes.extend_from_slice(&(BLOCK as u16).to_be_bytes());
+    bytes.extend_from_slice(&[0; 6]);
+    let about = (44_100 << 44) | (1 << 41) | (15 << 36) | u64::from(frames * BLOCK);
+    bytes.extend_from_slice(&about.to_be_bytes());
+    bytes.extend_from_slice(&[0; 16]);
+    for number in 0..frames {
+        // 4096 samples at 44.1 kHz, two channels on their own, 16-bit; then each channel: one value throughout, 0.
+        let mut frame = vec![0xff, 0xf8, 0xc9, 0x18, number as u8];
+        frame.push(crc(&frame, 8, 0x07) as u8);
+        frame.extend_from_slice(&[0; 6]);
+        let check = crc(&frame, 16, 0x8005) as u16;
+        frame.extend_from_slice(&check.to_be_bytes());
+        bytes.extend(frame);
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
 struct Client {
     agent: ureq::Agent,
     base: String,
@@ -2832,7 +2871,9 @@ fn a_song_played_from_an_add_on_is_kept_and_plays_again_without_it() {
     let _ = std::fs::remove_dir_all(&dir);
     let served = dir.join("Served");
     std::fs::create_dir_all(&served).unwrap();
-    silence_for(&served.join("kilo.wav"), 3);
+    // Not a WAV: the player hangs up on one early and asks for it again from its sound on, and of a song that did not
+    // come through whole in one answer no copy is kept (a short one mostly has, before it hangs up).
+    flac_silence(&served.join("kilo.flac"), 3);
     let addon = DemoAddon::bind(&served, 0, Duration::ZERO).unwrap();
     let link = addon.link();
     std::thread::spawn(move || addon.run());
@@ -2895,12 +2936,12 @@ fn a_song_played_from_an_add_on_is_kept_and_plays_again_without_it() {
         let (_, room) = client.get("/api/played");
         (room["songs"] == 1).then_some(room)
     });
-    let size = std::fs::metadata(served.join("kilo.wav")).unwrap().len();
+    let size = std::fs::metadata(served.join("kilo.flac")).unwrap().len();
     assert_eq!(room["bytes"].as_u64(), Some(size), "{room}");
-    let copy = dir.join("Played").join(format!("{kilo}.wav"));
+    let copy = dir.join("Played").join(format!("{kilo}.flac"));
     assert_eq!(
         std::fs::read(&copy).unwrap(),
-        std::fs::read(served.join("kilo.wav")).unwrap()
+        std::fs::read(served.join("kilo.flac")).unwrap()
     );
 
     // One stream was asked of the add-on.
@@ -2937,7 +2978,7 @@ fn a_song_played_from_an_add_on_is_kept_and_plays_again_without_it() {
         "{used}"
     );
     assert_eq!(client.get("/api/played").1["songs"], 1);
-    assert!(!dir.join("Played").join("0.wav").exists());
+    assert!(!dir.join("Played").join("0.flac").exists());
 
     // With the add-on gone, it plays from the copy.
     client.post("/api/addons/remove", json!({ "id": "demo.folder" }));
