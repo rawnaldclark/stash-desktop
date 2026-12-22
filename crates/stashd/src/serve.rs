@@ -1154,6 +1154,9 @@ pub(crate) struct State {
     pub(crate) offline: Arc<AtomicBool>,
     /// The windows' owner, when the core runs inside one.
     pub(crate) window: Option<WindowShell>,
+    /// Stash's Discord application, when this program was given one: only then can the song playing be shown on the
+    /// listener's Discord profile (see [`crate::discord`]).
+    pub(crate) discord: Option<String>,
     /// The key the window was given for this run, when there is a window (see [`Core::with_key`]).
     key: Option<String>,
     /// The shortcuts that work in any app.
@@ -1542,6 +1545,7 @@ impl Core {
                 scrobbling,
                 offline,
                 window: None,
+                discord: None,
                 key: None,
                 shortcuts: crate::shortcuts::Shortcuts::default(),
                 edits: AtomicU64::new(0),
@@ -1718,6 +1722,13 @@ impl Core {
         self
     }
 
+    /// Lets the listener show the song playing on their Discord profile, as Stash's Discord application `app` (see
+    /// [`crate::discord`]). Off until they switch it on.
+    pub fn with_discord(mut self, app: String) -> Self {
+        self.state.discord = Some(app);
+        self
+    }
+
     /// Answers the desktop window's origins only with `key`, which the shell gives the window for this run. A browser
     /// names a page at tauri.localhost the way it names the window, and any program on this computer may serve one
     /// there; without the key such a page is refused, as any other site's.
@@ -1791,6 +1802,12 @@ impl Core {
                         std::thread::sleep(Duration::from_millis(1000));
                     }
                 });
+            }
+            // The song playing, on the listener's Discord profile: only where there is a Discord application to show
+            // it as, and only while the listener has it switched on.
+            if let (Ok(player), Some(app)) = (&state.player, &state.discord) {
+                let (library, stop) = (&state.library, &stop);
+                scope.spawn(move || crate::discord::follow(library, player, app, stop));
             }
             // Songs to save as files, one at a time.
             {
@@ -3852,6 +3869,20 @@ fn route(state: &State, request: &mut Request) -> Result<(Reply, bool)> {
                 .unwrap_or(false);
             library().set_setting("window.tray", if on { "1" } else { "0" })?;
             reply_json(200, json!({ "tray": on }))
+        }
+        // Whether the song playing is shown on the listener's Discord profile (off unless switched on), and whether
+        // this program can show it at all.
+        (Method::Get, "/api/settings/discord") => reply_json(
+            200,
+            json!({ "available": state.discord.is_some(), "on": crate::discord::on(&library()) }),
+        ),
+        (Method::Post, "/api/settings/discord") => {
+            let on = body_json(request)?
+                .get("on")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            library().set_setting(crate::discord::SETTING, if on { "1" } else { "0" })?;
+            reply_json(200, json!({ "available": state.discord.is_some(), "on": on }))
         }
         // Whether there is a mini player to switch to (only in a program that owns windows), and the switch.
         (Method::Get, "/api/window") => reply_json(200, json!({ "mini": state.window.is_some() })),

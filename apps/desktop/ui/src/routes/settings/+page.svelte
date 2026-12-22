@@ -11,6 +11,7 @@
 	import { folders } from '../../lib/desktop/folders.svelte';
 	import { R } from '../../lib/desktop/radio.svelte';
 	import Scrobbling from '../../lib/desktop/Scrobbling.svelte';
+	import DiscordStatus from './DiscordStatus.svelte';
 	import Shortcuts from '../../lib/desktop/Shortcuts.svelte';
 	import Icon from '../../lib/ui/Icon.svelte';
 	import type { IconName } from '../../lib/ui/icons';
@@ -175,6 +176,10 @@
 			(s) => (prefs.autoplay = s.on),
 			() => {}
 		);
+		void core.discordSettings().then(
+			(s) => (prefs.discord = s),
+			() => {}
+		);
 		void core.shortcuts().then(
 			(s) => (shortcutsOk = prefs.shortcutsOk = s.available),
 			() => (shortcutsOk = prefs.shortcutsOk = false)
@@ -254,6 +259,7 @@
 							<Library />
 						{:else if cat === 'scrobbling'}
 							<Scrobbling />
+							<DiscordStatus />
 						{:else if cat === 'shortcuts'}
 							<Shortcuts />
 						{:else if cat === 'appearance'}

@@ -5692,3 +5692,60 @@ fn the_artists_and_the_table_take_each_order_and_refuse_others() {
     assert_eq!(ids["ids"].as_array().map(|a| a.len()), Some(2), "{ids}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_discord_switch_is_off_until_switched_on_and_only_where_discord_can_be_told() {
+    let dir = std::env::temp_dir().join(format!("stash-api-discord-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let options = |name: &str| Options {
+        db: dir.join(name),
+        ui: None,
+        port: 0,
+        bench_out: None,
+        audio: None,
+        mpv: None,
+        play_counts_between_seconds: None,
+    };
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .into();
+
+    // A core that was given no Discord application: the switch is kept, and the page is told there is nothing to
+    // show it with.
+    let alone = Core::bind(options("alone.db")).unwrap();
+    let base = format!("http://127.0.0.1:{}", alone.port());
+    std::thread::spawn(move || alone.run());
+    let client = Client { agent: agent.clone(), base };
+    assert_eq!(
+        client.get("/api/settings/discord"),
+        (200, json!({ "available": false, "on": false }))
+    );
+
+    // With one, it is still off until the listener switches it on. Nothing plays here, so Discord is never spoken
+    // to, whether or not one runs on this computer.
+    let db = dir.join("given.db");
+    let given = Core::bind(options("given.db"))
+        .unwrap()
+        .with_discord("123456789012345678".into());
+    let base = format!("http://127.0.0.1:{}", given.port());
+    std::thread::spawn(move || given.run());
+    let client = Client { agent, base };
+    assert_eq!(
+        client.get("/api/settings/discord").1,
+        json!({ "available": true, "on": false })
+    );
+    assert_eq!(
+        client.post("/api/settings/discord", json!({ "on": true })),
+        json!({ "available": true, "on": true })
+    );
+    assert_eq!(
+        Library::open(&db).unwrap().setting("discord.status").unwrap().as_deref(),
+        Some("1")
+    );
+    assert_eq!(client.get("/api/settings/discord").1["on"], true);
+    // A body that does not say is "off".
+    assert_eq!(client.post("/api/settings/discord", json!({})), json!({ "available": true, "on": false }));
+}
