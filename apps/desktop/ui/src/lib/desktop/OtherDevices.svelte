@@ -204,7 +204,7 @@
 		{#if lan.on}
 			<div class="set-row od-sub">
 				<div class="set-lab">
-					<span class="set-sub">Port {lan.port}. Change it only if another program uses it. Windows may ask once whether Stash can use your network: allow it on private networks.</span>
+					<span class="set-sub">Port {lan.port}. Change it only if another program uses it. Your computer may ask once whether Stash can use your network: allow it.</span>
 				</div>
 				<div class="set-ctl">
 					{#if editingPort}

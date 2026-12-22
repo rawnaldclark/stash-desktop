@@ -203,6 +203,7 @@ fn a_send_with_the_phones_library_is_summed_up_and_brought_in_as_chosen() {
     );
     assert_eq!((status, taking), (200, json!({ "taking": 2 })));
     let now = client.phone_until("done");
+    assert_eq!(now["cable"], true, "a phone can be read here: the folder stands in for one");
     assert_eq!(
         (now["taken"].as_u64(), now["cleared"].as_bool(), now["library_choice_kept"].as_bool()),
         (Some(2), Some(true), Some(true))

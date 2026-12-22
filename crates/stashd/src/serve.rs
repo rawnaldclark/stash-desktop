@@ -1373,6 +1373,8 @@ impl State {
 pub struct Core {
     server: Server,
     state: State,
+    /// Set, [`Core::run`] ends: see [`Core::stopper`].
+    stop: Arc<AtomicBool>,
 }
 
 impl Core {
@@ -1526,6 +1528,7 @@ impl Core {
         }
         Ok(Self {
             server,
+            stop: Arc::new(AtomicBool::new(false)),
             state: State {
                 library,
                 options,
@@ -1640,6 +1643,12 @@ impl Core {
 
     pub fn port(&self) -> u16 {
         self.state.port
+    }
+
+    /// The switch that ends [`Core::run`]: set to true, the core stops answering and its threads end. A test's core
+    /// ends with its test this way; the program itself runs until it is closed.
+    pub fn stopper(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
     }
 
     /// Sessions through the share service at `base` (`off`: none) in place of the one `STASH_SHARE_URL` names or
@@ -1768,8 +1777,8 @@ impl Core {
 
     /// Answers requests until a measurement arrives (when one is being collected), else for good.
     pub fn run(self) -> Result<()> {
-        let Core { server, state } = self;
-        let stop = AtomicBool::new(false);
+        let Core { server, state, stop } = self;
+        let stop: &AtomicBool = &stop;
         std::thread::scope(|scope| {
             // The queue is written down as it changes, so the next run opens on it (the program may be closed, or
             // lose power, at any moment: there is no "on the way out" to rely on).

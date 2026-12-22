@@ -97,7 +97,8 @@
 
 {#if ui.local}
 	<LocalHome />
-{:else if !L.loaded}
+{:else if !L.loaded || (empty && ui.mode === undefined)}
+	<!-- Nothing in the library, and how Stash runs isn't known yet: the first page may be what comes (routes/+layout.svelte). -->
 	<div class="view"></div>
 {:else if empty}
 	<section class="empty" aria-label="Get started">

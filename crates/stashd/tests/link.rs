@@ -28,8 +28,12 @@ const SIGNED_OUT: &str = "You were signed out of your Stash on this computer.";
 
 fn quiet() {
     static ONCE: Once = Once::new();
-    // A core run on a test library never looks at a real phone (set before any core starts).
-    ONCE.call_once(|| unsafe { std::env::set_var("STASH_NO_PHONE", "1") });
+    // A core run on a test library never looks at a real phone, and never asks the system's key store (set before
+    // any core starts).
+    ONCE.call_once(|| unsafe {
+        std::env::set_var("STASH_NO_PHONE", "1");
+        std::env::set_var("STASH_SEAL_STORE", "file");
+    });
 }
 
 fn engine() -> Option<PathBuf> {

@@ -1,6 +1,6 @@
 <!-- The first time Stash opens: bringing in the music on the listener's phone. Until a phone's send is waiting, how to
-     plug it in (and other ways to start). Then what the phone sent, cover by cover, all of it coming (tap one to leave
-     it out): its downloads, its likes (one card per service they are liked on), plays, the listener's own playlists
+     plug it in (and other ways to start: only those on a Mac or Linux, where Stash can't read a phone plugged in).
+     Then what the phone sent, cover by cover, all of it coming (tap one to leave it out): its downloads, its likes (one card per service they are liked on), plays, the listener's own playlists
      and Stash Mixes, and every playlist, album, mix and radio synced from a streaming service; and one switch for songs
      downloaded only (Stash then stays offline, as "My own music files" did). Bring them in takes the send: the library parts come in at once, the files after (the corner card
      says how they go), and Stash opens on Library. The mockup the owner picked: "A · Shelves". -->
@@ -20,7 +20,7 @@
 	let { first = true }: { first?: boolean } = $props();
 
 	/** What `/api/phone` says (it doesn't name the send: `/api/phone/songs` does). `at_ms`: when it last changed. */
-	type Now = { state: string; phone: string | null; at_ms: number; with_library?: boolean };
+	type Now = { state: string; phone: string | null; at_ms: number; with_library?: boolean; cable?: boolean };
 
 	/** Songs on their way, but how Stash runs could not be set: set again (and only that) with Try again. */
 	let owed = $state<Mode | null>(null);
@@ -87,7 +87,7 @@
 			} catch {
 				/* the core is not answering: asked again */
 			}
-			if (alive) timer = setTimeout(ask, 2000);
+			if (alive && cable) timer = setTimeout(ask, 2000);
 		};
 		void ask();
 		return () => {
@@ -97,6 +97,8 @@
 		};
 	});
 
+	/** Whether this computer can read a phone plugged into it. */
+	const cable = $derived(now?.cable !== false);
 	const plugged = $derived(!!now && now.state !== 'idle' && !!now.phone);
 	const phone = $derived(offer?.phone ?? now?.phone ?? 'Your phone');
 	const t = $derived(offer && picks ? tally(offer, lib, picks) : null);
@@ -320,7 +322,11 @@
 		</button>
 		<button type="button" class="bi-alt" disabled={busy} onclick={() => void start('everything', () => goto('/settings?c=library'))}>
 			<span class="bi-alt-ic" aria-hidden="true"><Icon name="library_add" /></span>
-			<span><b>Import a backup file</b><i>A library file saved from Stash on your phone or the web.</i></span>
+			{#if cable}
+				<span><b>Import a backup file</b><i>A library file saved from Stash on your phone or the web.</i></span>
+			{:else}
+				<span><b>Bring your library from your phone</b><i>In Stash on the phone: Settings › Library &amp; Storage › Export for Stash on the web. Then import that file here.</i></span>
+			{/if}
 		</button>
 	</div>
 {/snippet}
@@ -347,23 +353,34 @@
 				{#each GHOST as g, i (i)}<span class="bi-ghost" style="--d:{g.d}ms;background:{g.t}"></span>{/each}
 			</div>
 			<div class="bi-in">
-				<p class="bi-eye">
-					{#if plugged}
-						<Icon name="smartphone" />{now?.phone} plugged in{#if now?.state === 'preparing'}<span class="bi-dot"></span>getting its songs ready{/if}
-					{:else}
-						<span class="bi-spin" aria-hidden="true"></span>Looking for your phone
-					{/if}
-				</p>
-				<h1 id="bi-h" class="bi-h">Bring your music from your phone</h1>
-				<p class="bi-p">Your songs, likes, playlists and plays from Stash on your phone, all here.</p>
+				{#if !now}
+					<!-- The core says in a moment whether a phone can be plugged in here. -->
+				{:else if cable}
+					<p class="bi-eye">
+						{#if plugged}
+							<Icon name="smartphone" />{now?.phone} plugged in{#if now?.state === 'preparing'}<span class="bi-dot"></span>getting its songs ready{/if}
+						{:else}
+							<span class="bi-spin" aria-hidden="true"></span>Looking for your phone
+						{/if}
+					</p>
+					<h1 id="bi-h" class="bi-h">Bring your music from your phone</h1>
+					<p class="bi-p">Your songs, likes, playlists and plays from Stash on your phone, all here.</p>
+				{:else}
+					<h1 id="bi-h" class="bi-h">Bring your music</h1>
+					<p class="bi-p">Your files, your likes and playlists, and everything you stream, all here.</p>
+				{/if}
 			</div>
 		</div>
+		{#if now && cable}
 		<ol class="bi-steps">
 			<li class:done={plugged}><span class="k">{#if plugged}<Icon name="check" />{:else}1{/if}</span><b>Plug it in</b><span>Connect your phone to this computer with a USB cable.</span></li>
 			<li class:done={plugged}><span class="k">{#if plugged}<Icon name="check" />{:else}2{/if}</span><b>Choose File transfer</b><span>On the phone, tap the USB notification, then File transfer.</span></li>
 			<li><span class="k">3</span><b>Tap Send to computer</b><span>In Stash on the phone: Settings › Library &amp; Storage › Send to computer.</span></li>
 		</ol>
-		{#if first}{@render others('No phone with Stash?', 'Start another way. You can bring your phone’s music in later.')}{/if}
+		{/if}
+		{#if first && now}
+			{#if cable}{@render others('No phone with Stash?', 'Start another way. You can bring your phone’s music in later.')}{:else}{@render others('Choose how to start', 'You can add the others later.')}{/if}
+		{/if}
 		{#if trouble}<p class="bi-trouble" role="alert">{trouble}</p>{/if}
 	{:else}
 		<div class="bi-hero">
