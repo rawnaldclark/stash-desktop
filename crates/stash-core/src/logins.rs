@@ -51,11 +51,16 @@ pub fn seal(plain: &str) -> Result<String> {
     Ok(format!("{MARK}{}", B64.encode(sealed)))
 }
 
-/// What `kept` holds: None when it was sealed for another user or computer, or is damaged (signed in to again then).
-pub fn open(kept: &str) -> Option<String> {
-    let Some(sealed) = kept.strip_prefix(MARK) else { return Some(kept.to_string()) };
-    let plain = secrets::unseal(&B64.decode(sealed).ok()?).ok()?;
-    String::from_utf8(plain.to_vec()).ok()
+/// What `kept` holds: None when it was sealed for another user or computer, or is damaged (signed in to again then). An error
+/// when the system's key store didn't answer in this run: it may open at the next start, so nothing is made in its place.
+pub fn open(kept: &str) -> Result<Option<String>> {
+    let Some(sealed) = kept.strip_prefix(MARK) else { return Ok(Some(kept.to_string())) };
+    let Ok(sealed) = B64.decode(sealed) else { return Ok(None) };
+    match secrets::unseal(&sealed) {
+        Ok(plain) => Ok(String::from_utf8(plain.to_vec()).ok()),
+        Err(secrets::SecretsError::NoAnswer(_)) => Err(Error::Refused(secrets::NO_ANSWER.into())),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Seals what a version before this kept readable in the library at `path` (open as `conn`) and in the safety copies beside it.
@@ -142,10 +147,10 @@ mod tests {
     fn a_login_is_sealed_and_opens_again() {
         let sealed = seal("SAPISID=abc").unwrap();
         assert!(sealed.starts_with(MARK) && !sealed.contains("SAPISID"));
-        assert_eq!(open(&sealed).as_deref(), Some("SAPISID=abc"));
-        assert_eq!(open("kept-before").as_deref(), Some("kept-before"));
+        assert_eq!(open(&sealed).unwrap().as_deref(), Some("SAPISID=abc"));
+        assert_eq!(open("kept-before").unwrap().as_deref(), Some("kept-before"));
         assert_eq!(seal("").unwrap(), "");
-        assert_eq!(open(&format!("{MARK}{}", B64.encode([&b"stash-seal-1\0"[..], &[7u8; 40]].concat()))), None);
+        assert_eq!(open(&format!("{MARK}{}", B64.encode([&b"stash-seal-1\0"[..], &[7u8; 40]].concat()))).unwrap(), None);
     }
 
     #[test]
