@@ -49,8 +49,12 @@ command -v dylibbundler >/dev/null || { echo "dylibbundler not found: brew insta
     install_name_tool -delete_rpath "@loader_path/../Frameworks/" "$APP/Contents/MacOS/libmpv.2.dylib" 2>/dev/null \
       || install_name_tool -delete_rpath "@loader_path/../Frameworks" "$APP/Contents/MacOS/libmpv.2.dylib" 2>/dev/null || break
   done
+  # Homebrew's libraries need the macOS they were built for, or a newer one. The app says so, and an older Mac then refuses to open
+  # it with that reason, instead of opening a Stash without sound.
+  NEEDS="$(for lib in "$APP/Contents/MacOS/"* "$APP/Contents/Frameworks/"*.dylib; do otool -l "$lib"; done | awk '$1 == "minos" { print $2 }' | sort -V | tail -1)"
+  plutil -replace LSMinimumSystemVersion -string "$NEEDS" "$APP/Contents/Info.plist"
   codesign --force --deep --sign - "$APP"
-  echo "Bundled libmpv.2.dylib + deps; ad-hoc signed."
+  echo "Bundled libmpv.2.dylib + deps; ad-hoc signed; needs macOS $NEEDS or newer."
 }
 
 # Tauri made its .dmg before libmpv went into the .app: made again from the finished .app, with the Applications shortcut.
