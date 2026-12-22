@@ -31,6 +31,7 @@
 	import ChoiceMenu from '../lib/ui/ChoiceMenu.svelte';
 	import Wash from '../lib/ui/Wash.svelte';
 	import { coverOf } from '../lib/ui/format';
+	import { hideBrokenPictures } from '../lib/ui/broken-pictures';
 	import { NF } from '../lib/desktop/unfound.svelte';
 	import { DEFAULT_PALETTE, forScheme, loadPalette, paletteStyle, wordmarkInk, type Palette } from '../lib/ui/palette';
 	import { S, ui } from '../lib/ui/state.svelte';
@@ -150,6 +151,8 @@
 			if (p) ui.toast(p.text);
 		})
 	);
+
+	onMount(() => hideBrokenPictures(document));
 
 	onMount(() => {
 		if (!measuring) void NF.refresh();
