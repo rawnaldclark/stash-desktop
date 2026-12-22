@@ -45,8 +45,15 @@ impl Scratch {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("stash-import-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(unreadable)?;
+        let temp = std::env::temp_dir();
+        std::fs::create_dir_all(&temp).map_err(unreadable)?;
+        let dir = temp.join(format!("stash-import-{}-{nanos}", std::process::id()));
+        // On Linux every account can look into the temporary folder: this one is new, and only its owner's.
+        let mut new = std::fs::DirBuilder::new();
+        new.recursive(false);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+        new.create(&dir).map_err(unreadable)?;
         Ok(Self(dir))
     }
 

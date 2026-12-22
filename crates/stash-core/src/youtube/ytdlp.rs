@@ -174,8 +174,16 @@ impl Cookies {
             std::process::id(),
             now.as_nanos()
         ));
-        std::fs::write(&path, login.cookies_txt(now.as_secs())).ok()?;
-        Some(Cookies(path))
+        // The session in it works as it is, and on Linux every account can look into the temporary folder: a new file, only
+        // its owner's.
+        let mut new = std::fs::OpenOptions::new();
+        new.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+        let mut file = new.open(&path).ok()?;
+        let cookies = Cookies(path);
+        std::io::Write::write_all(&mut file, login.cookies_txt(now.as_secs()).as_bytes()).ok()?;
+        Some(cookies)
     }
 }
 
