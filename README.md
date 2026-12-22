@@ -10,8 +10,8 @@ Download the file for your computer from the newest release. Stash isn't signed 
 
 - **Windows 10 or 11:** run `Stash_<version>_x64-setup.exe`. When Windows shows "Windows protected your PC", choose **More info**, then **Run anyway**. It installs for your user only and asks for no administrator rights.
 - **macOS 15 or newer, on a Mac with an M1 or newer:** open `Stash_<version>_aarch64.dmg` and drag Stash to Applications. The first time you open it, macOS says it can't check it: click **Done**, then **Open Anyway** in System Settings › Privacy & Security.
-- **Ubuntu 24.04, Debian 13, or newer (64-bit Intel or AMD):** `sudo apt install ./Stash_<version>_amd64.deb`.
-- **Other Linux systems, from 2024 or newer:** allow `Stash_<version>_amd64.AppImage` to run, then open it.
+- **Ubuntu 24.04, and systems built on it such as Linux Mint 22 (64-bit Intel or AMD):** `sudo apt install ./Stash_<version>_amd64.deb`.
+- **Other Linux systems, from 2024 or newer (64-bit Intel or AMD):** allow `Stash_<version>_amd64.AppImage` to run, then open it. It brings its own audio engine along; the `.deb` would play with your system's there.
 
 Open Stash, and add a music folder in Settings › Your library, or bring your library over from the phone or the web player.
 
