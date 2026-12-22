@@ -156,7 +156,8 @@ fn expiry(url: &str) -> Option<i64> {
     at.parse::<i64>().ok()?.checked_mul(1_000)
 }
 
-/// The line to YouTube's player, and which app last gave a stream.
+/// The line to YouTube's player, and which app last gave a stream (of those with Opus: a song only another has must not
+/// turn the next ones into AAC).
 pub(crate) struct Players {
     winner: AtomicUsize,
     prober: ureq::Agent,
@@ -246,7 +247,9 @@ impl Players {
             if !self.gives_its_end(&format) {
                 continue;
             }
-            self.winner.store(n, Ordering::Relaxed);
+            if client.opus {
+                self.winner.store(n, Ordering::Relaxed);
+            }
             return Ok(StreamInfo {
                 expires_at: expiry(&format.url),
                 url: format.url,
@@ -265,6 +268,12 @@ impl Players {
                 encrypted: None,
                 quota: None,
             });
+        }
+        // No app gave a stream, and none said why the video would not play: it may be this visitor YouTube won't serve
+        // (it has refused some by their id, whatever the video). The id would be kept for good, so it is let go: the next
+        // song is asked for as someone new.
+        if not_here.is_none() {
+            line.forget_visitor();
         }
         if bot_checks == PLAYERS.len() {
             line.quiet_for(AFTER_BOT_CHECK, BOT_CHECK);
