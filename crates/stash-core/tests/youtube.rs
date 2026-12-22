@@ -213,23 +213,35 @@ fn server() -> (String, Arc<Mutex<Vec<Asked>>>) {
                 (200, found.to_string())
             } else if path.starts_with("/youtubei/v1/player") {
                 let video = request.body["videoId"].as_str().unwrap_or_default();
-                let answer = match (video, request.client()) {
+                let mut answer = match (video, request.client()) {
                     ("botbotbotbo", _) => {
                         refused("LOGIN_REQUIRED", "Sign in to confirm you’re not a bot")
                     }
                     ("gonegonegon", _) => refused("ERROR", "This video is unavailable"),
                     ("agedagedage", _) => refused("LOGIN_REQUIRED", "Sign in to confirm your age"),
                     // One app asks whether the listener is a bot; the next plays.
-                    ("halfbothalf", "ANDROID_VR") => {
+                    ("halfbothalf", "VISIONOS") => {
                         refused("LOGIN_REQUIRED", "Sign in to confirm you’re not a bot")
                     }
                     ("halfbothalf", _) => playable("good"),
+                    // One every app plays.
+                    ("openopenope", _) => playable("good"),
                     // One app may not play it, the next names a file that stops after its start, the third plays.
-                    (_, "ANDROID_VR") => refused("UNPLAYABLE", "The page needs to be reloaded."),
-                    (_, "IOS") => playable("gated"),
+                    (_, "VISIONOS") => refused("UNPLAYABLE", "The page needs to be reloaded."),
+                    (_, "IOS_PRODUCER") => playable("gated"),
                     _ => playable("good"),
                 };
-                (200, answer.to_string())
+                if request.header("x-goog-visitor-id") == Some("REFUSED") {
+                    // A visitor YouTube serves nothing, whatever the video.
+                    (
+                        400,
+                        json!({ "error": { "code": 400, "status": "FAILED_PRECONDITION" } })
+                            .to_string(),
+                    )
+                } else {
+                    answer["responseContext"] = json!({ "visitorData": "SOMEONENEW" });
+                    (200, answer.to_string())
+                }
             } else if path.starts_with("/file/gated") {
                 (403, String::new())
             } else if path.starts_with("/file/") {
@@ -350,10 +362,10 @@ fn youtube_is_asked_as_its_own_apps_ask_it() {
         assert_eq!(
             said,
             [
-                "ANDROID_VR",
-                "IOS",
-                "/file/gated?expire=1794900000 bytes=3999-",
                 "VISIONOS",
+                "IOS_PRODUCER",
+                "/file/gated?expire=1794900000 bytes=3999-",
+                "ANDROID_VR",
                 "/file/good?expire=1794900000 bytes=3999-"
             ]
         );
@@ -365,8 +377,8 @@ fn youtube_is_asked_as_its_own_apps_ask_it() {
             "{}",
             player.path
         );
-        assert_eq!(player.header("x-youtube-client-name"), Some("28"));
-        assert_eq!(player.body["context"]["client"]["androidSdkVersion"], 32);
+        assert_eq!(player.header("x-youtube-client-name"), Some("101"));
+        assert_eq!(asked[3].body["context"]["client"]["androidSdkVersion"], 32);
         assert_eq!(player.body["videoId"], "wuO4_P_8p-Q");
         assert!(asked.iter().all(|a| a.header("cookie").is_none()));
     }
@@ -375,7 +387,7 @@ fn youtube_is_asked_as_its_own_apps_ask_it() {
     source
         .stream("_MIsk8VoNhM", &StreamRequest::default())
         .unwrap();
-    assert_eq!(asked.lock().unwrap()[0].client(), "VISIONOS");
+    assert_eq!(asked.lock().unwrap()[0].client(), "ANDROID_VR");
 
     // A video that is gone, one no app plays without signing in, and what is not a video.
     let gone = source
@@ -420,6 +432,57 @@ fn youtube_is_asked_as_its_own_apps_ask_it() {
     assert_eq!(after.code, Code::RateLimited);
     assert!(after.retry_after.is_some_and(|s| (1..=240).contains(&s)));
     assert_eq!(asked.lock().unwrap().len(), 4);
+}
+
+/// A song only the app without Opus plays is not a reason to ask that app first for the next one.
+#[test]
+fn an_app_without_opus_is_a_stand_in_for_the_one_song() {
+    let (base, asked) = server();
+    let api = format!("{base}/youtubei/v1");
+    let source = Arc::new(YouTube::at(&api, &api)).source(Reach::Here);
+    let first_asked = |id: &str| {
+        asked.lock().unwrap().clear();
+        source.stream(id, &StreamRequest::default()).unwrap();
+        let asked = asked.lock().unwrap();
+        let apps: Vec<String> = asked
+            .iter()
+            .filter(|a| a.path.starts_with("/youtubei/"))
+            .map(|a| a.client().to_string())
+            .collect();
+        apps
+    };
+    assert_eq!(first_asked("halfbothalf"), ["VISIONOS", "IOS_PRODUCER"]);
+    assert_eq!(first_asked("openopenope"), ["VISIONOS"]);
+}
+
+/// YouTube refuses some visitors by the id it gave them, every video, for good. That id was kept from one run to the next.
+#[test]
+fn a_visitor_youtube_serves_nothing_is_let_go() {
+    let (base, _) = server();
+    let api = format!("{base}/youtubei/v1");
+    let youtube = Arc::new(YouTube::at(&api, &api));
+    let kept = Arc::new(Mutex::new(Vec::<String>::new()));
+    let told = Arc::clone(&kept);
+    youtube.on_visitor(Box::new(move |id| {
+        told.lock().unwrap().push(id.to_string())
+    }));
+    youtube.set_visitor("REFUSED");
+    let source = youtube.source(Reach::Here);
+
+    source
+        .stream("openopenope", &StreamRequest::default())
+        .unwrap_err();
+    source
+        .stream("openopenope", &StreamRequest::default())
+        .unwrap();
+    assert_eq!(youtube.visitor().as_deref(), Some("SOMEONENEW"));
+    assert_eq!(*kept.lock().unwrap(), ["SOMEONENEW"]);
+
+    // A video that asks for the listener's age says nothing about the visitor: the id stays.
+    source
+        .stream("agedagedage", &StreamRequest::default())
+        .unwrap_err();
+    assert_eq!(youtube.visitor().as_deref(), Some("SOMEONENEW"));
 }
 
 /// The real YouTube, asked once for a search and once for a stream. Run by hand:
