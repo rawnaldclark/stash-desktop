@@ -2,24 +2,29 @@
 
 A desktop music client for Windows, macOS and Linux, from the people who make [Stash](https://github.com/rawnaldclark/Stash) for Android.
 
-**Status: beta.** The first beta is a Windows installer on the [Releases](https://github.com/rawnaldclark/stash-desktop/releases) page. **macOS (Apple Silicon) now builds** — `.app` + `.dmg`, see "macOS (Apple Silicon)" below. Linux has not been built or tried yet.
+**Status: beta.** Installers for Windows, macOS and Linux are on the [Releases](https://github.com/rawnaldclark/stash-desktop/releases) page.
 
-## Install the beta (Windows 10 or 11)
+## Install the beta
 
-1. Download `Stash_<version>_x64-setup.exe` from the newest release.
-2. Run it. The installer is not signed yet, so Windows shows "Windows protected your PC": choose **More info**, then **Run anyway**. It installs for your user only and asks for no administrator rights.
-3. Open Stash. Add a music folder in Settings › Your library, or bring your library over from the phone or the web player (see the end of this page).
+Download the file for your computer from the newest release. Stash isn't signed with Microsoft or Apple yet, so both ask you once before they open it.
 
-Your library is one file, `%LOCALAPPDATA%\Stash\library.db`. Uninstalling leaves it where it is. This is a beta: keep a copy of anything you can't replace.
+- **Windows 10 or 11:** run `Stash_<version>_x64-setup.exe`. When Windows shows "Windows protected your PC", choose **More info**, then **Run anyway**. It installs for your user only and asks for no administrator rights.
+- **macOS 15 or newer, on a Mac with an M1 or newer:** open `Stash_<version>_aarch64.dmg` and drag Stash to Applications. The first time you open it, macOS says it can't check it: click **Done**, then **Open Anyway** in System Settings › Privacy & Security.
+- **Ubuntu 24.04, Debian 13, or newer (64-bit Intel or AMD):** `sudo apt install ./Stash_<version>_amd64.deb`.
+- **Other Linux systems, from 2024 or newer:** allow `Stash_<version>_amd64.AppImage` to run, then open it.
+
+Open Stash, and add a music folder in Settings › Your library, or bring your library over from the phone or the web player.
+
+Your library is one file: `%LOCALAPPDATA%\Stash\library.db` on Windows, `~/Library/Application Support/Stash/library.db` on a Mac, `~/.local/share/Stash/library.db` on Linux. Uninstalling leaves it where it is. This is a beta: keep a copy of anything you can't replace.
 
 What to expect from a beta:
 
-- It has been used daily on one Windows 10 computer. Other sound cards, screens and very large libraries are where it is most likely to surprise.
+- It has been used daily on one Windows 10 computer. Other sound cards, screens and very large libraries are where it is most likely to surprise. The Mac and Linux versions are new.
 - Apart from YouTube Music, every source is an add-on you add yourself in Settings › Add-ons.
 - There is no auto-update yet: a new beta is a new download.
 - Report anything wrong in [Issues](https://github.com/rawnaldclark/stash-desktop/issues), with what you did and what you saw.
 
-The installer carries a build of [mpv](https://mpv.io)'s `libmpv` (GPL), which does the playing: the exact build `scripts/fetch-mpv.ps1` pins. Stash itself is GPL-3.0-or-later.
+Every installer carries a build of [mpv](https://mpv.io)'s `libmpv` (GPL), which does the playing; on Windows it is the exact build `scripts/fetch-mpv.ps1` pins. Stash itself is GPL-3.0-or-later.
 
 ## What it is
 
