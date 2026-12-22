@@ -408,6 +408,8 @@ fn a_queue_starts_at_a_place_in_its_track_or_is_cued_there_paused() {
     let (addon, dir) = fake_addon("player-start-at", Duration::from_millis(300));
     let long = dir.join("long.wav");
     write_wav(&long, RATE, &signal(RATE as usize * 4)); // 4 s
+    // The add-on's own 1.5 s would leave 0.6 s to be seen playing in from 0.9 s: a busy machine looks later than that.
+    write_wav(&dir.join("a.wav"), RATE, &signal(RATE as usize * 10));
     let settings = Settings {
         resolver: Some(addon.resolver()),
         ..Settings::default()
