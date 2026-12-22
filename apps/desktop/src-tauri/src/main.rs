@@ -192,9 +192,6 @@ fn main() -> Result<()> {
                 .decorations(native_frame)
                 .shadow(true)
                 .initialization_script(&script);
-            // macOS only (the port's choice): the window opens in the system's own full screen, the menu bar and the Dock hidden.
-            #[cfg(target_os = "macos")]
-            let builder = builder.fullscreen(true);
             let window = builder.build()?;
             // The page inspector: every debug build has it, a release build only when built with `--features devtools`.
             #[cfg(any(debug_assertions, feature = "devtools"))]
@@ -226,7 +223,14 @@ fn main() -> Result<()> {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .context("running the window")?;
+        .build(tauri::generate_context!())
+        .context("running the window")?
+        .run(|_app, _event| {
+            // On a Mac a click on the Dock icon brings back the window that was closed into the menu bar.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = _event {
+                windows::full(_app);
+            }
+        });
     Ok(())
 }
