@@ -283,9 +283,11 @@ impl Radio {
     /// Looks at the player (about once a second): a station whose queue was replaced ends; one with few songs left
     /// after the one playing grows.
     pub(crate) fn look(&self, player: &Player) {
-        let state = player.state();
         let mut live = self.live.lock().unwrap();
         let Some(l) = live.as_mut() else { return };
+        // Read with the station's lock held. Read before it, this could still be the queue a station just begun
+        // replaced, and end that station: the radio stopped after its first song.
+        let state = player.state();
         if state.queue_id != l.queue_id {
             *live = None;
             return;
