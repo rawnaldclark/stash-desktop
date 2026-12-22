@@ -51,6 +51,8 @@ pub(crate) struct Client {
     android_sdk: Option<u32>,
     /// Asked on music.youtube.com with the web key; the others on www.youtube.com with none.
     music: bool,
+    /// Its sound comes in Opus too, the best YouTube gives anyone.
+    pub(crate) opus: bool,
 }
 
 /// YouTube Music on the web: search and pages. Its addresses for the sound are scrambled, so it is never asked for
@@ -63,10 +65,50 @@ pub(crate) const WEB_REMIX: Client = Client {
     device: &[],
     android_sdk: None,
     music: true,
+    opus: true,
 };
 
-/// The apps asked where a song plays from, in the order they are tried (the one that last gave a stream goes first).
+/// The apps asked where a song plays from, in the order they are tried (the one that last gave a stream goes first), by
+/// what each gave on 2026-12-22, signed out, to ten visitor ids and nine kinds of videos:
+///
+/// - VISIONOS, as yt-dlp asks: whole files, with Opus, for most visitor ids; no videos "made for kids". Its older version
+///   (0.1) is refused (HTTP 400) for about one visitor id in ten, whatever the video, for as long as the id is kept.
+/// - IOS_PRODUCER, as yt-dlp asks: whole files for every visitor id, AAC only.
+/// - ANDROID_VR: asks most label music's listeners whether they are a bot.
+/// - IOS: files that stop after a megabyte.
+///
+/// Each of the last two was the one that served once: YouTube changes this one app at a time.
 pub(crate) const PLAYERS: [Client; 4] = [
+    Client {
+        client_name: "VISIONOS",
+        version: "1.02",
+        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        number: "101",
+        device: &[
+            ("deviceMake", "Apple"),
+            ("deviceModel", "RealityDevice17,1"),
+            ("osName", "visionOS"),
+            ("osVersion", "26.5.23O471"),
+        ],
+        android_sdk: None,
+        music: false,
+        opus: true,
+    },
+    Client {
+        client_name: "IOS_PRODUCER",
+        version: "0.147.945",
+        user_agent: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        number: "92",
+        device: &[
+            ("deviceMake", "Apple"),
+            ("deviceModel", "iPhone16,2"),
+            ("osName", "iPhone"),
+            ("osVersion", "18.3.2.22D82"),
+        ],
+        android_sdk: None,
+        music: false,
+        opus: false,
+    },
     Client {
         client_name: "ANDROID_VR",
         version: "1.60.19",
@@ -80,6 +122,7 @@ pub(crate) const PLAYERS: [Client; 4] = [
         ],
         android_sdk: Some(32),
         music: false,
+        opus: true,
     },
     Client {
         client_name: "IOS",
@@ -94,34 +137,7 @@ pub(crate) const PLAYERS: [Client; 4] = [
         ],
         android_sdk: None,
         music: false,
-    },
-    Client {
-        client_name: "VISIONOS",
-        version: "0.1",
-        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
-        number: "101",
-        device: &[
-            ("deviceMake", "Apple"),
-            ("deviceModel", "RealityDevice14,1"),
-            ("osName", "visionOS"),
-            ("osVersion", "1.3.21O771"),
-        ],
-        android_sdk: None,
-        music: false,
-    },
-    Client {
-        client_name: "IOS",
-        version: "19.22.3",
-        user_agent: "com.google.ios.youtube/19.22.3 (iPad7,6; U; CPU iPadOS 17_7_10 like Mac OS X; en-US)",
-        number: "5",
-        device: &[
-            ("deviceMake", "Apple"),
-            ("deviceModel", "iPad7,6"),
-            ("osName", "iPadOS"),
-            ("osVersion", "17.7.10.21H450"),
-        ],
-        android_sdk: None,
-        music: false,
+        opus: true,
     },
 ];
 
@@ -168,7 +184,7 @@ pub struct InnerTube {
     visitor: Mutex<Option<String>>,
     /// YouTube asked to be left alone until then, and why (in the listener's words).
     quiet: Mutex<Option<(Instant, &'static str)>>,
-    /// Told the visitor id when YouTube first gives one, so that it can be kept.
+    /// Told the visitor id when YouTube gives one, so that it can be kept.
     learned: Mutex<Option<Learned>>,
     /// The account the listener signed in with, and whether YouTube stopped taking it.
     login: Mutex<Option<Login>>,
@@ -250,7 +266,12 @@ impl InnerTube {
         }
     }
 
-    /// Has `learned` told the visitor id when YouTube first gives one.
+    /// Lets go of the visitor id: the one YouTube gives next is taken up, and kept, in its place.
+    pub(crate) fn forget_visitor(&self) {
+        *self.visitor.lock().unwrap() = None;
+    }
+
+    /// Has `learned` told the visitor id when YouTube gives one.
     pub fn on_visitor(&self, learned: Learned) {
         *self.learned.lock().unwrap() = Some(learned);
     }

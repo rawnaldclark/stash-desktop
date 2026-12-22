@@ -103,7 +103,7 @@ impl YouTube {
         self.line.set_visitor(visitor);
     }
 
-    /// Has `learned` told the visitor id when YouTube first gives one.
+    /// Has `learned` told the visitor id when YouTube gives one: the first, and a new one after a visitor it served nothing.
     pub fn on_visitor(&self, learned: innertube::Learned) {
         self.line.on_visitor(learned);
     }
