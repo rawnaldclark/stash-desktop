@@ -115,6 +115,9 @@ impl Client {
         }
         let mut answer = match body {
             Some(body) => self.agent.run(asked.body(body.to_string()).unwrap()),
+            // `Content-Length: 0`. As `()` it would go out as an empty chunked body: the core answers a write it refuses without
+            // reading that, and what was left of it could spoil the next request on the same connection (a bare 400).
+            None if matches!(method, "POST" | "PUT" | "PATCH") => self.agent.run(asked.body("").unwrap()),
             None => self.agent.run(asked.body(()).unwrap()),
         }
         .unwrap();
