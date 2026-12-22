@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
 members = ["apps/desktop/src-tauri","crates/stash-core", "crates/stash-mornye", "crates/stashd"]
+exclude = ["vendor"]
+
+# The HTTP server library, with one line changed: see vendor/tiny_http/README.md.
+[patch.crates-io]
+tiny_http = { path = "vendor/tiny_http" }
 
 [workspace.package]
 version = "0.1.3"
