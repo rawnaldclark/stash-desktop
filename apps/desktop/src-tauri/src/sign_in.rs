@@ -4,7 +4,8 @@
 //!
 //! The window is Google's page and nothing else: it is given no script, no key to the core and no permission (see
 //! `capabilities/`), and it keeps its data in a folder apart from the main window's, deleted before it opens and after
-//! it closes, so each sign-in starts fresh and nothing of it stays behind but the cookies the core keeps.
+//! it closes, so each sign-in starts fresh and nothing of it stays behind but the cookies the core keeps. On a Mac the
+//! web view takes no folder: there the window has a store of its own in memory, which goes with it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -50,6 +51,9 @@ pub fn shell(app: AppHandle, folder: PathBuf) -> SignInShell {
                 .inner_size(480.0, 720.0)
                 .min_inner_size(380.0, 520.0)
                 .data_directory(fresh)
+                // On a Mac every window shares one store, whatever its folder, and wiping this one would take the main
+                // window's pins, theme and names with it. Incognito, it has its own.
+                .incognito(cfg!(target_os = "macos"))
                 .build();
             let _ = opened.send(built.is_ok());
         });
