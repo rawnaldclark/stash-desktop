@@ -1665,8 +1665,21 @@ fn the_lists_and_the_queue_the_window_is_built_on() {
             album_play["track"]["title"].as_str(),
             album_play["from"].as_str()
         ),
-        (Some(1), Some("Two"), Some("Record"))
+        (Some(1), Some("Two"), Some("Record")),
+        "{album_play}"
     );
+    // It is not a file here, and there is no add-on to play it from. That is said, and the player shows the song all
+    // the while: it never goes blank in between.
+    let began = Instant::now();
+    loop {
+        let (_, s) = client.get("/api/player");
+        assert_eq!(s["track"]["title"], "Two", "{:?} on: {s}", began.elapsed());
+        if began.elapsed() > Duration::from_millis(400) && s["error"].is_string() {
+            assert_eq!(s["resting"], true, "{s}");
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(8), "no word of it: {s}");
+    }
     client.post("/api/player/stop", json!({}));
     let _ = std::fs::remove_dir_all(&dir);
 }
