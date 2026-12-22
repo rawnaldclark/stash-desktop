@@ -2248,6 +2248,13 @@ mod tests {
         assert!(!unread_why(&e).contains("SECRET"));
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn a_mac_or_linux_computer_is_told_from_another_by_its_own_name() {
+        let name = computer_name();
+        assert!(name.starts_with("Stash on ") && name != "Stash on this computer", "{name}");
+    }
+
     #[test]
     fn the_live_socket_is_where_the_service_is() {
         assert_eq!(ws_of("https://sync.example.test/"), "wss://sync.example.test");

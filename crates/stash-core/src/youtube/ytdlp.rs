@@ -608,6 +608,19 @@ mod tests {
         assert!(stream_of("").is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_cookies_file_is_its_owner_s_only_and_goes_when_yt_dlp_is_done() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let login = Login::read("SAPISID=a-test-id-not-a-real-one; SID=s").unwrap();
+        let cookies = Cookies::write(&login).unwrap();
+        let path = cookies.0.clone();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("a-test-id-not-a-real-one"));
+        drop(cookies);
+        assert!(!path.exists());
+    }
+
     #[test]
     fn yt_dlp_s_complaints_are_put_in_the_listener_s_words() {
         let age = complaint(

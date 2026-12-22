@@ -540,3 +540,15 @@ fn read_copy(
     }
     Ok(incoming)
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_phone_s_library_is_unpacked_where_only_the_listener_can_look() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = Scratch::new().unwrap();
+        assert_eq!(std::fs::metadata(&scratch.0).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+}
