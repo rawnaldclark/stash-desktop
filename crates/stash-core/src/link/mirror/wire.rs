@@ -4,6 +4,7 @@
 //! syncing"), refuse another kind, skip what they can't read (an op of a type they don't know, a song without a title) and
 //! ignore unknown fields. Writers send only what the contract names. All three pass `tests/fixtures/sync-mirror-vectors.json`.
 
+use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -23,6 +24,7 @@ pub const MIRROR_V: i64 = 1;
 pub const MAX_PL_ITEMS: usize = 10_000;
 
 static MIRROR_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new("^m_[A-Za-z0-9]{16}$").expect("a valid pattern"));
+static LIST_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[A-Za-z0-9_-]{1,64}$").expect("a valid pattern"));
 static PL_HASH: LazyLock<Regex> = LazyLock::new(|| Regex::new("^h_[A-Za-z0-9_-]{22}$").expect("a valid pattern"));
 static DEVICE_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[A-Za-z0-9_-]{8,64}$").expect("a valid pattern"));
 static COVER_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new("^c_[A-Za-z0-9_-]{21}[AQgw]$").expect("a valid pattern"));
@@ -134,6 +136,15 @@ pub struct MirrorConfig {
     pub ids: Vec<String>,
     /// "Mirror new playlists too".
     pub new_ones: bool,
+    /// Of `ids`, the ones a computer holds as its copy of a list it took from a phone ("Bring in your music"), each with that
+    /// list's id as the phone's file names it (`spotify-<id>`, `stash-mix-…`; sync-v1 §5.2). The phone that has the list
+    /// itself makes no second one of the copy.
+    pub from: BTreeMap<String, String>,
+}
+
+/// Whether `from` can carry this id of a phone's list: every reader skips any other.
+pub fn is_list_id(id: &str) -> bool {
+    LIST_ID.is_match(id)
 }
 
 impl MirrorConfig {
@@ -146,6 +157,14 @@ impl MirrorConfig {
             playlists: KindConfig::default(),
             ids: Vec::new(),
             new_ones: false,
+            from: BTreeMap::new(),
+        }
+    }
+    /// `from` without the playlists no longer chosen.
+    pub fn tidy_from(&mut self) {
+        if !self.from.is_empty() {
+            let chosen: HashSet<&String> = self.ids.iter().collect();
+            self.from.retain(|mid, _| chosen.contains(mid));
         }
     }
     pub fn of(&self, k: Kind) -> &KindConfig {
@@ -364,14 +383,24 @@ pub fn read_config(doc: &Value) -> Result<MirrorConfig> {
             ids.push(x.to_string());
         }
     }
-    Ok(MirrorConfig {
+    let from = pl
+        .and_then(|p| p.get("from"))
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(mid, list)| Some((mid.clone(), list.as_str().filter(|l| is_list_id(l))?.to_string())))
+        .collect();
+    let mut config = MirrorConfig {
         at,
         likes: kind(d.get("likes")),
         plays: kind(d.get("plays")),
         playlists: kind(d.get("playlists")),
         ids,
         new_ones: pl.is_some_and(|p| is_true(p, "newOnes")),
-    })
+        from,
+    };
+    config.tidy_from();
+    Ok(config)
 }
 
 fn kind_json(k: &KindConfig) -> Map<String, Value> {
@@ -388,6 +417,9 @@ pub fn config_doc(c: &MirrorConfig) -> Value {
     let mut pl = kind_json(&c.playlists);
     pl.insert("ids".into(), json!(c.ids));
     pl.insert("newOnes".into(), json!(c.new_ones));
+    if !c.from.is_empty() {
+        pl.insert("from".into(), json!(c.from));
+    }
     json!({
         "kind": CONFIG_KIND, "v": MIRROR_V, "at": hlc_json(&c.at),
         "likes": kind_json(&c.likes), "plays": kind_json(&c.plays), "playlists": pl,

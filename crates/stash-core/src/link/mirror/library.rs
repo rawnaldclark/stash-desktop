@@ -23,7 +23,7 @@ use super::first::{MAX_PLAYLIST_NAME, cut_units};
 use super::merge::{Follow, Origins, PlayRec, counts_as, newest_first};
 use super::record::song_keep;
 use super::song::{MSong, song_in};
-use super::wire::MAX_PL_ITEMS;
+use super::wire::{MAX_PL_ITEMS, is_list_id};
 use crate::identity::{SongLike, isrc_of, text_key, words_key};
 use crate::import::Song;
 use crate::{Library, Result};
@@ -36,6 +36,17 @@ pub struct LocalPlaylist {
     pub created_at: i64,
     pub follow: Option<Follow>,
     pub songs: usize,
+    /// The list of a phone's it was taken from ([`phone_list`]), when it is a copy of one.
+    pub from: Option<String>,
+}
+
+/// `external_id` when it names a list the phone it came from never sends to a space itself, as the phone's file names them: one
+/// a service keeps, a mix, a saved album or a Stash Mix. Such a playlist is a copy here, which that phone must not take for
+/// another playlist (sync-v1 §5.2 `from`). Not one made in Stash on the phone (`custom_…`), here (`desk-…`) or on the web, and
+/// not an id the settings can't carry: said on every run, it would be read on none.
+fn phone_list(external_id: &str) -> bool {
+    let kept_there = ["spotify-", "youtube-", "soundcloud-", "stash-mix-", "qobuz-album-", "album-h"];
+    kept_there.iter().any(|p| external_id.starts_with(p)) && is_list_id(external_id)
 }
 
 /// A playlist's content now.
@@ -546,7 +557,7 @@ impl Library {
     pub fn mirror_playlists(&self) -> Result<Vec<LocalPlaylist>> {
         let mut stmt = self.conn.prepare(
             "SELECT p.id, p.name, p.created_at_ms, p.follow_id, p.follow_version,
-                    (SELECT COUNT(*) FROM playlist_items i WHERE i.playlist_id = p.id)
+                    (SELECT COUNT(*) FROM playlist_items i WHERE i.playlist_id = p.id), p.external_id
              FROM playlists p WHERE p.rules IS NULL AND p.source_list IS NULL ORDER BY p.position, p.id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -560,6 +571,7 @@ impl Library {
                 created_at: r.get::<_, Option<i64>>(2)?.unwrap_or(0),
                 follow,
                 songs: r.get::<_, i64>(5)? as usize,
+                from: r.get::<_, Option<String>>(6)?.filter(|id| phone_list(id)),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
