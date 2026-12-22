@@ -32,7 +32,7 @@ Every installer carries a build of [mpv](https://mpv.io)'s `libmpv` (GPL), which
 - **Sources are add-ons.** Apart from YouTube Music, Stash desktop ships with no music sources. You add the ones you want, in the order you want them asked, and you can see which one served each song. Add-ons speak the same HTTP add-on protocol the Stash Android app uses.
 - **A native audio path.** Audio never passes through a web view: gapless playback, an exclusive bit-perfect mode, and quality shown as decoded, not as labelled.
 - **Fast and light.** A hundred-thousand-track library should open, scroll and search without a wait.
-- **Your phone and your desktop work together.** Import your library from the Android app and the web player; later, control the desktop from the phone and hand playback over.
+- **Your phone and your desktop work together.** Bring your library over from the Android app or the web player, keep them in step by signing in on both, and use your phone as the remote.
 
 ## How it is built
 
@@ -47,9 +47,9 @@ apps/desktop/src-tauri  the desktop shell (Tauri): one program holding the core 
 scripts/            fetch-mpv.ps1 downloads the pinned libmpv build the engine is tested against
 ```
 
-The window (a Tauri shell around the UI) talks to the core only through the core's local API (`stashd serve`), the same API a phone remote will use. That keeps the shell replaceable and the core the part that has to be right.
+The window (a Tauri shell around the UI) talks to the core only through the core's local API (`stashd serve`), the same API the phone remote uses. That keeps the shell replaceable and the core the part that has to be right.
 
-The UI is the Stash web player's, ported: its screens, styles and fonts. Only the UI came across. Everything behind the screens is one file written for the desktop (`src/lib/app.ts`) on top of the core's API; nothing of the web player's accounts, sync or sharing is here.
+The UI is the Stash web player's, ported: its screens, styles and fonts. Only the UI came across. Everything behind the screens is written for the desktop, on top of the core's API.
 
 ## Measurements
 
