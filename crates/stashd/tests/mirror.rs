@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 use md5::Digest;
 use serde_json::{Value, json};
 use stash_core::Library;
-use stash_core::import::Song;
+use stash_core::import::{Incoming, Playlist, Song};
 use stash_core::link::account::open_account_key;
 use stash_core::link::crypto::{Envelope, data_key, open, place, seal};
 use stash_core::link::mirror::song::song_in;
-use stash_core::link::mirror::wire::{MirrorOp, ops_doc, read_ops};
+use stash_core::link::mirror::wire::{MirrorConfig, MirrorOp, config_doc, ops_doc, read_config, read_ops};
 
 use standin::harness::{account_key, core, core_at, core_cut, core_pausing_deletes, get, post, scratch};
 use standin::{LogRow, Peer, Standin};
@@ -902,6 +902,94 @@ fn two_computers_holding_the_same_playlists_before_they_join_end_with_one_of_eac
     let me = newest_device(&standin, &sid);
     let sent = posted_playlists(&standin, &sid, &k, &me, after);
     assert!(!sent.is_empty() && sent.iter().all(|(name, items)| name == "Chill" && *items == songs(&["Zeta"])), "{sent:?}");
+}
+
+// ------------------------------------------------------------------------------------------------ lists taken from a phone (sync-v1 §5.2 `from`)
+
+/// The library in `dir` takes a phone's lists in ("Bring in your music"): `(the phone's id for the list, its name, its songs)`.
+fn brought_in(dir: &Path, lists: &[(&str, &str, &[&str])]) {
+    let song = |t: &&str| Song { title: t.to_string(), artist: "The Band".into(), duration_ms: Some(200_000), ..Song::default() };
+    let playlists = lists
+        .iter()
+        .map(|(id, name, titles)| Playlist {
+            external_id: id.to_string(),
+            name: name.to_string(),
+            items: titles.iter().map(song).collect(),
+            created_at_ms: Some(1_000),
+            ..Playlist::default()
+        })
+        .collect();
+    lib(dir).import(&Incoming { source: "web-library", playlists, ..Incoming::default() }).unwrap();
+}
+
+/// The space's settings as the other devices read them.
+fn settings(standin: &Standin, sid: &str, k: &[u8]) -> MirrorConfig {
+    let env: Envelope = serde_json::from_value(standin.space(sid).config.expect("settings").0).unwrap();
+    read_config(&open(&data_key(k, sid), sid, place::CONFIG, &env).unwrap()).unwrap()
+}
+
+#[test]
+fn the_settings_say_which_list_of_a_phone_s_each_copy_was_taken_from() {
+    let standin = Standin::new();
+    let (_, a, sid) = made("from-a", &standin, "mirror_from", |d| {
+        seeded(d, &[], &[("Made here", &["Alpha"])], &[]);
+        brought_in(
+            d,
+            &[
+                ("spotify-37i9dQZF1E35w5OSqpLQLs", "Daily Mix 1", &["Beta", "Gamma"]),
+                ("spotify-album-6dVIqQ8qmQ5GBnJ9shOYGE", "An Album", &["Delta"]),
+                ("stash-mix-daily-discover", "Daily Discover", &["Echo"]),
+                // The phone's own playlists: it sends them itself.
+                ("custom_1760000000000", "Gym", &["Zeta"]),
+                ("qobuz-playlist-4711", "Saved from Qobuz", &["Eta"]),
+                // An id no reader takes: left out, never written again and again.
+                ("spotify-user:ann:collection", "Odd", &["Theta"]),
+            ],
+        );
+    });
+    synced(&a);
+    let (k, epoch) = space_key(&standin, "mirror_from");
+    // The lists named, each with the name of the playlist it is named for.
+    let named = || -> Vec<(String, String)> {
+        let ops = log_ops(&standin, &sid, &k);
+        let name = |mid: &str| ops.iter().rev().find_map(|(_, o)| match o { MirrorOp::Pl(p) if p.id == mid => Some(p.name.clone()), _ => None });
+        let mut out: Vec<_> = settings(&standin, &sid, &k).from.iter().map(|(mid, list)| (name(mid).expect("sent"), list.clone())).collect();
+        out.sort();
+        out
+    };
+    let copies: Vec<(String, String)> = [
+        ("An Album", "spotify-album-6dVIqQ8qmQ5GBnJ9shOYGE"),
+        ("Daily Discover", "stash-mix-daily-discover"),
+        ("Daily Mix 1", "spotify-37i9dQZF1E35w5OSqpLQLs"),
+    ]
+    .map(|(n, l)| (n.to_string(), l.to_string()))
+    .to_vec();
+    assert_eq!(named(), copies);
+    assert_eq!(settings(&standin, &sid, &k).ids.len(), 7);
+
+    // Another computer whose copy of a Spotify list became the first one's own playlist (same songs) doesn't call it a copy.
+    let (_, b) = signed_in("from-b", &standin, "mirror_from", |d| brought_in(d, &[("spotify-5QzYhZ4vJkq0q8bQp2n7Lw", "Made here", &["Alpha"])]));
+    synced(&b);
+    assert_eq!(playlist_names(&b).len(), 7);
+    assert_eq!(named(), copies);
+
+    // Settings written since by an app that leaves it out: said again, once.
+    let old = settings(&standin, &sid, &k);
+    let left_out = MirrorConfig { at: stash_core::link::mirror::clock::Hlc(old.at.0 + 1, 0, old.at.2.clone()), from: Default::default(), ..old };
+    let env = seal(&data_key(&k, &sid), &sid, epoch, place::CONFIG, &config_doc(&left_out)).unwrap();
+    {
+        let mut world = standin.world();
+        let slot = &mut world.spaces.get_mut(&sid).unwrap().config;
+        let at = slot.as_ref().unwrap().1;
+        *slot = Some((serde_json::to_value(env).unwrap(), at + 1));
+    }
+    let writes = || standin.calls("PUT", &format!("/spaces/{sid}/slots/config")).len();
+    let before = writes();
+    synced(&a);
+    assert_eq!(named(), copies);
+    synced(&b);
+    synced(&a);
+    assert_eq!(writes(), before + 1);
 }
 
 #[test]

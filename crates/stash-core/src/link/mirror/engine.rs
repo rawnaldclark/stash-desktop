@@ -352,6 +352,8 @@ struct Run<'a, H: Host> {
     r: Record,
     info: Value,
     cfg: MirrorConfig,
+    /// The space's settings were read, and are [`Self::cfg`]: not ones this computer couldn't open or wouldn't go back to.
+    cfg_read: bool,
     /// Songs whose like changed here since the base and wasn't sent: a remote op read in the same run doesn't undo them.
     pending: Option<SongIndex<()>>,
     /// The listener allowed this run's push to send many unlikes at once ("Send them", or "Use this computer's"). Never
@@ -388,6 +390,7 @@ impl<'a, H: Host> Run<'a, H> {
             r,
             info: Value::Null,
             cfg: MirrorConfig::off(Hlc(0, 0, NO_DEVICE.into())),
+            cfg_read: false,
             pending: None,
             allow_removals: false,
         };
@@ -425,6 +428,7 @@ impl<'a, H: Host> Run<'a, H> {
         self.account_defaults()?;
         self.join()?;
         self.mirror_new_ones()?;
+        self.name_copies()?;
         self.reconcile_covers()?;
         self.save()?;
         // After a key change the service takes no batch before a snapshot under the new key: that first, then the push.
@@ -575,6 +579,7 @@ impl<'a, H: Host> Run<'a, H> {
     // -------------------------------------------------------------------------------------------- settings
 
     fn read_config(&mut self) -> R<()> {
+        self.cfg_read = false;
         let (status, body) = self.call("GET", &format!("/spaces/{}/slots/config", self.sid()), None, None)?;
         if status == 204 || body.is_null() {
             self.r.config_server_at = 0;
@@ -610,6 +615,7 @@ impl<'a, H: Host> Run<'a, H> {
         self.r.covers.base.retain(|id, _| cfg.ids.contains(id));
         self.r.config = Some(cfg.clone());
         self.cfg = cfg;
+        self.cfg_read = true;
         Ok(())
     }
 
@@ -682,6 +688,13 @@ impl<'a, H: Host> Run<'a, H> {
             }
             let mut seen = HashSet::new();
             next.ids.retain(|id| seen.insert(id.clone()));
+            next.from.extend(self.taken_from(&playlists));
+            for (mid, pid) in &after_map {
+                if let Some(list) = playlists.iter().find(|p| p.id == *pid).and_then(|p| p.from.clone()) {
+                    next.from.insert(mid.clone(), list);
+                }
+            }
+            next.tidy_from();
             let since_of = |r: &Option<Hlc>| match r {
                 Some(l) if *l > cur.at => l.clone(),
                 _ => cur.at.clone(),
@@ -770,6 +783,27 @@ impl<'a, H: Host> Run<'a, H> {
             return Ok(());
         }
         self.write_config(&Change { add: fresh, ..Change::default() }, false)
+    }
+
+    /// The lists of a phone's that this computer's copies were taken from, by the mirror id this computer gave each (sync-v1
+    /// §5.2 `from`). Not one that became another device's playlist as the same songs: that is theirs to say.
+    fn taken_from(&self, playlists: &[LocalPlaylist]) -> BTreeMap<String, String> {
+        let given: BTreeMap<i64, &String> = self.r.map.iter().filter(|(mid, _)| self.r.mine.contains(*mid)).map(|(mid, pid)| (*pid, mid)).collect();
+        playlists.iter().filter_map(|p| Some((given.get(&p.id)?.to_string(), p.from.clone()?))).collect()
+    }
+
+    /// Settings that don't say where this computer's copies are from ([`Self::taken_from`]) get it said: they were written
+    /// before this computer said it, or since by an app that leaves it out. Only settings read in this run.
+    fn name_copies(&mut self) -> R<()> {
+        if !self.cfg_read || !sends(self.cfg.playlists.dir) {
+            return Ok(());
+        }
+        let playlists = self.lib(|l| l.mirror_playlists())?;
+        let copies = self.taken_from(&playlists);
+        if copies.iter().all(|(mid, list)| !self.cfg.ids.contains(mid) || self.cfg.from.get(mid) == Some(list)) {
+            return Ok(());
+        }
+        self.write_config(&Change::default(), false)
     }
 
     /// Mirror ids let go here: no mapping, no base.

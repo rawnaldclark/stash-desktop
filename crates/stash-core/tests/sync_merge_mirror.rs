@@ -501,9 +501,33 @@ fn the_view_batch_by_batch_then_since() {
             playlists: k(&c["since"]["playlists"]),
             ids: Vec::new(),
             new_ones: false,
+            from: Default::default(),
         };
         assert_eq!(view_out(&since_filter(&view, &config)), c["expect"], "since {}", c["since"]);
     }
+}
+
+/// Which list of a phone's each of a computer's copies was taken from (sync-v1 §5.2 `from`): the phone reads the same JSON
+/// (`MirrorConfigFromTest.kt`).
+#[test]
+fn the_settings_from_is_read_and_written_as_the_other_devices_have_it() {
+    let (a, b) = ("m_AAAAAAAAAAAAAAAA", "m_BBBBBBBBBBBBBBBB");
+    let doc = |playlists: Value| {
+        json!({ "kind": "stash-mirror-config", "v": 1, "at": [1760083200000i64, 0, "d_P7x2Lk9QwZr4Tn8M"],
+                "likes": { "dir": "off", "since": 0 }, "plays": { "dir": "off", "since": 0 }, "playlists": playlists })
+    };
+    let from = |playlists: Value| read_config(&doc(playlists)).unwrap().from.into_iter().collect::<Vec<_>>();
+    let whole = doc(json!({ "dir": "both", "since": 4, "ids": [a, b], "newOnes": true, "from": { a: "spotify-37i9dQZF1E35w5OSqpLQLs" } }));
+    let read = read_config(&whole).unwrap();
+    assert_eq!(read.from.get(a).map(String::as_str), Some("spotify-37i9dQZF1E35w5OSqpLQLs"));
+    assert_eq!(config_doc(&read), whole);
+    // Left out when there is none, so an older app sees the settings it always did.
+    let none = MirrorConfig { from: Default::default(), ..read };
+    assert!(config_doc(&none)["playlists"].get("from").is_none());
+    // Not a list's id, a playlist that isn't chosen, anything but an object.
+    assert!(from(json!({ "dir": "both", "ids": [a], "from": { a: "spotify:x", b: "spotify-x" } })).is_empty());
+    assert_eq!(from(json!({ "dir": "both", "ids": [a, b], "from": { a: 12, b: "spotify-x" } })), [(b.to_string(), "spotify-x".to_string())]);
+    assert!(from(json!({ "dir": "both", "ids": [a], "from": [a] })).is_empty());
 }
 
 /// The batches of a `likes` case, applied in order to an empty view.
