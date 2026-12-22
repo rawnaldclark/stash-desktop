@@ -2331,6 +2331,8 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
                     .as_deref()
                     .is_some_and(|phone| library::choice_kept(&state.library, phone))
             );
+            // Whether a phone plugged in can be read here at all: only on Windows (`stash_core::phone`).
+            out["cable"] = json!(cfg!(windows) || std::env::var_os("STASH_PHONE_FOLDER").is_some());
             out["answered"] = json!(ANSWERED.load(Ordering::Relaxed));
             out["phones"] = SEEN
                 .lock()
