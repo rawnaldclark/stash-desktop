@@ -1,7 +1,8 @@
-# Tests Stash desktop on Windows and builds the installer a release carries. Runs for release/** branches and by hand,
-# never for pull requests: the installer job reads the build-time values (repository secrets), which a fork must not get.
-# It publishes nothing. The installer is an artifact; a release is made from it by hand, once both jobs are green.
-name: Windows installer
+# What a release carries: tests Stash desktop on Windows, Mac and Linux and builds the Windows installer, the Mac .dmg and the Linux
+# .deb and AppImage. Runs for release/** branches and by hand, never for pull requests: the builds read the build-time values
+# (repository secrets), which a fork must not get.
+# It publishes nothing. The builds are artifacts; a release is made from them by hand, once every job is green.
+name: Release builds
 
 on:
   push:
@@ -47,6 +48,13 @@ jobs:
           npm test
       - name: Rust tests
         run: cargo test -p stash-core -p stashd --no-fail-fast
+
+  mac-and-linux:
+    name: Mac and Linux
+    uses: ./.github/workflows/platforms.yml
+    with:
+      release: true
+    secrets: inherit
 
   installer:
     name: Installer (Windows x64)

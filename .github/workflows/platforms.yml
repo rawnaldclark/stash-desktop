@@ -1,0 +1,258 @@
+# Builds and tests Stash desktop on macOS and Linux: every push to main and every pull request, and by hand. Nothing private goes
+# into those: they are test builds, without the Last.fm key or the service addresses a release carries.
+# A release's builds are made by the same steps, called from windows-installer.yml with `release: true`.
+name: macOS and Linux
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: Put the service addresses a release carries into the programs (needs the repository's secrets).
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # No phone transfer during tests, and the seal's key in a file, never the runner's keychain.
+  STASH_NO_PHONE: "1"
+  STASH_SEAL_STORE: file
+  # A failing test says where in the test it failed, not only in which helper.
+  RUST_BACKTRACE: "1"
+  STASH_VALUES: STASH_LASTFM_KEY STASH_LASTFM_SECRET STASH_LASTFM_PROXY STASH_DROPBOX_KEY STASH_ONEDRIVE_ID STASH_HOME_RELAY STASH_LOSSLESS_CONFIG_URL STASH_LOSSLESS_CONFIG_PUBKEY STASH_TIPJAR_URL
+
+jobs:
+  linux:
+    name: Linux (x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages (Tauri's, and what libmpv is built from)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl file libssl-dev libxdo-dev libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf libmpv2 libdbus-1-dev pkg-config xdg-utils \
+            git meson ninja-build libavcodec-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev \
+            libswscale-dev libass-dev liblua5.2-dev libpulse-dev libasound2-dev libpipewire-0.3-dev python3-jinja2
+      - name: The libmpv Stash carries (kept between runs)
+        id: mpv
+        uses: actions/cache@v4
+        with:
+          path: apps/desktop/src-tauri/linux
+          key: libmpv-linux-x86_64-${{ hashFiles('scripts/build-libmpv-linux.sh') }}
+      - name: Build it
+        if: steps.mpv.outputs.cache-hit != 'true'
+        run: bash scripts/build-libmpv-linux.sh apps/desktop/src-tauri/linux
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ !inputs.release }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/ui/package-lock.json
+      # A failing test fails the job, and the steps after it still run: the packages are built and checked all the same.
+      - name: Rust tests, on the libmpv Stash carries
+        run: |
+          export STASH_MPV_LIBRARY="$PWD/apps/desktop/src-tauri/linux/libmpv.so.2"
+          cargo test -p stash-core -p stashd --no-fail-fast
+      - name: The player's tests, on the one without PipeWire
+        if: ${{ !cancelled() }}
+        run: |
+          export STASH_MPV_LIBRARY="$PWD/apps/desktop/src-tauri/linux/pulse/libmpv.so.2"
+          cargo test -p stash-core --test player
+      - name: UI tests
+        if: ${{ !cancelled() }}
+        working-directory: apps/desktop/ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+      # Only when a release is built (windows-installer.yml calls this file): the tests above ran without these. What it puts into
+      # the environment is read when the program is compiled.
+      - name: The service addresses a release carries
+        if: ${{ !cancelled() && inputs.release }}
+        env:
+          STASH_LASTFM_KEY: ${{ secrets.STASH_LASTFM_KEY }}
+          STASH_LASTFM_SECRET: ${{ secrets.STASH_LASTFM_SECRET }}
+          STASH_LASTFM_PROXY: ${{ secrets.STASH_LASTFM_PROXY }}
+          STASH_DROPBOX_KEY: ${{ secrets.STASH_DROPBOX_KEY }}
+          STASH_ONEDRIVE_ID: ${{ secrets.STASH_ONEDRIVE_ID }}
+          STASH_HOME_RELAY: ${{ secrets.STASH_HOME_RELAY }}
+          STASH_LOSSLESS_CONFIG_URL: ${{ secrets.STASH_LOSSLESS_CONFIG_URL }}
+          STASH_LOSSLESS_CONFIG_PUBKEY: ${{ secrets.STASH_LOSSLESS_CONFIG_PUBKEY }}
+          STASH_TIPJAR_URL: ${{ secrets.STASH_TIPJAR_URL }}
+        run: |
+          for n in $STASH_VALUES; do [ -n "${!n}" ] || { echo "::error::$n is not set"; exit 1; }; echo "$n=${!n}" >> "$GITHUB_ENV"; done
+          echo "STASH_ACCOUNTS=1" >> "$GITHUB_ENV"
+      - name: Build .deb and AppImage
+        if: ${{ !cancelled() }}
+        working-directory: apps/desktop/src-tauri
+        run: |
+          (cd ../ui && npm run build)
+          npx --yes @tauri-apps/cli@2 build --bundles deb,appimage
+      # Says only whether each value is in the program, never the value.
+      - name: They are in the program
+        if: ${{ !cancelled() && inputs.release }}
+        run: |
+          for n in $STASH_VALUES; do grep -qaF -- "${!n}" target/release/stash-desktop || { echo "::error::$n did not reach the program"; exit 1; }; echo "$n: in the program"; done
+      - name: Both packages carry that libmpv, and it finds its libraries
+        if: ${{ !cancelled() }}
+        run: |
+          # None of its input matches, or the step fails (a "! grep" in the middle of a step fails nothing).
+          none() { if grep -E "$1"; then echo "::error::that should not be there"; exit 1; fi; }
+          DEB="$(ls target/release/bundle/deb/*.deb)"
+          dpkg -c "$DEB" | grep -E "/(bin|lib)/" | head -20
+          dpkg -c "$DEB" | grep -qE "usr/lib/stash/libmpv\.so\.2$"
+          dpkg -I "$DEB" | grep -E "^ Depends:.*libmpv2"
+          # Installed, every library it names is there (libmpv2's own are the same ones).
+          sudo apt-get install -y --no-install-recommends "./$DEB" > /dev/null
+          ldd /usr/lib/stash/libmpv.so.2 | none "not found"
+          APPIMAGE="$(ls "$PWD"/target/release/bundle/appimage/*.AppImage)"
+          chmod +x "$APPIMAGE"
+          (cd "$RUNNER_TEMP" && "$APPIMAGE" --appimage-extract > /dev/null)
+          test -f "$RUNNER_TEMP/squashfs-root/usr/lib/stash/libmpv.so.2"
+          # What of its libraries the AppImage brings itself, and what it leaves to the system: nothing is missing, and the
+          # second one, for a system without PipeWire, does not ask for it.
+          ls "$RUNNER_TEMP/squashfs-root/usr/lib" | grep -cE "^lib(av|sw|ass|placebo|lua)" || true
+          for so in libmpv.so.2 pulse/libmpv.so.2; do
+            LD_LIBRARY_PATH="$RUNNER_TEMP/squashfs-root/usr/lib" ldd "$RUNNER_TEMP/squashfs-root/usr/lib/stash/$so" | sed 's/ (0x.*//' > needs.txt
+            echo "$so:"; grep -E "libav|libass|libplacebo|libpulse|libpipewire|not found" needs.txt
+            none "not found" < needs.txt
+          done
+          none libpipewire < needs.txt
+      # The installed package, on a virtual screen: still running after a while, and what its window shows (in the artifact).
+      - name: It starts
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb imagemagick openbox dbus-x11 > /dev/null
+          # Ended by name at last: a program left running keeps this step waiting.
+          cat > "$RUNNER_TEMP/start.sh" <<'END'
+          openbox > /dev/null 2>&1 &
+          stash-desktop > stash-linux.log 2>&1 &
+          sleep 25
+          import -window root stash-linux.png
+          pgrep -x stash-desktop
+          pkill -x stash-desktop
+          pkill -x openbox
+          END
+          LIBGL_ALWAYS_SOFTWARE=1 timeout 120 xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash -e "$RUNNER_TEMP/start.sh"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: stash-linux-x86_64
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+            stash-linux.png
+            stash-linux.log
+          if-no-files-found: error
+
+  macos:
+    name: macOS (Apple Silicon)
+    # The oldest macOS GitHub has: Homebrew's libraries, which go into the app, need the macOS they were built for or a newer one.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: libmpv and the bundler
+        run: brew install mpv dylibbundler
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ !inputs.release }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/ui/package-lock.json
+      - name: Rust tests
+        run: |
+          export STASH_MPV_LIBRARY="$(brew --prefix mpv)/lib/libmpv.2.dylib"
+          cargo test -p stash-core -p stashd --no-fail-fast
+      - name: UI tests
+        if: ${{ !cancelled() }}
+        working-directory: apps/desktop/ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+      # Only when a release is built (windows-installer.yml calls this file): the tests above ran without these. What it puts into
+      # the environment is read when the program is compiled.
+      - name: The service addresses a release carries
+        if: ${{ !cancelled() && inputs.release }}
+        env:
+          STASH_LASTFM_KEY: ${{ secrets.STASH_LASTFM_KEY }}
+          STASH_LASTFM_SECRET: ${{ secrets.STASH_LASTFM_SECRET }}
+          STASH_LASTFM_PROXY: ${{ secrets.STASH_LASTFM_PROXY }}
+          STASH_DROPBOX_KEY: ${{ secrets.STASH_DROPBOX_KEY }}
+          STASH_ONEDRIVE_ID: ${{ secrets.STASH_ONEDRIVE_ID }}
+          STASH_HOME_RELAY: ${{ secrets.STASH_HOME_RELAY }}
+          STASH_LOSSLESS_CONFIG_URL: ${{ secrets.STASH_LOSSLESS_CONFIG_URL }}
+          STASH_LOSSLESS_CONFIG_PUBKEY: ${{ secrets.STASH_LOSSLESS_CONFIG_PUBKEY }}
+          STASH_TIPJAR_URL: ${{ secrets.STASH_TIPJAR_URL }}
+        run: |
+          for n in $STASH_VALUES; do [ -n "${!n}" ] || { echo "::error::$n is not set"; exit 1; }; echo "$n=${!n}" >> "$GITHUB_ENV"; done
+          echo "STASH_ACCOUNTS=1" >> "$GITHUB_ENV"
+      - name: Build the app (.app with libmpv inside, and .dmg)
+        if: ${{ !cancelled() }}
+        run: bash scripts/build-macos.sh
+      # Says only whether each value is in the program, never the value.
+      - name: They are in the program
+        if: ${{ !cancelled() && inputs.release }}
+        run: |
+          for n in $STASH_VALUES; do grep -qaF -- "${!n}" target/release/bundle/macos/Stash.app/Contents/MacOS/stash-desktop || { echo "::error::$n did not reach the program"; exit 1; }; echo "$n: in the program"; done
+      - name: The app carries its own libmpv
+        if: ${{ !cancelled() }}
+        run: |
+          # None of its input matches, or the step fails (a "! grep" in the middle of a step fails nothing).
+          none() { if grep -E "$1"; then echo "::error::that should not be there"; exit 1; fi; }
+          APP=target/release/bundle/macos/Stash.app
+          test -f "$APP/Contents/MacOS/libmpv.2.dylib"
+          # Nothing it loads may point outside the app, at Homebrew.
+          otool -L "$APP/Contents/MacOS/libmpv.2.dylib" "$APP"/Contents/Frameworks/*.dylib | none "/opt/homebrew|/usr/local/(opt|Cellar)"
+          codesign --verify --deep --strict "$APP"
+          # It says it needs the macOS its libraries need: 15, or this machine is no longer the oldest there is.
+          plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist" | tee /dev/stderr | grep -q "^15\."
+          # The .dmg holds that same app, libmpv and all.
+          DMG="$(ls target/release/bundle/dmg/*.dmg)"
+          hdiutil attach -nobrowse -readonly -mountpoint /tmp/stash-dmg "$DMG"
+          test -f /tmp/stash-dmg/Stash.app/Contents/MacOS/libmpv.2.dylib
+          hdiutil detach /tmp/stash-dmg
+          ditto -c -k --keepParent "$APP" Stash-macos-arm64.app.zip
+      - name: The libmpv inside the app plays
+        if: ${{ !cancelled() }}
+        run: |
+          export STASH_MPV_LIBRARY="$PWD/target/release/bundle/macos/Stash.app/Contents/MacOS/libmpv.2.dylib"
+          cargo test -p stash-core --test player
+      # Opened as a listener opens it, from Applications: still running after a while, and what its window shows (in the artifact).
+      - name: It starts
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          cp -R target/release/bundle/macos/Stash.app /Applications/
+          open /Applications/Stash.app
+          sleep 25
+          screencapture -x stash-macos.png
+          pgrep -x stash-desktop
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: stash-macos-arm64
+          path: |
+            Stash-macos-arm64.app.zip
+            target/release/bundle/dmg/*.dmg
+            stash-macos.png
+          if-no-files-found: error

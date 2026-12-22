@@ -408,6 +408,8 @@ fn a_queue_starts_at_a_place_in_its_track_or_is_cued_there_paused() {
     let (addon, dir) = fake_addon("player-start-at", Duration::from_millis(300));
     let long = dir.join("long.wav");
     write_wav(&long, RATE, &signal(RATE as usize * 4)); // 4 s
+    // The add-on's own 1.5 s would leave 0.6 s to be seen playing in from 0.9 s: a busy machine looks later than that.
+    write_wav(&dir.join("a.wav"), RATE, &signal(RATE as usize * 10));
     let settings = Settings {
         resolver: Some(addon.resolver()),
         ..Settings::default()
@@ -441,12 +443,9 @@ fn a_queue_starts_at_a_place_in_its_track_or_is_cued_there_paused() {
             && s.track.as_ref().map(|t| t.qid) == queued.start
             && s.duration_ms > 0
     });
-    std::thread::sleep(Duration::from_millis(100));
-    let at = player.state().position_ms;
-    assert!(
-        at >= 900,
-        "the add-on's track plays from {at} ms, not from 0.9 s"
-    );
+    // Condition-based waiting (not a fixed sleep + read): wait until the seek to 0.9 s has taken effect.
+    let at = until(&player, "the add-on's track seeked to 0.9 s", |s| s.position_ms >= 900).position_ms;
+    assert!(at >= 900, "the add-on's track plays from {at} ms, not from 0.9 s");
 
     // Cued: the track is opened paused at its place, nothing plays, and play goes on from there.
     let queued = player

@@ -9,7 +9,7 @@
 	import { afterNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { player, problems, readOffline } from '../lib/app';
-	import { measuring } from '../lib/core';
+	import { measuring, nativeFrame } from '../lib/core';
 	import Header from '../lib/ui/Header.svelte';
 	import NowPlaying from '../lib/ui/NowPlaying.svelte';
 	import Panel from '../lib/ui/Panel.svelte';
@@ -31,6 +31,7 @@
 	import ChoiceMenu from '../lib/ui/ChoiceMenu.svelte';
 	import Wash from '../lib/ui/Wash.svelte';
 	import { coverOf } from '../lib/ui/format';
+	import { hideBrokenPictures } from '../lib/ui/broken-pictures';
 	import { NF } from '../lib/desktop/unfound.svelte';
 	import { DEFAULT_PALETTE, forScheme, loadPalette, paletteStyle, wordmarkInk, type Palette } from '../lib/ui/palette';
 	import { S, ui } from '../lib/ui/state.svelte';
@@ -78,8 +79,9 @@
 	});
 	/** The mini player's window: the page alone, none of the full window around it. */
 	const mini = $derived(page.url.pathname === '/mini');
-	/** In the desktop shell: the window has no system frame, so it draws its own top bar ([TitleBar]). */
-	const framed = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && !measuring;
+	/** In the desktop shell on Windows and Linux: the window has no system frame, so it draws its own top bar ([TitleBar]).
+	 *  On macOS the window keeps the system's frame (the shell says so, `nativeFrame`), and the page draws none. */
+	const framed = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && !measuring && !nativeFrame;
 	const size = $derived(ui.size);
 	const hasBar = $derived(!!S.v.current);
 	const panelCollapsed = $derived(!ui.panelOpen && !ui.sheetMode);
@@ -149,6 +151,8 @@
 			if (p) ui.toast(p.text);
 		})
 	);
+
+	onMount(() => hideBrokenPictures(document));
 
 	onMount(() => {
 		if (!measuring) void NF.refresh();

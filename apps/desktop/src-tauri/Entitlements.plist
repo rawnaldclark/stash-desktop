@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- libmpv is loaded at run time from Homebrew / beside the program / STASH_MPV_LIBRARY; allow it under hardened runtime. -->
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+	<!-- libmpv's bundled LuaJIT JIT-compiles scripts to executable pages; allow JIT under hardened runtime. -->
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+</dict>
+</plist>

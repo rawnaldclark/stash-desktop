@@ -7,7 +7,7 @@
  * music folders, import and export) read their pages from here directly.
  */
 
-type Shell = { __STASH_CORE__?: string; __STASH_BENCH__?: boolean; __STASH_KEY__?: string };
+type Shell = { __STASH_CORE__?: string; __STASH_BENCH__?: boolean; __STASH_KEY__?: string; __STASH_NATIVE_FRAME__?: boolean };
 const shell: Shell = typeof window === 'undefined' ? {} : (window as unknown as Shell);
 const params = new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
 
@@ -23,6 +23,8 @@ export function at(path: string): string {
 
 /** The page was asked to measure itself: `?bench`, or the shell said so. */
 export const measuring = shell.__STASH_BENCH__ === true || params.has('bench');
+/** The window has the system's own frame and buttons (macOS), so the page draws no top bar of its own. Set by the shell. */
+export const nativeFrame = shell.__STASH_NATIVE_FRAME__ === true;
 
 /** A request the core (or an add-on behind it) refused, in words for the listener. */
 export class Refused extends Error {

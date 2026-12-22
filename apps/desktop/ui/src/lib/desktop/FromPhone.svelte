@@ -1,7 +1,7 @@
 <!-- Settings › Library: songs downloaded on the phone, brought over USB (the core's `phone_transfer.rs`). Says how, which
      phone is plugged in and whether it has songs sent, and looks again on asking; a send waiting is chosen from on its
      own page (From your phone), unless every song is to come in as it comes. The taking itself shows in the corner card
-     (`PhoneTransfer.svelte`). -->
+     (`PhoneTransfer.svelte`). Not there on a Mac or Linux, where Stash can't read a phone plugged in. -->
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
@@ -22,6 +22,8 @@
 		/** Stash's library is what can't keep the songs (on `drive`), not the downloads folder. */
 		library: boolean;
 		drive: string | null;
+		/** Whether this computer can read a phone plugged into it. */
+		cable: boolean;
 		answered: number;
 		phones: Phone[];
 	};
@@ -105,6 +107,7 @@
 	});
 </script>
 
+{#if now?.cable}
 <div class="set-row">
 	<div class="set-lab">
 		<span class="set-name">Downloads from your phone</span>
@@ -126,6 +129,7 @@
 		</div>
 		<button type="button" class="sw" role="switch" aria-checked={takeAll} aria-labelledby="fp-all" onclick={() => void setTakeAll(!takeAll)}><i></i></button>
 	</div>
+{/if}
 {/if}
 
 <style>

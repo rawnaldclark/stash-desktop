@@ -26,3 +26,5 @@ tauri-build = { version = "2.7.4", features = [] }
 # Serve the built UI from inside the program (no dev server).
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+# The page inspector in a release build (STASH_DEVTOOLS=1 opens it). Off in what ships; a debug build always has it.
+devtools = ["tauri/devtools"]
