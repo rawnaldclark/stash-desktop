@@ -123,17 +123,20 @@ jobs:
       # The installed package, on a virtual screen: still running after a while, and what its window shows (in the artifact).
       - name: It starts
         if: ${{ !cancelled() }}
+        timeout-minutes: 5
         run: |
           sudo apt-get install -y --no-install-recommends xvfb imagemagick openbox dbus-x11 > /dev/null
+          # Ended by name at last: a program left running keeps this step waiting.
           cat > "$RUNNER_TEMP/start.sh" <<'END'
-          openbox &
-          stash-desktop &
-          stash=$!
+          openbox > /dev/null 2>&1 &
+          stash-desktop > stash-linux.log 2>&1 &
           sleep 25
           import -window root stash-linux.png
-          kill -0 $stash
+          pgrep -x stash-desktop
+          pkill -x stash-desktop
+          pkill -x openbox
           END
-          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash -e "$RUNNER_TEMP/start.sh"
+          LIBGL_ALWAYS_SOFTWARE=1 timeout 120 xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash -e "$RUNNER_TEMP/start.sh"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
@@ -142,6 +145,7 @@ jobs:
             target/release/bundle/deb/*.deb
             target/release/bundle/appimage/*.AppImage
             stash-linux.png
+            stash-linux.log
           if-no-files-found: error
 
   macos:
@@ -221,6 +225,7 @@ jobs:
       # Opened as a listener opens it, from Applications: still running after a while, and what its window shows (in the artifact).
       - name: It starts
         if: ${{ !cancelled() }}
+        timeout-minutes: 5
         run: |
           cp -R target/release/bundle/macos/Stash.app /Applications/
           open /Applications/Stash.app
