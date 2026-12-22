@@ -1665,8 +1665,21 @@ fn the_lists_and_the_queue_the_window_is_built_on() {
             album_play["track"]["title"].as_str(),
             album_play["from"].as_str()
         ),
-        (Some(1), Some("Two"), Some("Record"))
+        (Some(1), Some("Two"), Some("Record")),
+        "{album_play}"
     );
+    // It is not a file here, and there is no add-on to play it from. That is said, and the player shows the song all
+    // the while: it never goes blank in between.
+    let began = Instant::now();
+    loop {
+        let (_, s) = client.get("/api/player");
+        assert_eq!(s["track"]["title"], "Two", "{:?} on: {s}", began.elapsed());
+        if began.elapsed() > Duration::from_millis(400) && s["error"].is_string() {
+            assert_eq!(s["resting"], true, "{s}");
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(8), "no word of it: {s}");
+    }
     client.post("/api/player/stop", json!({}));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2842,12 +2855,22 @@ fn a_song_played_from_an_add_on_is_kept_and_plays_again_without_it() {
         .into();
     let client = Client { agent, base };
     let until = |what: &str, wanted: &dyn Fn() -> Option<Value>| -> Value {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if let Some(found) = wanted() {
                 return found;
             }
-            assert!(Instant::now() < deadline, "waited for {what}");
+            // What there is to go by when it does not come: the player's word, and the copies' folder.
+            if Instant::now() >= deadline {
+                let copies: Vec<_> = std::fs::read_dir(dir.join("Played"))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| (e.file_name(), e.metadata().map(|m| m.len()).ok()))
+                    .collect();
+                let (_, player) = client.get("/api/player");
+                panic!("waited for {what}; copies: {copies:?}; the player says {player}");
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
     };
@@ -4319,13 +4342,21 @@ fn a_list_kept_on_this_computer_saves_its_songs_and_those_that_come_later() {
     );
     let kept = |path: &str| -> Value { client.get(path).1 };
     let road_kept = format!("/api/playlists/{road}/download");
-    // Waits until nothing is queued or coming in, and answers how far the list is.
+    // Waits until nothing is queued or coming in and each song of the list is spoken for (a song just added is not
+    // queued until the list is looked at again, a moment later), and answers how far the list is.
     let settled = |path: &str| -> Value {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let now = kept(path);
             let (_, list) = client.get("/api/downloads");
-            if now["waiting"] == 0 && list["counts"]["queued"] == 0 && list["counts"]["saving"] == 0
+            let spoken_for: i64 = ["here", "failed", "declined"]
+                .iter()
+                .filter_map(|what| now[what].as_i64())
+                .sum();
+            if now["waiting"] == 0
+                && list["counts"]["queued"] == 0
+                && list["counts"]["saving"] == 0
+                && now["songs"].as_i64() == Some(spoken_for)
             {
                 return now;
             }

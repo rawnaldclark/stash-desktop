@@ -467,6 +467,46 @@ impl Shared {
         self.errors += 1;
     }
 
+    /// While a track plays it is noted as the last one. When nothing plays and nothing is coming (the queue ended, or
+    /// its track could not be played), the player rests on the last track: the window keeps showing it, and play
+    /// starts it again.
+    fn settle(&mut self) {
+        if let Some(place) = self.index() {
+            self.last = self.queue.get(place).map(|t| t.qid);
+            self.rest = None;
+            return;
+        }
+        if self.starting.is_some() || self.extending || self.retry.is_some() {
+            return;
+        }
+        let known = |shared: &Shared, qid: u64| shared.queue.iter().any(|t| t.qid == qid);
+        if self.rest.is_some_and(|(qid, _)| known(self, qid)) {
+            return;
+        }
+        self.rest = None;
+        if self.queue.is_empty() {
+            return;
+        }
+        let nothing_coming =
+            self.slots.is_empty() || self.ahead >= self.queue.len() || self.gave_up;
+        if !nothing_coming {
+            return;
+        }
+        let fallback = self.ahead.min(self.queue.len() - 1);
+        let qid = self
+            .last
+            .filter(|qid| known(self, *qid))
+            .unwrap_or(self.queue[fallback].qid);
+        self.rest = Some((qid, 0.0));
+    }
+
+    /// Nothing starts after all (there is no such track, or it could not be played). The player settles in the same
+    /// moment: until its next look round, a quarter of a second later, it would have shown no track at all.
+    fn not_started(&mut self) {
+        self.starting = None;
+        self.settle();
+    }
+
     /// Where the player rests while nothing plays and nothing is starting: the queue place, and the seconds into it.
     fn resting(&self) -> Option<(usize, f64)> {
         if self.slot().is_some() || self.starting.is_some() {
@@ -836,7 +876,7 @@ impl Ctx {
                         (item, place)
                     }
                     None => {
-                        shared.starting = None;
+                        shared.not_started();
                         return;
                     }
                 }
@@ -873,7 +913,7 @@ impl Ctx {
                         }
                         Err(e) => {
                             shared.fail(&item, &e.to_string());
-                            shared.starting = None;
+                            shared.not_started();
                         }
                     }
                     return;
@@ -881,7 +921,7 @@ impl Ctx {
                 Err(failure) => {
                     shared.fail(&item, &failure.message);
                     if !failure.miss {
-                        shared.starting = None;
+                        shared.not_started();
                         return;
                     }
                     shared.ahead = place + 1;
@@ -968,38 +1008,9 @@ impl Ctx {
         self.run(true, move |ctx| ctx.start(generation, true));
     }
 
-    /// Called every time the engine reports something, and a few times a second besides. While a track plays it
-    /// is noted as the last one. When nothing plays and nothing is coming (the queue ended, or its track could
-    /// not be played), the player rests on the last track: the window keeps showing it, and play starts it again.
+    /// Called every time the engine reports something, and a few times a second besides: see [`Shared::settle`].
     fn settle(&self) {
-        let mut shared = self.shared.lock().unwrap();
-        if let Some(place) = shared.index() {
-            shared.last = shared.queue.get(place).map(|t| t.qid);
-            shared.rest = None;
-            return;
-        }
-        if shared.starting.is_some() || shared.extending || shared.retry.is_some() {
-            return;
-        }
-        let known = |shared: &Shared, qid: u64| shared.queue.iter().any(|t| t.qid == qid);
-        if shared.rest.is_some_and(|(qid, _)| known(&shared, qid)) {
-            return;
-        }
-        shared.rest = None;
-        if shared.queue.is_empty() {
-            return;
-        }
-        let nothing_coming =
-            shared.slots.is_empty() || shared.ahead >= shared.queue.len() || shared.gave_up;
-        if !nothing_coming {
-            return;
-        }
-        let fallback = shared.ahead.min(shared.queue.len() - 1);
-        let qid = shared
-            .last
-            .filter(|qid| known(&shared, *qid))
-            .unwrap_or(shared.queue[fallback].qid);
-        shared.rest = Some((qid, 0.0));
+        self.shared.lock().unwrap().settle();
     }
 
     /// Called every time the engine reports something, and a few times a second besides: if the engine has nothing

@@ -1742,20 +1742,24 @@ fn a_failing_cover_route_never_stops_the_rest_of_a_run_and_a_refused_picture_wai
     let standin = Standin::new();
     let (_a_dir, a, sid) = made("fail-a", &standin, "mirror_fail", |d| seeded(d, &["Alpha", "Beta"], &[("Road trip", &["Alpha"])], &[]));
     let road = playlist_id(&a, "Road trip");
-    assert_eq!(put_cover(&a, road, Some(&jpeg(1))), 200);
     // The service fails the upload (a 5xx): the run is done, the likes and the playlist went, the cover waits for the next run.
-    standin.queue("PUT", &format!("/spaces/{sid}/covers/*"), 503, "unavailable", json!({}));
+    // It fails from before the picture is there, and as often as it is asked: a run of its own may follow the change at once.
+    for _ in 0..50 {
+        standin.queue("PUT", &format!("/spaces/{sid}/covers/*"), 503, "unavailable", json!({}));
+    }
+    assert_eq!(put_cover(&a, road, Some(&jpeg(1))), 200);
     synced(&a);
     let (k, _) = space_key(&standin, "mirror_fail");
     assert_eq!(like_ops(&log_ops(&standin, &sid, &k)), (2, 0));
     assert_eq!(standin.space(&sid).covers.len(), 0);
+    standin.world().queued.clear();
     synced(&a);
     assert_eq!(standin.space(&sid).covers.len(), 1, "sent by the next run");
 
     // A service that has no cover routes (404): nothing goes, the run is done, and the picture is not offered again an hour long.
-    assert_eq!(put_cover(&a, road, Some(&jpeg(2))), 200);
-    standin.queue("PUT", &format!("/spaces/{sid}/covers/*"), 404, "not_found", json!({}));
     let before = cover_puts(&standin, &sid);
+    standin.queue("PUT", &format!("/spaces/{sid}/covers/*"), 404, "not_found", json!({}));
+    assert_eq!(put_cover(&a, road, Some(&jpeg(2))), 200);
     synced(&a);
     assert_eq!(cover_puts(&standin, &sid), before + 1);
     synced(&a);
