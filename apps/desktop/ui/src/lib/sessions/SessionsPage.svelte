@@ -93,7 +93,7 @@
 
 {#snippet art(s: StationSummary, l?: Live | null)}
 	{@const c = cover(s, l)}
-	{#if c.art}<img class="ss-cv" src={c.art} alt="" loading="lazy" referrerpolicy="no-referrer" />{:else}<span class="ss-cv" style="--c1: {c.c1}; --c2: {c.c2}" aria-hidden="true"></span>{/if}
+	{#if c.art}<img class="ss-cv" crossorigin="anonymous" src={c.art} alt="" loading="lazy" referrerpolicy="no-referrer" />{:else}<span class="ss-cv" style="--c1: {c.c1}; --c2: {c.c2}" aria-hidden="true"></span>{/if}
 {/snippet}
 
 {#snippet voteCtl(s: StationSummary)}

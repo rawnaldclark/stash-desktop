@@ -39,15 +39,15 @@
 <header class="ah" style="--h:{hue}">
 	<div class="ah-art" aria-hidden="true">
 		{#if hero.kind === 'banner' && !failed}
-			<img class="ah-img" class:in={loaded} {src} alt="" fetchpriority="high" decoding="async" draggable="false" onload={() => (loadedSrc = src)} onerror={() => missed(src)} />
+			<img class="ah-img" class:in={loaded} crossorigin="anonymous" {src} alt="" fetchpriority="high" decoding="async" draggable="false" onload={() => (loadedSrc = src)} onerror={() => missed(src)} />
 		{:else if hero.kind === 'covers'}
 			<div class="ah-covers">
 				{#each hero.covers as c, i (i)}
-					<img src={c[c.length - 1]?.url} alt="" decoding="async" draggable="false" />
+					<img crossorigin="anonymous" src={c[c.length - 1]?.url} alt="" decoding="async" draggable="false" />
 				{/each}
 			</div>
 		{:else if hero.kind === 'photo' && !failed}
-			<img class="ah-img ah-blur" class:in={loaded} {src} alt="" decoding="async" draggable="false" onload={() => (loadedSrc = src)} onerror={() => missed(src)} />
+			<img class="ah-img ah-blur" class:in={loaded} crossorigin="anonymous" {src} alt="" decoding="async" draggable="false" onload={() => (loadedSrc = src)} onerror={() => missed(src)} />
 		{/if}
 	</div>
 	<div class="ah-txt">
