@@ -12,7 +12,8 @@
       },
       "appimage": {
         "files": {
-          "/usr/lib/stash/libmpv.so.2": "linux/libmpv.so.2"
+          "/usr/lib/stash/libmpv.so.2": "linux/libmpv.so.2",
+          "/usr/lib/stash/pulse/libmpv.so.2": "linux/pulse/libmpv.so.2"
         }
       },
       "rpm": {

@@ -82,7 +82,7 @@ fn windows_default_output() -> Option<String> {
 }
 
 /// The libmpv to load: the one [`LIBRARY_ENV`] names, else one beside the running program, else on Linux the one Stash
-/// carries ([`carried_dir`]), else the system's (Homebrew's on macOS, the distribution's on Linux). See
+/// carries ([`carried_dirs`]), else the system's (Homebrew's on macOS, the distribution's on Linux). See
 /// [`find_library_in`] + [`brew_dirs`].
 pub fn find_library() -> Option<PathBuf> {
     let env = std::env::var_os(LIBRARY_ENV).map(PathBuf::from);
@@ -94,8 +94,10 @@ pub fn find_library() -> Option<PathBuf> {
     dirs.extend(
         exe_dir
             .as_deref()
-            .and_then(carried_dir)
-            .filter(|dir| loads(&dir.join(library_name()))),
+            .map(carried_dirs)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|dir| loads(&dir.join(library_name()))),
     );
     dirs.extend(brew_dirs());
     find_library_in(env, exe_dir, library_name(), &dirs)
@@ -104,10 +106,15 @@ pub fn find_library() -> Option<PathBuf> {
 /// Where a Linux package of Stash puts the libmpv it carries, for a program in `exe_dir`: `lib/stash` beside the
 /// program's `bin` (`/usr/lib/stash` for the .deb's `/usr/bin`, and the same inside an AppImage). It comes before the
 /// system's: a distribution's mpv may lack what Tuning needs, or drop audio when the equalizer changes
-/// (`scripts/build-libmpv-linux.sh`).
+/// (`scripts/build-libmpv-linux.sh`). Second, in the AppImage only, the same libmpv without PipeWire: the first cannot be
+/// loaded on a system that has no PipeWire at all, and Stash would have no sound there.
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
-fn carried_dir(exe_dir: &Path) -> Option<PathBuf> {
-    Some(exe_dir.parent()?.join("lib").join("stash"))
+fn carried_dirs(exe_dir: &Path) -> Vec<PathBuf> {
+    let Some(up) = exe_dir.parent() else {
+        return Vec::new();
+    };
+    let stash = up.join("lib").join("stash");
+    vec![stash.clone(), stash.join("pulse")]
 }
 
 /// Whether the system can load the library at `path`. The libmpv Stash carries on Linux is built on one
@@ -453,8 +460,9 @@ mod tests {
         let root = tmp_root("carried");
         let (bin, system) = (root.join("usr").join("bin"), root.join("system"));
         std::fs::create_dir_all(&bin).unwrap();
-        let carried = carried_dir(&bin).unwrap();
-        assert_eq!(carried, root.join("usr").join("lib").join("stash"));
+        let both = carried_dirs(&bin);
+        let carried = root.join("usr").join("lib").join("stash");
+        assert_eq!(both, [carried.clone(), carried.join("pulse")]);
         touch(&system.join(name));
         let dirs = [carried.clone(), system.clone()];
         // Not there (a build run from the source tree): the system's.

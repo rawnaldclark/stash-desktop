@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Builds the libmpv the Linux build of Stash carries: build-libmpv-linux.sh <folder>
-# Leaves <folder>/libmpv.so.2: mpv 0.42, the release the Windows and macOS builds are tested on too.
+# Leaves <folder>/libmpv.so.2: mpv 0.42, the release the Windows and macOS builds are tested on too. And
+# <folder>/pulse/libmpv.so.2, the same one without PipeWire, for the AppImage: a library cannot be loaded where one it
+# names is missing, and an AppImage leaves PipeWire's to the system. Stash takes that one where the first does not load.
 #
 # Why Stash carries one: a distribution's mpv may not do. 0.37 (Ubuntu 24.04) has no `pitch` property, which Tuning
 # needs; up to 0.41 a seek while paused says a place before the one asked for, and going back to the first song while
@@ -49,22 +51,34 @@ sed -i "s|^Libs: \(.*\)$|Libs: \1 $PRIVATE|" "$PC"
 # off only exists with it. The libplacebo inside is not shown to others: the system's FFmpeg loads its own, older one.
 fetch https://github.com/mpv-player/mpv "$MPV_TAG" "$MPV_COMMIT" "$WORK/mpv"
 export PKG_CONFIG_PATH="$WORK/deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-quietly "$WORK/mpv-setup.log" meson setup "$WORK/mpv-build" "$WORK/mpv" --prefix="$WORK/out" --libdir=lib \
-  --buildtype=release -Dlibmpv=true -Dcplayer=false -Dlua=lua5.2 -Djavascript=disabled \
-  -Dx11=disabled -Dwayland=disabled -Dgl=disabled -Dvulkan=disabled -Ddrm=disabled \
-  -Dlibarchive=disabled -Dcdda=disabled -Ddvdnav=disabled -Dlibbluray=disabled -Dmanpage-build=disabled \
-  -Dc_link_args=-Wl,--exclude-libs,libplacebo.a
-quietly "$WORK/mpv-build.log" ninja -C "$WORK/mpv-build" install
+# engine <folder> [meson options]: libmpv.so.2 in that folder.
+engine() {
+  local out=$1
+  shift
+  rm -rf "$WORK/mpv-build" "$WORK/out"
+  quietly "$WORK/mpv-setup.log" meson setup "$WORK/mpv-build" "$WORK/mpv" --prefix="$WORK/out" --libdir=lib \
+    --buildtype=release -Dlibmpv=true -Dcplayer=false -Dlua=lua5.2 -Djavascript=disabled \
+    -Dx11=disabled -Dwayland=disabled -Dgl=disabled -Dvulkan=disabled -Ddrm=disabled \
+    -Dlibarchive=disabled -Dcdda=disabled -Ddvdnav=disabled -Dlibbluray=disabled -Dmanpage-build=disabled \
+    -Dc_link_args=-Wl,--exclude-libs,libplacebo.a "$@"
+  quietly "$WORK/mpv-build.log" ninja -C "$WORK/mpv-build" install
 
-mkdir -p "$OUT"
-cp -L "$WORK/out/lib/libmpv.so.2" "$OUT/libmpv.so.2"
-strip --strip-unneeded "$OUT/libmpv.so.2"
-if readelf -d "$OUT/libmpv.so.2" | grep -E "NEEDED.*placebo" || ldd "$OUT/libmpv.so.2" | grep "not found"; then
-  echo "libmpv.so.2 asks for a libplacebo itself, or for a library that is not here"
+  mkdir -p "$out"
+  cp -L "$WORK/out/lib/libmpv.so.2" "$out/libmpv.so.2"
+  strip --strip-unneeded "$out/libmpv.so.2"
+  if readelf -d "$out/libmpv.so.2" | grep -E "NEEDED.*placebo" || ldd "$out/libmpv.so.2" | grep "not found"; then
+    echo "libmpv.so.2 asks for a libplacebo itself, or for a library that is not here"
+    exit 1
+  fi
+  if nm -D --defined-only "$out/libmpv.so.2" | grep -m 3 " pl_"; then
+    echo "libmpv.so.2 shows its libplacebo to others"
+    exit 1
+  fi
+  ls -l "$out/libmpv.so.2"
+}
+engine "$OUT" -Dpipewire=enabled -Dpulse=enabled
+engine "$OUT/pulse" -Dpipewire=disabled -Dpulse=enabled
+if readelf -d "$OUT/pulse/libmpv.so.2" | grep -i "NEEDED.*pipewire"; then
+  echo "the libmpv without PipeWire asks for it"
   exit 1
 fi
-if nm -D --defined-only "$OUT/libmpv.so.2" | grep -m 3 " pl_"; then
-  echo "libmpv.so.2 shows its libplacebo to others"
-  exit 1
-fi
-ls -l "$OUT/libmpv.so.2"

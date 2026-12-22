@@ -68,6 +68,11 @@ jobs:
         run: |
           export STASH_MPV_LIBRARY="$PWD/apps/desktop/src-tauri/linux/libmpv.so.2"
           cargo test -p stash-core -p stashd --no-fail-fast
+      - name: The player's tests, on the one without PipeWire
+        if: ${{ !cancelled() }}
+        run: |
+          export STASH_MPV_LIBRARY="$PWD/apps/desktop/src-tauri/linux/pulse/libmpv.so.2"
+          cargo test -p stash-core --test player
       - name: UI tests
         if: ${{ !cancelled() }}
         working-directory: apps/desktop/ui
@@ -106,20 +111,28 @@ jobs:
       - name: Both packages carry that libmpv, and it finds its libraries
         if: ${{ !cancelled() }}
         run: |
+          # None of its input matches, or the step fails (a "! grep" in the middle of a step fails nothing).
+          none() { if grep -E "$1"; then echo "::error::that should not be there"; exit 1; fi; }
           DEB="$(ls target/release/bundle/deb/*.deb)"
           dpkg -c "$DEB" | grep -E "/(bin|lib)/" | head -20
           dpkg -c "$DEB" | grep -qE "usr/lib/stash/libmpv\.so\.2$"
           dpkg -I "$DEB" | grep -E "^ Depends:.*libmpv2"
           # Installed, every library it names is there (libmpv2's own are the same ones).
           sudo apt-get install -y --no-install-recommends "./$DEB" > /dev/null
-          ! ldd /usr/lib/stash/libmpv.so.2 | grep "not found"
+          ldd /usr/lib/stash/libmpv.so.2 | none "not found"
           APPIMAGE="$(ls "$PWD"/target/release/bundle/appimage/*.AppImage)"
           chmod +x "$APPIMAGE"
           (cd "$RUNNER_TEMP" && "$APPIMAGE" --appimage-extract > /dev/null)
           test -f "$RUNNER_TEMP/squashfs-root/usr/lib/stash/libmpv.so.2"
-          # What of its libraries the AppImage brings itself, and what it leaves to the system.
+          # What of its libraries the AppImage brings itself, and what it leaves to the system: nothing is missing, and the
+          # second one, for a system without PipeWire, does not ask for it.
           ls "$RUNNER_TEMP/squashfs-root/usr/lib" | grep -cE "^lib(av|sw|ass|placebo|lua)" || true
-          LD_LIBRARY_PATH="$RUNNER_TEMP/squashfs-root/usr/lib" ldd "$RUNNER_TEMP/squashfs-root/usr/lib/stash/libmpv.so.2" | grep -E "libav|libass|libplacebo|not found" | sed 's/(0x.*//'
+          for so in libmpv.so.2 pulse/libmpv.so.2; do
+            LD_LIBRARY_PATH="$RUNNER_TEMP/squashfs-root/usr/lib" ldd "$RUNNER_TEMP/squashfs-root/usr/lib/stash/$so" | sed 's/ (0x.*//' > needs.txt
+            echo "$so:"; grep -E "libav|libass|libplacebo|libpulse|libpipewire|not found" needs.txt
+            none "not found" < needs.txt
+          done
+          none libpipewire < needs.txt
       # The installed package, on a virtual screen: still running after a while, and what its window shows (in the artifact).
       - name: It starts
         if: ${{ !cancelled() }}
@@ -204,10 +217,12 @@ jobs:
       - name: The app carries its own libmpv
         if: ${{ !cancelled() }}
         run: |
+          # None of its input matches, or the step fails (a "! grep" in the middle of a step fails nothing).
+          none() { if grep -E "$1"; then echo "::error::that should not be there"; exit 1; fi; }
           APP=target/release/bundle/macos/Stash.app
           test -f "$APP/Contents/MacOS/libmpv.2.dylib"
           # Nothing it loads may point outside the app, at Homebrew.
-          ! otool -L "$APP/Contents/MacOS/libmpv.2.dylib" "$APP"/Contents/Frameworks/*.dylib | grep -E "/opt/homebrew|/usr/local/(opt|Cellar)"
+          otool -L "$APP/Contents/MacOS/libmpv.2.dylib" "$APP"/Contents/Frameworks/*.dylib | none "/opt/homebrew|/usr/local/(opt|Cellar)"
           codesign --verify --deep --strict "$APP"
           # It says it needs the macOS its libraries need: 15, or this machine is no longer the oldest there is.
           plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist" | tee /dev/stderr | grep -q "^15\."
