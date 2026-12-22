@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use stashd::serve::{Core, Options};
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 /// A key for this run, given to the window and to no one else: the core answers the window's origin only with it, as
@@ -191,6 +192,9 @@ fn main() -> Result<()> {
                 // Without a system frame the edges still resize the window, and Windows still gives it its shadow.
                 .decorations(native_frame)
                 .shadow(true)
+                // A Mac puts a page nobody sees to sleep after some minutes, and the session it runs with it: never this one
+                // ([`KEEP_TIMERS_RUNNING`] is Windows' way; Linux does nothing of the kind).
+                .background_throttling(BackgroundThrottlingPolicy::Disabled)
                 .initialization_script(&script);
             let window = builder.build()?;
             // The page inspector: every debug build has it, a release build only when built with `--features devtools`.
