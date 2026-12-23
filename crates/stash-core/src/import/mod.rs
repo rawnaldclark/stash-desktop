@@ -336,6 +336,11 @@ impl Merger<'_> {
         Ok(of.query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?)
     }
 
+    /// Whether a playlist here follows the shared mix `follow_id`.
+    fn follows(&self, follow_id: &str) -> crate::Result<bool> {
+        Ok(self.tx.prepare_cached("SELECT 1 FROM playlists WHERE follow_id = ?1")?.exists([follow_id])?)
+    }
+
     /// Playlist `id` is `theirs` of a phone's file: when the phone says it was made finds it from now on, however it has changed.
     /// (Not when it was made before that: the phone got it from the account.) It goes by the phone's own id for it when all it had
     /// was a phone's number, or when the phone keeps the list (`kept`), as that id says so; one made here keeps its id, which this
@@ -381,6 +386,11 @@ impl Merger<'_> {
         let here = self.found.here.get(&playlist.external_id).copied();
         if let Some(id) = here {
             self.is_theirs(id, playlist, mirror || phone_list(&playlist.external_id))?;
+        } else if let Some(mix) = &playlist.follow_id
+            && self.follows(mix)?
+        {
+            // A shared mix that the file has twice is followed once.
+            return Ok(());
         }
         let add_item =
             "INSERT INTO playlist_items(playlist_id, position, track_id) VALUES (?1, ?2, ?3)";
