@@ -906,6 +906,71 @@ fn two_computers_holding_the_same_playlists_before_they_join_end_with_one_of_eac
     assert!(!sent.is_empty() && sent.iter().all(|(name, items)| name == "Chill" && *items == songs(&["Zeta"])), "{sent:?}");
 }
 
+/// A phone's library as "Export for Stash on the web" writes it: `(the file's id for the playlist, its name, its songs)`, and
+/// its plays.
+fn library_file(lists: &[(&str, &str, &[&str])], plays: &[(&str, i64)]) -> Value {
+    let song = |t: &&str| json!({ "title": t, "artist": "The Band", "durationMs": 200_000 });
+    let playlists: Vec<Value> = lists
+        .iter()
+        .map(|(id, name, titles)| {
+            json!({ "id": id, "name": name, "items": titles.iter().map(song).collect::<Vec<_>>(), "createdAt": 1_000, "updatedAt": 1_000 })
+        })
+        .collect();
+    let history: Vec<Value> = plays.iter().map(|(t, at)| json!({ "item": song(t), "playedAt": at })).collect();
+    json!({ "kind": "stash-web-library", "v": 1, "playlists": playlists, "history": history })
+}
+
+#[test]
+fn a_phone_s_library_brought_in_after_signing_in_makes_no_second_copy_of_a_playlist_or_a_play() {
+    let standin = Standin::new();
+    // What the phone made and sent to the account.
+    let (a_dir, a, sid) = made("after-a", &standin, "mirror_after", |d| {
+        let lists: &[(&str, &[&str])] =
+            &[("Night drive", &["Alpha", "Beta", "Gamma"]), ("Gym", &["Delta"]), ("Focus", &["Echo", "Zeta"]), ("Chill", &["Eta"])];
+        seeded(d, &[], lists, &[("Alpha", PLAYED), ("Delta", PLAYED + 1_000)])
+    });
+    synced(&a);
+    // The computer signs in first, and then its owner brings the phone's library in.
+    let (b_dir, b) = signed_in("after-b", &standin, "mirror_after", |_| {});
+    synced(&b);
+    assert_eq!(playlist_names(&b), vec!["Chill", "Focus", "Gym", "Night drive"]);
+    let played = |base: &str| get(base, "/api/stats").1["totals"]["plays"].as_u64().unwrap();
+    assert_eq!(played(&b), 2);
+    let after = log_posts(&standin, &sid);
+    let lists: &[(&str, &str, &[&str])] = &[
+        ("app-1", "Night drive", &["Alpha", "Beta", "Gamma"]), // the same
+        ("app-2", "gym", &["Delta", "Theta"]),                 // the phone has one more by now
+        ("app-3", "Focus", &["Zeta"]),                         // a file from before a song was added
+        ("app-4", "Chill", &["Iota"]),                         // another playlist with the same name
+        ("app-5", "Daily Mix 1", &["Kappa"]),                  // one the phone keeps from the account
+    ];
+    let file = library_file(lists, &[("Alpha", PLAYED), ("Delta", PLAYED + 1_000), ("Kappa", PLAYED + 2_000)]);
+    for time in ["the first time", "again"] {
+        let (status, summary) = post(&b, "/api/import", file.clone());
+        assert_eq!(status, 200, "{summary}");
+        synced(&b);
+        synced(&a);
+        synced(&b);
+        for (base, dir) in [(&a, &a_dir), (&b, &b_dir)] {
+            assert_eq!(playlist_names(base), vec!["Chill", "Chill (computer)", "Daily Mix 1", "Focus", "Gym", "Night drive"], "{time}");
+            assert_eq!(playlist_named(dir, "Night drive"), songs(&["Alpha", "Beta", "Gamma"]), "{time}");
+            assert_eq!(playlist_named(dir, "Gym"), songs(&["Delta", "Theta"]), "{time}");
+            assert_eq!(playlist_named(dir, "Focus"), songs(&["Echo", "Zeta"]), "{time}");
+        }
+        // Each play once: the two the account had brought, and the one only the file has.
+        assert_eq!(played(&b), 3, "{time}");
+        let (_, own) = get(&b, "/api/history?offset=0&limit=10");
+        let (_, theirs) = get(&b, "/api/history/mirrored?offset=0&limit=10");
+        assert_eq!((own["rows"].as_array().unwrap().len(), theirs["rows"].as_array().unwrap().len()), (3, 0), "{own} {theirs}");
+        assert_eq!(played(&a), 3, "{time}");
+    }
+    // Nothing went for those that were the same.
+    let (k, _) = space_key(&standin, "mirror_after");
+    let me = newest_device(&standin, &sid);
+    let sent = posted_playlists(&standin, &sid, &k, &me, after);
+    assert!(!sent.iter().any(|(name, _)| name == "Night drive" || name == "Focus"), "{sent:?}");
+}
+
 // ------------------------------------------------------------------------------------------------ lists taken from a phone (sync-v1 §5.2 `from`)
 
 /// The library in `dir` takes a phone's lists in ("Bring in your music"): `(the phone's id for the list, its name, its songs)`.

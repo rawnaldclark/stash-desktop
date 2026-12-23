@@ -750,13 +750,10 @@ pub(super) fn summary(library: &Mutex<Library>, offer: &Offer, from: &FromPhone)
             from.kind.get(&p.external_id).copied(),
         )
     });
-    // The lists on the computer already, by their ids: a send's list with one of them updates it, not another copy.
-    let here_ids: HashSet<String> = library
-        .lock()
-        .unwrap()
-        .playlists()
-        .map(|rows| rows.into_iter().filter_map(|p| p.external_id).collect())
-        .unwrap_or_default();
+    // The lists on the computer already: a send's list that is one of them updates it, not another copy.
+    let here = library.lock().unwrap().playlists_here(&incoming.playlists).unwrap_or_default();
+    let here_ids: HashSet<&str> =
+        incoming.playlists.iter().zip(here).filter(|(_, here)| *here).map(|(p, _)| p.external_id.as_str()).collect();
     let playlists: Vec<Value> = ordered
         .into_iter()
         .map(|p| {
@@ -777,7 +774,7 @@ pub(super) fn summary(library: &Mutex<Library>, offer: &Offer, from: &FromPhone)
                 "songs": p.items.len(),
                 "downloaded": p.items.iter().filter(|s| downloaded.is(s)).count(),
                 "covers": covers,
-                "here": here_ids.contains(&p.external_id),
+                "here": here_ids.contains(p.external_id.as_str()),
             })
         })
         .collect();

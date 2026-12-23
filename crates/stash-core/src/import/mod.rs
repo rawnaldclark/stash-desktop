@@ -19,6 +19,7 @@ use serde::Serialize;
 use crate::identity::{isrcs_agree, words_key};
 use crate::library::{Library, NewTrack, Origin, Writer};
 use crate::liked_on::{Origins, counts_as};
+use crate::link::mirror::library::{ThroughAccount, drop_own_mirrored_plays};
 
 /// A song as an import describes it. Already cleaned by the reader that made it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -195,6 +196,7 @@ pub(crate) fn adopt_in(tx: &rusqlite::Transaction<'_>, songs: &[Song]) -> crate:
         met: HashMap::new(),
         new_rows: HashSet::new(),
         played: HashSet::new(),
+        through_account: ThroughAccount::default(),
         now_s,
         summary: Summary::default(),
     };
@@ -210,8 +212,28 @@ struct Merger<'t> {
     new_rows: HashSet<i64>,
     /// Rows whose plays changed.
     played: HashSet<i64>,
+    /// The playlists the account brought here, for those no id of the file's finds.
+    through_account: ThroughAccount,
     now_s: i64,
     summary: Summary,
+}
+
+/// The playlist the library has under one of the ids `playlist` comes with: its own, or the shared mix's it follows.
+fn known_by_id(conn: &rusqlite::Connection, playlist: &Playlist) -> crate::Result<Option<i64>> {
+    Ok(match &playlist.follow_id {
+        Some(follow) => conn
+            .prepare_cached("SELECT id FROM playlists WHERE follow_id = ?1 OR external_id = ?2 LIMIT 1")?
+            .query_row(params![follow, playlist.external_id], |r| r.get(0))
+            .optional()?,
+        None => conn
+            .prepare_cached("SELECT id FROM playlists WHERE external_id = ?1")?
+            .query_row([&playlist.external_id], |r| r.get(0))
+            .optional()?,
+    })
+}
+
+fn ids_of(playlists: &[Playlist]) -> HashSet<&str> {
+    playlists.iter().map(|p| p.external_id.as_str()).collect()
 }
 
 impl Merger<'_> {
@@ -332,19 +354,18 @@ impl Merger<'_> {
 
     /// `mirror`: one that is here already takes the file's songs in place of its own (see [`Library::import_mirroring`]).
     fn playlist(&mut self, playlist: &Playlist, mirror: bool) -> crate::Result<()> {
-        let here: Option<i64> = match &playlist.follow_id {
-            Some(follow) => self
-                .tx
-                .prepare_cached(
-                    "SELECT id FROM playlists WHERE follow_id = ?1 OR external_id = ?2 LIMIT 1",
-                )?
-                .query_row(params![follow, playlist.external_id], |r| r.get(0))
-                .optional()?,
-            None => self
-                .tx
-                .prepare_cached("SELECT id FROM playlists WHERE external_id = ?1")?
-                .query_row([&playlist.external_id], |r| r.get(0))
-                .optional()?,
+        let here = match known_by_id(self.tx, playlist)? {
+            Some(id) => Some(id),
+            // One the account brought here before this file did: it goes by the file's id from now on.
+            None => {
+                let id = self.through_account.take(self.tx, playlist)?;
+                if let Some(id) = id {
+                    self.tx
+                        .prepare_cached("UPDATE playlists SET external_id = ?2 WHERE id = ?1")?
+                        .execute(params![id, playlist.external_id])?;
+                }
+                id
+            }
         };
         let add_item =
             "INSERT INTO playlist_items(playlist_id, position, track_id) VALUES (?1, ?2, ?3)";
@@ -489,6 +510,16 @@ impl Library {
         Ok(ids)
     }
 
+    /// For each of `playlists`, whether the library has it already: an import would add to that one, not make another. Changes
+    /// nothing.
+    pub fn playlists_here(&self, playlists: &[Playlist]) -> crate::Result<Vec<bool>> {
+        let mut through = ThroughAccount::of(&self.conn, &ids_of(playlists))?;
+        playlists
+            .iter()
+            .map(|p| Ok(known_by_id(&self.conn, p)?.is_some() || through.take(&self.conn, p)?.is_some()))
+            .collect()
+    }
+
     /// Merges `incoming` into the library, all of it or (on an error) none of it.
     pub fn import(&mut self, incoming: &Incoming) -> crate::Result<Summary> {
         self.import_mirroring(incoming, &HashSet::new())
@@ -516,6 +547,7 @@ impl Library {
                 met: HashMap::new(),
                 new_rows: HashSet::new(),
                 played: HashSet::new(),
+                through_account: ThroughAccount::of(&tx, &ids_of(&incoming.playlists))?,
                 now_s,
                 summary: Summary::default(),
             };
@@ -550,6 +582,10 @@ impl Library {
             )?;
             for id in &merger.played {
                 recount.execute([id])?;
+            }
+            // A play the account had brought from the phone is the library's own now: counted once, as when the file came first.
+            if merger.summary.plays_added > 0 {
+                drop_own_mirrored_plays(&tx)?;
             }
             merger.summary
         };
