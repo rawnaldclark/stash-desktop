@@ -61,7 +61,7 @@ struct Here {
     follow_id: Option<String>,
     created_at_ms: Option<i64>,
     updated_at_ms: Option<i64>,
-    /// Whether it was changed here since a file brought it in. None: one from before that was kept.
+    /// Whether it was changed here since the phone's file brought it in. None: no file of the phone's did, or it was before that was kept.
     changed: Option<bool>,
     /// Its songs are its own: no shared mix, no smart playlist, not a source's list.
     plain: bool,
@@ -129,7 +129,7 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
     let all: Vec<Here> = conn
         .prepare(
             "SELECT id, name, external_id, mirror_id, follow_id, created_at_ms, updated_at_ms,
-                    follow_id IS NULL AND rules IS NULL AND source_list IS NULL, source_checked_ms <> updated_at_ms
+                    follow_id IS NULL AND rules IS NULL AND source_list IS NULL, NULLIF(source_checked_ms, 0) <> updated_at_ms
              FROM playlists ORDER BY position, id",
         )?
         .query_map([], |r| {
