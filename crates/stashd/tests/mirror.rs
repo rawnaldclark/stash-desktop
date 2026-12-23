@@ -5,6 +5,7 @@
 
 mod standin;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,7 +15,8 @@ use serde_json::{Value, json};
 use stash_core::Library;
 use stash_core::import::{Incoming, Playlist, Song};
 use stash_core::link::account::open_account_key;
-use stash_core::link::crypto::{Envelope, data_key, open, place, seal};
+use stash_core::link::crypto::{Envelope, b64u, data_key, open, place, seal, sha256};
+use stash_core::link::mirror::clock::Hlc;
 use stash_core::link::mirror::song::song_in;
 use stash_core::link::mirror::wire::{MirrorConfig, MirrorOp, config_doc, ops_doc, read_config, read_ops};
 
@@ -928,6 +930,17 @@ fn settings(standin: &Standin, sid: &str, k: &[u8]) -> MirrorConfig {
     read_config(&open(&data_key(k, sid), sid, place::CONFIG, &env).unwrap()).unwrap()
 }
 
+/// The space's settings as an app writes them that doesn't know the names of the lists.
+fn leave_out_the_names(standin: &Standin, sid: &str, (k, epoch): &(Vec<u8>, i64)) {
+    let old = settings(standin, sid, k);
+    let left_out = MirrorConfig { at: Hlc(old.at.0 + 1, 0, old.at.2.clone()), from: BTreeMap::new(), ..old };
+    let env = seal(&data_key(k, sid), sid, *epoch, place::CONFIG, &config_doc(&left_out)).unwrap();
+    let mut world = standin.world();
+    let slot = &mut world.spaces.get_mut(sid).unwrap().config;
+    let at = slot.as_ref().unwrap().1;
+    *slot = Some((serde_json::to_value(env).unwrap(), at + 1));
+}
+
 #[test]
 fn the_settings_say_which_list_of_a_phone_s_each_copy_was_taken_from() {
     let standin = Standin::new();
@@ -974,15 +987,7 @@ fn the_settings_say_which_list_of_a_phone_s_each_copy_was_taken_from() {
     assert_eq!(named(), copies);
 
     // Settings written since by an app that leaves it out: said again, once.
-    let old = settings(&standin, &sid, &k);
-    let left_out = MirrorConfig { at: stash_core::link::mirror::clock::Hlc(old.at.0 + 1, 0, old.at.2.clone()), from: Default::default(), ..old };
-    let env = seal(&data_key(&k, &sid), &sid, epoch, place::CONFIG, &config_doc(&left_out)).unwrap();
-    {
-        let mut world = standin.world();
-        let slot = &mut world.spaces.get_mut(&sid).unwrap().config;
-        let at = slot.as_ref().unwrap().1;
-        *slot = Some((serde_json::to_value(env).unwrap(), at + 1));
-    }
+    leave_out_the_names(&standin, &sid, &(k.clone(), epoch));
     let writes = || standin.calls("PUT", &format!("/spaces/{sid}/slots/config")).len();
     let before = writes();
     synced(&a);
@@ -990,6 +995,132 @@ fn the_settings_say_which_list_of_a_phone_s_each_copy_was_taken_from() {
     synced(&b);
     synced(&a);
     assert_eq!(writes(), before + 1);
+}
+
+/// `len` letters and digits as random as a service's ids, the same for the same `seed`.
+fn random(seed: &str, len: usize) -> String {
+    let bytes = [sha256(seed.as_bytes()), sha256(format!("{seed} on").as_bytes())].concat();
+    b64u(&bytes).chars().filter(char::is_ascii_alphanumeric).take(len).collect()
+}
+
+/// `n` lists of a phone's by their ids there, as long as the real ones: of 25, five playlists, a mix and nineteen saved albums, from
+/// Spotify and YouTube Music.
+fn many_lists(n: usize) -> Vec<String> {
+    let id = |i: usize, len: usize| random(&format!("list {i}"), len);
+    (0..n)
+        .map(|i| match i % 25 {
+            0..4 => format!("spotify-{}", id(i, 22)),
+            4 => format!("youtube-PL{}", id(i, 32)),
+            5 => format!("spotify-37i9dQZF1E{}", id(i, 12)),
+            6..20 => format!("spotify-album-{}", id(i, 22)),
+            _ => format!("youtube-MPREb_{}", id(i, 11)),
+        })
+        .collect()
+}
+
+/// The settings name as many of `lists` as the service takes of them (65,536 characters), playlists before mixes and mixes before
+/// saved albums, with room for what the phone adds.
+fn names_what_fits(told: &MirrorConfig, lists: &[String]) {
+    let sealed = |c: &MirrorConfig| seal(&[7; 32], "s_test", 1, place::CONFIG, &config_doc(c)).unwrap().c.len();
+    let kind = |list: &str| match list {
+        l if l.contains("-album-") || l.contains("-MPREb") => "album",
+        l if l.contains("-37i9dQZF1E") => "mix",
+        _ => "playlist",
+    };
+    // How many of a kind there are, and how many of them the settings name.
+    let of = |k: &str| (lists.iter().filter(|l| kind(l) == k).count(), told.from.values().filter(|l| kind(l) == k).count());
+    let ((playlists, named_playlists), (mixes, named_mixes), (albums, named_albums)) = (of("playlist"), of("mix"), of("album"));
+    let counts = format!("{named_playlists} of {playlists} playlists, {named_mixes} of {mixes} mixes, {named_albums} of {albums} albums");
+    assert!(named_mixes == 0 || named_playlists == playlists, "{counts}");
+    assert!(named_albums == 0 || named_mixes == mixes, "{counts}");
+    // Another name, or what the phone writes back with 200 playlists of its own, is still taken; names are left out only for that.
+    let size = sealed(told);
+    assert!(size <= 57_400 && (size > 57_250 || named_albums == albums), "{size} characters: {counts}");
+    let mut back = told.clone();
+    back.ids.extend((0..200).map(|i| format!("m_{}", random(&format!("the phone's {i}"), 16))));
+    assert!(sealed(&back) <= 65_536, "{} characters", sealed(&back));
+}
+
+#[test]
+fn the_settings_name_as_many_of_a_phone_s_lists_as_the_service_takes() {
+    for n in [1_000, 1_500, 3_000] {
+        let lists = many_lists(n);
+        let ids: Vec<String> = (0..n).map(|i| format!("m_{}", random(&format!("mirror {i}"), 16))).collect();
+        let mut told = MirrorConfig { ids: ids.clone(), ..MirrorConfig::off(Hlc(1_760_000_000_000, 0, "d_00000001".into())) };
+        // One computer's copies, half of the lists; then another's, the other half: those named before stay, whichever writes next.
+        for half in [0, 1] {
+            let before = told.from.clone();
+            told.from.extend(ids.iter().cloned().zip(lists.iter().cloned()).skip(half).step_by(2));
+            told.fit_from(&before);
+            let albums = |from: &BTreeMap<String, String>| from.values().filter(|l| l.contains("-album-") || l.contains("-MPREb")).count();
+            let gone = before.iter().filter(|(mid, _)| !told.from.contains_key(*mid)).count();
+            assert_eq!(gone, albums(&before).saturating_sub(albums(&told.from)), "only albums made room, and none for an album");
+        }
+        names_what_fits(&told, &lists);
+        assert_eq!(told.from.len() == n, n == 1_000);
+        // The same again at the next run, whatever its stamp.
+        let mut next = MirrorConfig { at: Hlc(1_760_000_123_456, 7, "d_00000002".into()), from: ids.into_iter().zip(lists).collect(), ..told.clone() };
+        next.fit_from(&told.from);
+        assert_eq!(next.from, told.from);
+    }
+}
+
+/// A computer with `n` lists taken from a phone, in an account: what is made on it is sent, and the names are said once.
+fn with_lists_taken_from_a_phone(n: usize, account: &str) {
+    let standin = Standin::new();
+    let lists = many_lists(n);
+    let (_, a, sid) = made(account, &standin, account, |d| {
+        seeded(d, &["Alpha"], &[], &[]);
+        let names: Vec<String> = (0..n).map(|i| format!("List {i}")).collect();
+        let taken: Vec<(&str, &str, &[&str])> = lists.iter().zip(&names).map(|(id, name)| (id.as_str(), name.as_str(), &["Alpha"][..])).collect();
+        brought_in(d, &taken);
+    });
+    synced(&a);
+    let (k, _) = space_key(&standin, account);
+    let told = settings(&standin, &sid, &k);
+    assert_eq!(told.ids.len(), n);
+    names_what_fits(&told, &lists);
+    let writes = || standin.calls("PUT", &format!("/spaces/{sid}/slots/config")).len();
+    let before = writes();
+    post(&a, "/api/tracks/like", json!({ "id": lib_track(&a, "Alpha"), "liked": false }));
+    synced(&a);
+    assert_eq!(like_ops(&log_ops(&standin, &sid, &k)), (1, 1), "what was made here is sent");
+    assert_eq!((writes(), settings(&standin, &sid, &k)), (before, told));
+}
+
+#[test]
+fn a_computer_with_1500_lists_from_a_phone_goes_on_sending_what_is_made_on_it() {
+    with_lists_taken_from_a_phone(1_500, "mirror_many");
+}
+
+#[test]
+#[ignore = "takes a minute"]
+fn a_computer_with_3000_lists_from_a_phone_goes_on_sending_what_is_made_on_it() {
+    with_lists_taken_from_a_phone(3_000, "mirror_very_many");
+}
+
+#[test]
+fn settings_that_refuse_the_names_keep_nothing_back_that_was_made_here() {
+    let standin = Standin::new();
+    let (_, a, sid) = made("from-refused", &standin, "mirror_from_refused", |d| {
+        seeded(d, &["Alpha"], &[], &[]);
+        brought_in(d, &[("spotify-5QzYhZ4vJkq0q8bQp2n7Lw", "Taken", &["Beta"])]);
+    });
+    synced(&a);
+    let key = space_key(&standin, "mirror_from_refused");
+    leave_out_the_names(&standin, &sid, &key);
+    let slot = format!("/spaces/{sid}/slots/config");
+    for _ in 0..1_000 {
+        standin.queue("PUT", &slot, 400, "bad_request", json!({}));
+    }
+    post(&a, "/api/tracks/like", json!({ "id": lib_track(&a, "Beta"), "liked": true }));
+    synced(&a);
+    assert_eq!(like_ops(&log_ops(&standin, &sid, &key.0)), (2, 0), "Alpha and Beta");
+    assert!(settings(&standin, &sid, &key.0).from.is_empty());
+    // Said once the service takes them.
+    standin.world().queued.clear();
+    synced(&a);
+    assert_eq!(settings(&standin, &sid, &key.0).from.len(), 1);
 }
 
 #[test]
