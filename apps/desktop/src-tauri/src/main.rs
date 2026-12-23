@@ -192,8 +192,8 @@ fn main() -> Result<()> {
                 // Without a system frame the edges still resize the window, and Windows still gives it its shadow.
                 .decorations(native_frame)
                 .shadow(true)
-                // A Mac puts a page nobody sees to sleep after some minutes, and the session it runs with it: never this one
-                // ([`KEEP_TIMERS_RUNNING`] is Windows' way; Linux does nothing of the kind).
+                // A Mac puts a page nobody sees to sleep after eight minutes, and the session it runs with it: never this one.
+                // ([`KEEP_TIMERS_RUNNING`] is the same for Windows; Linux lets its pages run.)
                 .background_throttling(BackgroundThrottlingPolicy::Disabled)
                 .initialization_script(&script);
             let window = builder.build()?;
