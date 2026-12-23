@@ -198,6 +198,7 @@ pub(crate) fn adopt_in(tx: &rusqlite::Transaction<'_>, songs: &[Song]) -> crate:
         new_rows: HashSet::new(),
         played: HashSet::new(),
         found: same_playlist::Found::default(),
+        phone_s: false,
         now_s,
         summary: Summary::default(),
     };
@@ -215,6 +216,9 @@ struct Merger<'t> {
     played: HashSet<i64>,
     /// The playlists here that the file's are.
     found: same_playlist::Found,
+    /// The phone's app wrote it, so its playlists are as the phone has them. In one that the web player or a computer wrote, the
+    /// listener may have changed them since.
+    phone_s: bool,
     now_s: i64,
     summary: Summary,
 }
@@ -403,12 +407,19 @@ impl Merger<'_> {
                         self.tx.query_row("SELECT IFNULL(MAX(id), 0) + 1 FROM playlists", [], |r| r.get(0))?;
                     format!("desk-{}-{next}", now_ms())
                 };
+                // `source_checked_ms`, for a playlist: what brought it. The phone's file: when it was last changed there, which
+                // `updated_at_ms` says too until it is changed here. Another app's file: 0, as it may be changed there since the phone
+                // had it so. The cable, for a list the phone keeps: nothing.
+                let brought = match (mirror, self.phone_s) {
+                    (true, _) => None,
+                    (_, true) => Some(playlist.updated_at_ms.unwrap_or(0)),
+                    _ => Some(0),
+                };
                 self.tx
                     .prepare_cached(
-                        // `source_checked_ms`: as the file has it. It says `updated_at_ms` until it is changed here.
                         "INSERT INTO playlists(external_id, name, created_at_ms, updated_at_ms, source_checked_ms, follow_id,
                                                follow_version, follow_shared_by, rules, position)
-                         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, (SELECT IFNULL(MAX(position), 0) + 1 FROM playlists))",
+                         VALUES (?1, ?2, ?3, ?4, ?9, ?5, ?6, ?7, ?8, (SELECT IFNULL(MAX(position), 0) + 1 FROM playlists))",
                     )?
                     .execute(params![
                         external_id,
@@ -418,7 +429,8 @@ impl Merger<'_> {
                         playlist.follow_id,
                         playlist.follow_version,
                         playlist.follow_shared_by,
-                        playlist.rules.as_ref().map(crate::smart::Rules::to_json)
+                        playlist.rules.as_ref().map(crate::smart::Rules::to_json),
+                        brought
                     ])?;
                 let id = self.tx.last_insert_rowid();
                 for (position, song) in playlist.items.iter().enumerate() {
@@ -481,6 +493,7 @@ impl Merger<'_> {
                     [id],
                     |r| r.get(0),
                 )?;
+                let had = next;
                 for song in &playlist.items {
                     let track = self.track(song)?;
                     if has.insert(track) {
@@ -490,6 +503,12 @@ impl Merger<'_> {
                         next += 1;
                         self.summary.playlist_songs_added += 1;
                     }
+                }
+                // Songs that another app's file has beyond those here are the listener's: put in there, as if here.
+                if next > had && !self.phone_s {
+                    self.tx
+                        .prepare_cached("UPDATE playlists SET updated_at_ms = ?2 WHERE id = ?1")?
+                        .execute(params![id, now_ms()])?;
                 }
                 self.summary.playlists_merged += 1;
             }
@@ -631,6 +650,8 @@ impl Library {
                 new_rows: HashSet::new(),
                 played: HashSet::new(),
                 found: same_playlist::playlists(&tx, all, mirrored)?,
+                phone_s: incoming.source == "android-library"
+                    || incoming.generator.as_deref().is_some_and(|who| who.starts_with("Stash for Android")),
                 now_s,
                 summary: Summary::default(),
             };

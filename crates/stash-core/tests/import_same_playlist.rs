@@ -788,6 +788,38 @@ fn of_two_as_close_the_one_with_the_name_is_it() {
 // ------------------------------------------------------------------------------------------------ lists the phone keeps, by cable
 
 #[test]
+fn songs_put_in_with_another_app_stay_when_the_cable_comes() {
+    let (theirs, more): (&[&str], &[&str]) = (&["Alpha", "Beta"], &["Alpha", "Beta", "Mine"]);
+    // The web player's file or another computer's, after the phone's own and without it.
+    for writer in [None, Some("Stash desktop 0.1.0")] {
+        for phone_first in [true, false] {
+            let mut library = Library::open_in_memory().unwrap();
+            if phone_first {
+                import(&mut library, &[made(NOW, list("app-5", "Road trip", theirs))]);
+            }
+            let other = web_file(&[at(NOW, NOW + 90_000, list("app-5", "Road trip", more))]);
+            import_file(&mut library, &Incoming { generator: writer.map(String::from), ..other });
+            let mine = only(&library);
+            for made_now in [1, 0] {
+                assert_eq!(cable(&mut library, &[made(NOW, list(ROAD, "Road trip", theirs))], &[ROAD]), (made_now, 2));
+            }
+            assert_eq!(titles_of(&library, mine), more);
+        }
+    }
+}
+
+#[test]
+fn a_list_another_app_left_as_it_was_is_the_phone_s() {
+    // Until it is changed there, the web player's file says what the phone's did: when it was last changed.
+    for (songs, changed_at) in [(&["Alpha", "Beta"][..], NOW + 10), (&["Alpha", "Beta", "Gamma", "Delta"], NOW + 20)] {
+        let mut library = Library::open_in_memory().unwrap();
+        import_web(&mut library, &[at(NOW, NOW + 10, list("app-5", "Road trip", &["Alpha", "Beta", "Gamma"]))]);
+        assert_eq!(cable(&mut library, &[at(NOW, changed_at, list(ROAD, "Road trip", songs))], &[ROAD]), (0, 1));
+        assert_eq!(titles_of(&library, only(&library)), songs);
+    }
+}
+
+#[test]
 fn the_phone_s_next_file_is_no_change_of_the_listener_s() {
     let mut library = computer(&[made(NOW, list("app-5", "Weekly", &["Alpha"]))]);
     assert_eq!(import(&mut library, &[at(NOW, NOW + 9, list("app-5", "Weekly", &["Alpha", "Beta"]))]), (0, 1));
