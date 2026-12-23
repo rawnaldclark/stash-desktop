@@ -33,6 +33,11 @@ struct RawLog {
 }
 
 #[repr(C)]
+struct RawStartFile {
+    playlist_entry_id: i64,
+}
+
+#[repr(C)]
 struct RawEndFile {
     reason: c_int,
     error: c_int,
@@ -97,7 +102,8 @@ pub enum Event {
         level: String,
         text: String,
     },
-    StartFile,
+    /// mpv opens the entry of its playlist with this id (`playlist/N/id`).
+    StartFile(i64),
     FileLoaded,
     EndFile(EndReason),
     /// The audio output or its filters were set up again (a new format, a new device, a new filter list).
@@ -316,7 +322,10 @@ impl Mpv {
                     text: unsafe { text(log.text) }.trim_end().to_string(),
                 }
             }
-            6 => Event::StartFile,
+            6 => {
+                let start = unsafe { (raw.data as *const RawStartFile).as_ref() };
+                Event::StartFile(start.map_or(0, |s| s.playlist_entry_id))
+            }
             7 => {
                 let end = unsafe { &*(raw.data as *const RawEndFile) };
                 let _ = (

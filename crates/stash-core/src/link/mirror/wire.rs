@@ -15,6 +15,7 @@ use super::first::{MAX_PLAYLIST_NAME, cut_units};
 use super::merge::{Follow, Origins};
 use super::song::{MSong, safe_int, song_in, song_out};
 use crate::identity::js_space;
+use crate::link::crypto::gzip;
 
 pub const CONFIG_KIND: &str = "stash-mirror-config";
 pub const OPS_KIND: &str = "stash-mirror-ops";
@@ -22,6 +23,11 @@ pub const STATE_KIND: &str = "stash-mirror-state";
 pub const MIRROR_V: i64 = 1;
 /// Songs a mirrored playlist holds at most (sync-v1 §8).
 pub const MAX_PL_ITEMS: usize = 10_000;
+/// Characters of the sealed settings the sync service takes at most (sync-v1 §6.4).
+const CONFIG_CHARS: usize = 64 * 1024;
+/// How many of them the names of a phone's lists leave free: the phone writes the same settings back, with playlists of its own
+/// added and with every name it has read before.
+const CONFIG_ROOM: usize = 8 * 1024;
 
 static MIRROR_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new("^m_[A-Za-z0-9]{16}$").expect("a valid pattern"));
 static LIST_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[A-Za-z0-9_-]{1,64}$").expect("a valid pattern"));
@@ -147,6 +153,19 @@ pub fn is_list_id(id: &str) -> bool {
     LIST_ID.is_match(id)
 }
 
+/// Whose names settings that are too long lose first, by the id the phone gives the list: a saved album's (2), then a mix's (1),
+/// a playlist's last (0).
+fn name_rank(list: &str) -> u8 {
+    let begins = |with: &[&str]| with.iter().any(|w| list.starts_with(w));
+    if begins(&["spotify-album-", "youtube-MPREb", "qobuz-album-", "album-h"]) {
+        2
+    } else if begins(&["stash-mix-", "spotify-37i9dQZF1E", "spotify-37i9dQZEVX", "youtube-RD", "soundcloud-mix_"]) {
+        1
+    } else {
+        0
+    }
+}
+
 impl MirrorConfig {
     /// Every kind off, nothing chosen (what a space starts with, and what replaces a config nobody can open).
     pub fn off(at: Hlc) -> MirrorConfig {
@@ -166,6 +185,35 @@ impl MirrorConfig {
             let chosen: HashSet<&String> = self.ids.iter().collect();
             self.from.retain(|mid, _| chosen.contains(mid));
         }
+    }
+    /// Leaves names out of `from` until the settings are short enough for the service: some thousand lists taken from a phone name
+    /// more than it takes. [`name_rank`] says which go first; of one rank those the settings named `before` stay, so that two
+    /// computers don't go on putting their own in each other's place. A list whose copy isn't named can show twice on the phone.
+    pub fn fit_from(&mut self, before: &BTreeMap<String, String>) {
+        if self.from_fits() {
+            return;
+        }
+        let mut names: Vec<(String, String)> = std::mem::take(&mut self.from).into_iter().collect();
+        names.sort_by_key(|(mid, list)| (name_rank(list), before.get(mid) != Some(list)));
+        // The first `fit` of them fit, the first `over` don't.
+        let (mut fit, mut over) = (0, names.len());
+        while over - fit > 1 {
+            let half = (fit + over) / 2;
+            self.from = names[..half].iter().cloned().collect();
+            if self.from_fits() {
+                fit = half;
+            } else {
+                over = half;
+            }
+        }
+        self.from = names.into_iter().take(fit).collect();
+    }
+    /// Whether the settings leave [`CONFIG_ROOM`] once sealed (base64url of the gzip and a 16-byte tag). Measured without their
+    /// stamp, another at every write: the same names fit the next time.
+    fn from_fits(&self) -> bool {
+        let unstamped = MirrorConfig { at: Hlc(0, 0, String::new()), ..self.clone() };
+        let sealed = gzip(config_doc(&unstamped).to_string().as_bytes()).len() + 16;
+        (sealed * 4).div_ceil(3) <= CONFIG_CHARS - CONFIG_ROOM
     }
     pub fn of(&self, k: Kind) -> &KindConfig {
         match k {

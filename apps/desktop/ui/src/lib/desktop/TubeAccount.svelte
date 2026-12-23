@@ -57,7 +57,7 @@
 {:else if a?.signed_in}
 	<div class="set-row">
 		<div class="yt-who">
-			{#if who?.photo}<img class="yt-photo" src={artUrl(who.photo)} alt="" />{/if}
+			{#if who?.photo}<img class="yt-photo" crossorigin="anonymous" src={artUrl(who.photo)} alt="" />{/if}
 			<span class="tr-t">
 				<b>{who?.name ?? 'Signed in'}</b>
 				{#if who?.handle}<i>{who.handle}</i>{/if}

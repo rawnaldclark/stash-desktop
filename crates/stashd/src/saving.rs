@@ -718,6 +718,19 @@ pub(crate) fn remove_saved(file: &Path, root: &Path) {
     }
 }
 
+/// The system's bin. On a Mac the library would have Finder move the file, and a Mac first asks the listener whether
+/// Stash may control Finder: moved by the system's file manager instead, nothing is asked.
+fn bin() -> trash::TrashContext {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut bin = trash::TrashContext::new();
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        bin.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    bin
+}
+
 /// The songs a delete is about: the body's `ids`, or every song of its `artist`.
 fn delete_ids(library: &Library, body: &Value) -> anyhow::Result<Vec<i64>> {
     Ok(match body.get("artist").and_then(Value::as_i64) {
@@ -846,7 +859,7 @@ pub(crate) fn route(
             for (id, file) in files {
                 let file = Path::new(&file);
                 // Already gone counts as deleted; one that will not move is left, with its song.
-                if !file.exists() || trash::delete(file).is_ok() {
+                if !file.exists() || bin().delete(file).is_ok() {
                     gone.push(id);
                     binned += 1;
                 }
@@ -858,7 +871,7 @@ pub(crate) fn route(
         let root = folder(&state.library.lock().unwrap());
         for file in &files {
             let file = Path::new(file);
-            if file.exists() && trash::delete(file).is_ok() {
+            if file.exists() && bin().delete(file).is_ok() {
                 binned += 1;
             }
             // Deletes it outright where there is no bin, and clears the folders it leaves empty.
@@ -1046,6 +1059,13 @@ mod tests {
             asked: true,
             ..Default::default()
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_moves_files_to_its_bin_without_finder() {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        assert!(matches!(bin().delete_method(), DeleteMethod::NsFileManager));
     }
 
     #[test]

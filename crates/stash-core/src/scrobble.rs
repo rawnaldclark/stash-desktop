@@ -137,17 +137,18 @@ impl Library {
         )? > 0)
     }
 
-    /// How to reach a service: its kind, its address and the listener's token (empty when it can't be opened here).
+    /// How to reach a service: its kind, its address and the listener's token (empty when it can't be opened here; an error
+    /// when it may open at the next start, as the service would refuse an empty one and be asked no more).
     pub fn scrobble_token(&self, id: i64) -> Result<Option<(String, String, String)>> {
-        Ok(self
-            .conn
+        self.conn
             .query_row(
                 "SELECT kind, url, token FROM scrobble_targets WHERE id = ?1",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)),
             )
             .optional()?
-            .map(|(kind, url, token)| (kind, url, crate::logins::open(&token).unwrap_or_default())))
+            .map(|(kind, url, token)| Ok((kind, url, crate::logins::open(&token)?.unwrap_or_default())))
+            .transpose()
     }
 
     /// What the library knows of song `id` that a service can use.

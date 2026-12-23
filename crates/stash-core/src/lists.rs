@@ -1038,7 +1038,7 @@ impl Library {
     }
 
     /// What is kept under `key`. A login ([`crate::logins::SETTINGS`]) is opened on the way; one that can't be opened here
-    /// reads as none.
+    /// reads as none, and one that may open at the next start is an error (see [`crate::logins::open`]).
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
         let kept: Option<String> = self
             .conn
@@ -1046,7 +1046,7 @@ impl Library {
                 r.get(0)
             })
             .optional()?;
-        Ok(if crate::logins::SETTINGS.contains(&key) { kept.and_then(|v| crate::logins::open(&v)) } else { kept })
+        Ok(if crate::logins::SETTINGS.contains(&key) { kept.map(|v| crate::logins::open(&v)).transpose()?.flatten() } else { kept })
     }
 
     /// Keeps `value` under `key`, sealed when it is a login ([`crate::logins::SETTINGS`]).

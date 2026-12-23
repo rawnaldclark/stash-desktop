@@ -6,6 +6,7 @@
 //! mini player has no frame of its own; it is moved by its background, and it opens where it was last left.
 
 use stashd::serve::View;
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const MAIN: &str = "main";
@@ -80,6 +81,8 @@ fn mini(app: &AppHandle) -> tauri::Result<()> {
                 .decorations(false)
                 .always_on_top(true)
                 .resizable(true)
+                // As the full window: a Mac never puts its page to sleep.
+                .background_throttling(BackgroundThrottlingPolicy::Disabled)
                 .initialization_script(&script)
                 .build()?
         }

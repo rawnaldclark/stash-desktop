@@ -52,6 +52,9 @@ struct Config {
     on: bool,
     port: u16,
     devices: Vec<Device>,
+    /// Why the devices kept couldn't be read (the system's key store didn't answer for their passwords): none gets in then,
+    /// and nothing is written over them.
+    unread: Option<String>,
 }
 
 #[derive(Default)]
@@ -124,10 +127,14 @@ impl Lan {
                 .and_then(|p| p.parse().ok())
                 .filter(|p| *p >= 1024)
                 .unwrap_or(DEFAULT_PORT);
-            config.devices = setting(DEVICES)
+            let devices = library.setting(DEVICES);
+            config.unread = devices.as_ref().err().map(|e| e.to_string());
+            config.devices = devices
+                .ok()
+                .flatten()
                 .and_then(|d| serde_json::from_str(&d).ok())
                 .unwrap_or_default();
-            config.read = true;
+            config.read = config.unread.is_none();
         }
         config
     }
@@ -136,7 +143,9 @@ impl Lan {
         let mut library = state.library.lock().unwrap();
         library.set_setting(ON, if config.on { "1" } else { "0" })?;
         library.set_setting(PORT, &config.port.to_string())?;
-        library.set_setting(DEVICES, &serde_json::to_string(&config.devices)?)?;
+        if config.unread.is_none() {
+            library.set_setting(DEVICES, &serde_json::to_string(&config.devices)?)?;
+        }
         Ok(())
     }
 
@@ -206,7 +215,7 @@ impl Lan {
             "on": config.on,
             "port": config.port,
             "listening": listening,
-            "trouble": *self.trouble.lock().unwrap(),
+            "trouble": self.trouble.lock().unwrap().as_ref().or(config.unread.as_ref()),
             "address": address.map(|ip| ip.to_string()),
             "url": address.zip(listening).map(|(ip, port)| format!("http://{ip}:{port}")),
             // With Tailscale on this computer (and on the phone), the share is reached from anywhere at this address.
@@ -404,6 +413,9 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
                 return Ok(Some(refuse(400, "give the device a name")));
             }
             let mut config = lan.config(state);
+            if let Some(why) = &config.unread {
+                return Ok(Some(refuse(400, why)));
+            }
             if config.devices.len() >= 32 {
                 return Ok(Some(refuse(
                     409,
