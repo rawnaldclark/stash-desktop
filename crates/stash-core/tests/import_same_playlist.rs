@@ -726,6 +726,50 @@ fn a_playlist_made_here_says_when_it_was_made_not_when_the_phone_got_it() {
 // ------------------------------------------------------------------------------------------------ when a playlist was made
 
 #[test]
+fn two_old_playlists_in_a_file_each_are_two() {
+    let party: &[&str] = &["Alpha", "Beta", "Gamma", "Delta"];
+    let road = &party[..1];
+    for [first, then] in [
+        [("app-1", "Party", party), ("app-2", "Road", road)],
+        [("app-2", "Road", road), ("app-1", "Party", party)],
+        // One has most songs of the other, and each its number.
+        [("app-1", "Party", party), ("app-2", "Road", &party[..3])],
+        // By cable, which has no number.
+        [("app-2", "Road", road), ("custom_1", "Party", party)],
+        [("app-1", "Party", party), ("custom_2", "Road", road)],
+    ] {
+        let mut library = Library::open_in_memory().unwrap();
+        for (id, name, songs) in [first, then] {
+            assert_eq!(import(&mut library, &[made(OLD, list(id, name, songs))]), (1, 0), "{id} {name}");
+        }
+        assert_eq!(lists(&library), [first, then].map(|(_, name, songs)| (name.to_string(), strings(songs))));
+    }
+}
+
+#[test]
+fn one_renamed_since_is_found_by_when_it_was_made_and_half_of_the_songs() {
+    let was: &[&str] = &["Alpha", "Beta", "Gamma", "Delta", "Epsilon"];
+    let one_other: &[&str] = &["Alpha", "Beta", "Gamma", "Delta", "New"];
+    // At the one old time only when one of the two has all songs of the other, too.
+    for (made_at, songs, found) in
+        [(OLD, &was[..3], true), (OLD, &was[..2], false), (OLD, one_other, false), (NOW, one_other, true), (NOW, &was[..2], false)]
+    {
+        let mut library = computer(&[made(made_at, list("app-1", "Gym", was))]);
+        let comes = cable(&mut library, &[made(made_at, list("custom_1", "Workout", songs))], &[]);
+        assert_eq!(comes, if found { (0, 1) } else { (1, 2) }, "{made_at} {songs:?}");
+    }
+}
+
+#[test]
+fn two_made_at_one_moment_are_two_when_they_come_one_at_a_time() {
+    // The playlists of a Spotify export are all made at the moment the web player takes it in.
+    let mut library = Library::open_in_memory().unwrap();
+    for (id, name, songs) in [("u1Zk3vQ9xYb1Lm", "Gym", ["Alpha", "Beta"]), ("k7Fp2wR4tNc8Xs", "Chill", ["Gamma", "Beta"])] {
+        assert_eq!(import_web(&mut library, &[made(NOW, list(id, name, &songs))]), (1, 0));
+    }
+}
+
+#[test]
 fn two_made_at_one_moment_are_told_by_half_of_their_songs() {
     let run = |id| made(NOW, list(id, "Run", &["Delta"]));
     let mut library = computer(&[made(NOW, list("app-1", "Gym", &["Alpha", "Beta", "Gamma"])), run("app-2")]);

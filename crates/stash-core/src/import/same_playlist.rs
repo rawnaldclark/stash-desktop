@@ -85,11 +85,11 @@ struct Here {
 /// What says that a playlist of a file is one here, the surest last.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum By {
-    /// When it was made, as others were too, and its songs.
+    /// When it was made, and its songs: renamed since.
     Time,
-    /// Its name and its songs, or when it alone was made.
+    /// Its name and its songs, or when it was made, with its number or alone then.
     Songs,
-    /// Its name and when it was made, to the millisecond: the phone writes the same time into its file and by cable.
+    /// Its name and when it was made: the phone writes the same time into its file and by cable.
     Date,
     /// The account's settings: this is another computer's copy of the list.
     Copy,
@@ -128,13 +128,15 @@ pub(super) struct Found {
 /// The surest go together first ([`By`]), then the closest, each once: of two with one name each finds its own, and a library that
 /// has a playlist twice already ("Night drive" and "Night drive (computer)") gets no third.
 ///
-/// - When it was made says so, whatever its songs are by now: with its number or its name, or alone when only one was made then. A
-///   whole second says it with its number alone: when the app began to keep it (0.5.0), every playlist it had got one such time.
+/// - When it was made says so, whatever its songs are by now: with its number or its name. A whole second says it with its number
+///   alone: when the app began to keep it (0.5.0), every playlist it had got one such time.
 /// - One of its name is it when at least half of all the songs of the two are in both, or with its number half of the file's, or
 ///   when both have one such old time and a song in common.
 /// - The account's of its name is it when one of the two has all songs of the other, too: either may be the newer. (Not when only
 ///   the account's lacks some and the file has a number for it: that may be a service's list.)
-/// - Of those that leaves, one made when others were is it when one of the two has all songs of the other (renamed since).
+/// - Of those that leaves, one made then is it when at least half of all the songs of the two are in both (renamed since). With a
+///   whole second only when one of the two has all songs of the other, too, and not when both have a number: a phone has many of
+///   that time.
 /// - The songs of a list the phone keeps (`kept_there`, [`phone_list`]) take the place of those here, so it is never one of the
 ///   listener's own by its name and songs, nor one of theirs the copy of it. (Another player's file doesn't say which is a copy:
 ///   one of its name with just its songs is.) It is a playlist a file brought, which doesn't say what the phone keeps, by when it
@@ -190,7 +192,7 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                 let numbered = its_number.is_some() && number_here == its_number;
                 let made_then = p.created_at_ms.is_some() && here.created_at_ms == p.created_at_ms;
                 let precise = made_then && p.created_at_ms.is_some_and(|at| at % 1000 != 0);
-                let alone = made_then && p.created_at_ms.is_some_and(|at| times[&at] == (1, 1));
+                let alone = kept && made_then && p.created_at_ms.is_some_and(|at| times[&at] == (1, 1));
                 let dated = made_then && (numbered || (precise && (called || alone)));
                 let may_be = here.plain
                     && if kept {
@@ -238,7 +240,7 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                     } else if its_number.is_none() && here.copy_of.is_some() {
                         both == either && both > 0
                     } else if by == By::Time {
-                        all_here || (both > 0 && all_there) || (precise && half)
+                        half && (precise || ((all_here || all_there) && (its_number.is_none() || number_here.is_none())))
                     } else {
                         dated
                             || half
