@@ -171,6 +171,22 @@ fn a_library_that_has_its_playlists_twice_gets_no_third_copy() {
 }
 
 #[test]
+fn one_the_phone_has_twice_is_here_once_until_the_two_differ() {
+    let mut library = Library::open_in_memory().unwrap();
+    let songs: &[&str] = &["Alpha", "Beta", "Gamma"];
+    let night = from_account(&mut library, None, M1, "Night drive", songs);
+    // The copy is the older of the two.
+    let sent = |more: &[&str]| {
+        [made(NOW + 9, list("app-5", "Night drive", &[songs, more].concat())), made(NOW, list("app-12", "Night drive", songs))]
+    };
+    for (more, comes) in [(&[][..], (0, 0)), (&["Delta"], (1, 1))] {
+        assert_eq!(import(&mut library, &sent(more)), comes);
+        assert_eq!(import(&mut library, &sent(more)), (0, 0), "the same file again");
+    }
+    assert_eq!(titles_of(&library, night), ["Alpha", "Beta", "Gamma", "Delta"]);
+}
+
+#[test]
 fn another_phone_s_numbers_never_mix_two_playlists() {
     let (road, party): (&[&str], &[&str]) = (&["Alpha", "Beta", "Gamma"], &["Delta", "Epsilon"]);
     let first_phone = [list("app-14", "Road trip", road), list("app-15", "Party", party)];

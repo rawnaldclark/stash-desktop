@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::Playlist;
 use crate::Result;
-use crate::identity::{clean_text, fold, match_occurrences};
+use crate::identity::{SongIndex, clean_text, fold, match_occurrences};
 use crate::link::mirror::library::{phone_list, playlist_songs};
 use crate::link::mirror::record::copies_of_lists;
 use crate::link::mirror::song::MSong;
@@ -214,14 +214,22 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                 found.here.insert(pair.id.to_string(), pair.here);
             }
         }
-        // The phone can have one twice: its own, and a computer's copy of it that came back through the account.
+        // Whether the file's `first` has a song that the one here lacks.
+        let brings_songs = |first: &str, here: i64| {
+            let mut has = SongIndex::new();
+            songs.get(&here).into_iter().flatten().for_each(|song| has.add(song, ()));
+            theirs.iter().find(|p| p.external_id == first).is_some_and(|p| p.items.iter().any(|song| !has.has(song)))
+        };
+        // The phone can have one twice: its own, and a computer's copy of it that came back through the account. By its songs only
+        // when the other brings none, so that the same file again finds the same.
         for pair in &pairs {
             // None of the file's is the one here when the only one that may be it is another.
             let Some(first) = taken.get(&pair.here) else { continue };
             let (twice, copy) = if pair.kept {
                 (first.starts_with("custom_sync_"), *first)
             } else {
-                (pair.by == By::Account || (pair.named && pair.alike == 1.0), pair.id)
+                let same = pair.named && pair.alike == 1.0 && !brings_songs(first, pair.here);
+                (same || pair.by == By::Account, pair.id)
             };
             if twice && !found.here.contains_key(pair.id) {
                 found.here.insert(pair.id.to_string(), pair.here);
