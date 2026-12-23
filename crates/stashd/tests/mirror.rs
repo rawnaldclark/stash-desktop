@@ -1083,6 +1083,58 @@ fn the_settings_say_which_list_of_a_phone_s_each_copy_was_taken_from() {
     assert_eq!(writes(), before + 1);
 }
 
+const WEEKLY: &str = "spotify-37i9dQZEVXcJZyENOWUFo7";
+
+/// The phone's Weekly with these songs, made at a time no other was, as it calls it: by its number in a file, [`WEEKLY`] by cable.
+fn weekly(id: &str, titles: &[&str]) -> Incoming {
+    let song = |t: &&str| Song { title: t.to_string(), artist: "The Band".into(), duration_ms: Some(200_000), ..Song::default() };
+    let weekly = Playlist {
+        external_id: id.into(),
+        name: "Weekly".into(),
+        items: titles.iter().map(song).collect(),
+        created_at_ms: Some(1_700_000_000_007),
+        updated_at_ms: Some(1_700_000_000_007),
+        ..Playlist::default()
+    };
+    Incoming { source: "web-library", generator: Some("Stash for Android 0.9.128".into()), playlists: vec![weekly], ..Incoming::default() }
+}
+
+/// It comes into the library in `dir` by cable. The playlists that made.
+fn weekly_by_cable(dir: &Path, titles: &[&str]) -> usize {
+    let sent = weekly(WEEKLY, titles);
+    lib(dir).import_mirroring(&sent, &[WEEKLY.to_string()].into(), &sent.playlists).unwrap().playlists_added
+}
+
+#[test]
+fn a_list_the_account_made_the_second_of_two_still_follows_the_phone() {
+    let standin = Standin::new();
+    let from_the_file = |dir: &Path| {
+        lib(dir).import(&weekly("app-5", &["Beta", "Gamma"])).unwrap();
+    };
+    let other = |dir: &Path| seeded(dir, &[], &[("Weekly", &["Alpha"])], &[]);
+    // The other of its name is in the account when this computer signs in.
+    let (_, a, _) = made("one-name-a", &standin, "mirror_one_name", other);
+    synced(&a);
+    let after = signed_in("one-name-b", &standin, "mirror_one_name", from_the_file);
+    synced(&after.1);
+    // Both come into the account at once: the other computer adds its own before this one's songs are there.
+    let (a_dir, a, sid) = made("one-moment-a", &standin, "mirror_one_moment", |_| {});
+    synced(&a);
+    let at_once = signed_in("one-moment-b", &standin, "mirror_one_moment", |_| {});
+    synced(&at_once.1);
+    from_the_file(&at_once.0);
+    standin.queue("POST", &format!("/spaces/{sid}/log"), 503, "unavailable", json!({}));
+    assert_eq!(sync(&at_once.1)["outcome"], "retry");
+    other(&a_dir);
+    synced(&a);
+    synced(&at_once.1);
+    for (dir, base) in [after, at_once] {
+        assert_eq!(playlist_named(&dir, "Weekly (computer)"), songs(&["Beta", "Gamma"]));
+        assert_eq!(weekly_by_cable(&dir, &["Delta"]), 0);
+        assert_eq!(playlist_names(&base).len(), 2);
+    }
+}
+
 /// `len` letters and digits as random as a service's ids, the same for the same `seed`.
 fn random(seed: &str, len: usize) -> String {
     let bytes = [sha256(seed.as_bytes()), sha256(format!("{seed} on").as_bytes())].concat();

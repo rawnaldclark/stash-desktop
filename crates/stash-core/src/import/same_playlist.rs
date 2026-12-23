@@ -15,6 +15,7 @@ use rusqlite::Connection;
 use super::Playlist;
 use crate::Result;
 use crate::identity::{SongIndex, clean_text, fold, match_occurrences};
+use crate::link::mirror::engine::WORD;
 use crate::link::mirror::library::{phone_list, playlist_songs};
 use crate::link::mirror::record::copies_of_lists;
 use crate::link::mirror::song::MSong;
@@ -50,11 +51,21 @@ fn name_key(name: &str) -> String {
     if folded.is_empty() { clean_text(name, 100) } else { folded }
 }
 
+/// The name a playlist had before the account made it the second of two: "Gym" of "Gym (computer)" and of "Gym (web 2)". None for any
+/// other, which the listener gave it.
+fn first_of_two(name: &str) -> Option<&str> {
+    let (first, word) = name.strip_suffix(')')?.rsplit_once(" (")?;
+    let (word, n) = word.split_once(' ').unwrap_or((word, "2"));
+    (matches!(word, WORD | "web") && n.bytes().all(|b| b.is_ascii_digit())).then_some(first)
+}
+
 /// A playlist here.
 struct Here {
     id: i64,
     /// Its name ([`name_key`]).
     name: String,
+    /// The one it had before the account's ([`first_of_two`]).
+    first_name: Option<String>,
     external_id: Option<String>,
     /// The account's id for it.
     mirror_id: Option<String>,
@@ -133,11 +144,12 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
              FROM playlists ORDER BY position, id",
         )?
         .query_map([], |r| {
-            let (external_id, mirror_id): (Option<String>, Option<String>) = (r.get(2)?, r.get(3)?);
+            let (name, external_id, mirror_id): (String, Option<String>, Option<String>) = (r.get(1)?, r.get(2)?, r.get(3)?);
             let another_s = mirror_id.as_ref().and_then(|mid| copies.get(mid));
             Ok(Here {
                 id: r.get(0)?,
-                name: name_key(&r.get::<_, String>(1)?),
+                name: name_key(&name),
+                first_name: first_of_two(&name).map(name_key),
                 copy_of: external_id.as_ref().filter(|id| phone_list(id)).or(another_s).cloned(),
                 external_id,
                 mirror_id,
@@ -166,12 +178,14 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
             let own = !kept && p.follow_id.is_none() && p.rules.is_none();
             for here in &all {
                 let named = here.name == name;
+                // A list of the phone's still has its name when the account made it the second of two.
+                let called = named || (kept && here.first_name.as_ref() == Some(&name));
                 let number_here = here.external_id.as_deref().and_then(number);
                 let numbered = its_number.is_some() && number_here == its_number;
                 let made_then = p.created_at_ms.is_some() && here.created_at_ms == p.created_at_ms;
                 let precise = made_then && p.created_at_ms.is_some_and(|at| at % 1000 != 0);
                 let alone = made_then && p.created_at_ms.is_some_and(|at| times[&at] == (1, 1));
-                let dated = made_then && (numbered || (precise && (named || alone)));
+                let dated = made_then && (numbered || (precise && (called || alone)));
                 let may_be = here.plain
                     && if kept {
                         number_here.is_some() && made_then
@@ -186,9 +200,9 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                     By::Id
                 } else if kept && here.copy_of.as_deref() == Some(id) {
                     By::Copy
-                } else if may_be && named && dated {
+                } else if may_be && called && dated {
                     By::Date
-                } else if may_be && (named || dated) {
+                } else if may_be && (called || dated) {
                     By::Songs
                 } else if may_be && own && made_then && !taken.contains_key(&here.id) {
                     By::Time
@@ -212,8 +226,8 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                     let is_it = if kept {
                         match here.changed {
                             Some(false) => dated || both > 0 || all_there,
-                            Some(true) => both == either,
-                            None => all_there || (dated && here.updated_at_ms == p.updated_at_ms),
+                            Some(true) => both == either && called,
+                            None => (all_there && called) || (dated && here.updated_at_ms == p.updated_at_ms),
                         }
                     } else if its_number.is_none() && here.copy_of.is_some() {
                         both == either && both > 0
