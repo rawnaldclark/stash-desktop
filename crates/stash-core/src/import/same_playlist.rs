@@ -36,10 +36,11 @@ pub(super) fn number_and_time(p: &Playlist) -> Option<String> {
 
 /// Whether the two are one playlist's id, which a number never is. By cable a phone puts `custom_web_` before the id of a playlist
 /// it got from the web or from a computer's file, in its own file it doesn't.
-pub(super) fn one_id(a: &str, b: &str) -> bool {
-    let is_one = |a: &str, b: &str| a == b && number(a).is_none();
-    let before = |id: &'_ str| id.strip_prefix("custom_web_").unwrap_or(id).to_string();
-    is_one(a, b) || is_one(&before(a), &before(b))
+fn one_id(a: &str, b: &str) -> bool {
+    fn bare(id: &str) -> &str {
+        id.strip_prefix("custom_web_").unwrap_or(id)
+    }
+    if a == b { number(a).is_none() } else { bare(a) == bare(b) && number(bare(a)).is_none() }
 }
 
 /// A playlist's name as two are compared: folded, or as a file's reader writes it when nothing of it is a letter or a digit ("🖤" is
@@ -215,9 +216,13 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
         }
         // The phone can have one twice: its own, and a computer's copy of it that came back through the account.
         for pair in &pairs {
-            let first = taken[&pair.here];
-            let copy = if pair.kept { first } else { pair.id };
-            let twice = if pair.kept { first.starts_with("custom_sync_") } else { pair.by == By::Account || (pair.named && pair.alike == 1.0) };
+            // None of the file's is the one here when the only one that may be it is another.
+            let Some(first) = taken.get(&pair.here) else { continue };
+            let (twice, copy) = if pair.kept {
+                (first.starts_with("custom_sync_"), *first)
+            } else {
+                (pair.by == By::Account || (pair.named && pair.alike == 1.0), pair.id)
+            };
             if twice && !found.here.contains_key(pair.id) {
                 found.here.insert(pair.id.to_string(), pair.here);
                 found.copies.insert(copy.to_string());

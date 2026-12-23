@@ -333,6 +333,14 @@ fn two_of_the_phone_s_are_two_here_by_what_the_account_calls_them() {
         assert_eq!(cable(&mut library, &sent, &[]), (0, 2));
         assert_eq!((titles_of(&library, was).len(), titles_of(&library, night).len()), (2, 3));
     }
+    // Brought in by cable before the computer signed in, and another by then: that one is no playlist of the phone's any more.
+    let mut library = Library::open_in_memory().unwrap();
+    cable(&mut library, &[list(m1, "Night drive", &["Here"])], &[]);
+    let night = from_account(&mut library, None, M1, "Night drive", songs);
+    for more in [1, 0] {
+        assert_eq!(import(&mut library, &[list(m1, "Night drive", &["Alpha", "Beta", "New"])]), (0, more));
+    }
+    assert_eq!((library.playlists().unwrap().len(), titles_of(&library, night).len()), (2, 3));
 }
 
 #[test]
