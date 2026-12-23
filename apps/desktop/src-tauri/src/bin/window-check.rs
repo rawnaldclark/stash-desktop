@@ -11,6 +11,9 @@
 mod sign_in;
 #[path = "../verify.rs"]
 mod verify;
+#[allow(dead_code)]
+#[path = "../windows.rs"]
+mod windows;
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -265,7 +268,14 @@ fn store(app: &AppHandle) {
         ("SAPISID", "made-up", ".youtube.com"),
         ("LOGIN_INFO", "made-up", ".youtube.com"),
         ("PREF", "made-up", "music.youtube.com"),
-    ] {
+        // Put in like this, a cookie loses the dot of its domain, and everywhere but on a Mac it is then youtube.com's
+        // alone. (Set by YouTube itself, it keeps it: see the check of the cookies.)
+        ("SAPISID", "made-up", "music.youtube.com"),
+        ("LOGIN_INFO", "made-up", "music.youtube.com"),
+    ]
+    .into_iter()
+    .take(if cfg!(target_os = "macos") { 5 } else { 7 })
+    {
         let cookie = Cookie::build((name, value))
             .domain(domain)
             .path("/")
@@ -363,6 +373,23 @@ fn store(app: &AppHandle) {
 // ----- The pages the check window opens, signed out -----
 
 fn pages(app: &AppHandle) {
+    // Google's sign-in as Stash opens it: whether the page comes, and what it asks for. Nothing is typed into it.
+    let shell = sign_in::shell(app.clone(), folder("youtube-sign-in"));
+    shell(Box::new(|_| ()));
+    if let Some(window) = app.get_webview_window(sign_in::LABEL) {
+        loaded(&window);
+        std::thread::sleep(Duration::from_secs(8));
+        say!(
+            "Google: {} | as {}",
+            ask(
+                &window,
+                "`${document.title} | ${location.host}${location.pathname} | asks for: ${[...document.querySelectorAll('input')].filter((i) => i.type !== 'hidden').map((i) => i.type).join(',')} | says it may not be secure: ${/may not be secure/i.test(document.body.innerText)}`"
+            ),
+            ask(&window, "navigator.userAgent")
+        );
+        let _ = window.destroy();
+        std::thread::sleep(Duration::from_secs(2));
+    }
     for (what, url, js) in [
         (
             "Dropbox",
@@ -410,17 +437,26 @@ const HIDDEN: Duration = Duration::from_secs(9 * 60 + 30);
 
 fn timer(app: &AppHandle, more: &str) {
     let (port, asked) = server();
-    let polls = more == "polls";
-    let main = main_window(
-        app,
-        &format!("window.__PORT__ = {port}; window.__TIMER__ = true; window.__POLLS__ = {polls};"),
-    );
+    let polls = more == "polls" || more == "mini";
+    let script =
+        format!("window.__PORT__ = {port}; window.__TIMER__ = true; window.__POLLS__ = {polls};");
+    let main = main_window(app, &script);
+    app.manage(windows::PageScript(script));
     std::thread::sleep(Duration::from_secs(10));
     say!("in sight for 10 s: {}", ask(&main, "report(0, Date.now())"));
     let from = ask(&main, "Date.now()");
     let hidden = Instant::now();
     if more == "minimized" {
         let _ = main.minimize();
+    } else if more == "mini" {
+        // Stash's own way to the mini player: it opens, and the full window goes.
+        windows::show(app, stashd::serve::View::Mini);
+        std::thread::sleep(Duration::from_secs(2));
+        say!(
+            "the mini player is there: {}; the full window is in sight: {:?}",
+            app.get_webview_window(windows::MINI).is_some(),
+            main.is_visible()
+        );
     } else {
         let _ = main.hide();
     }
@@ -462,7 +498,17 @@ fn timer(app: &AppHandle, more: &str) {
             polled.len()
         );
     }
-    // Asked while still out of sight, then again back in sight: a page that slept answers with what it had.
+    if let Some(mini) = app.get_webview_window(windows::MINI) {
+        say!(
+            "the mini player's own page ({}): {}",
+            ask(&mini, "location.search + ' ' + document.visibilityState"),
+            ask(
+                &mini,
+                &format!("report({from} + 5000, {from} + {})", HIDDEN.as_millis())
+            )
+        );
+        let _ = mini.close();
+    }
     let _ = main.unminimize();
     let _ = main.show();
     std::thread::sleep(Duration::from_secs(1));
@@ -710,7 +756,7 @@ fn ffmpeg() {
     let on_path = std::env::split_paths(&path)
         .map(|dir| dir.join("ffmpeg"))
         .find(|file| file.is_file());
-    say!("on the PATH (before the fix): {on_path:?}");
+    say!("on the PATH (all that was looked in before the fix): {on_path:?}");
     let dir = folder("core");
     std::fs::create_dir_all(&dir).unwrap();
     let (core, _) = core(&dir);

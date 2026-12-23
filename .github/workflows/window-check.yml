@@ -58,15 +58,16 @@ jobs:
         run: |
           APP="$PWD/WindowCheck.app"; export OUT="$PWD/out"; mkdir -p "$OUT"
           # Opened as a listener opens an app (the system starts it, with the system's PATH), and waited for.
-          check() { open -n -W "$APP" --args "$1" "$2" "$OUT/$1-$2${3:+-$3}.txt" "${3:-}" || echo "$* did not open"; }
+          # The PATH the Dock gives: this shell's own has Homebrew's folders.
+          check() { open -n -W --env PATH=/usr/bin:/bin:/usr/sbin:/sbin "$APP" --args "$1" "$2" "$OUT/$1-$2${3:+-$3}.txt" "${3:-}" || echo "$* did not open"; }
           # Nine and a half minutes out of sight, each a program of its own, while the others run.
-          for how in old new; do for more in plain polls minimized; do check timer $how $more & done; done
+          for how in old new; do check timer $how polls & done
+          check timer new mini &
           for what in cookies store pictures pages; do for how in old new; do check $what $how; done; done
           screencapture -x "$OUT/screen-1.png" || true
           check ffmpeg new
           check bin new
-          check bin old &
-          sleep 25; screencapture -x "$OUT/screen-bin-old.png" || true
+          sleep 20; screencapture -x "$OUT/screen-2.png" || true
           wait
       - name: What they did
         if: ${{ !cancelled() }}
@@ -117,7 +118,7 @@ jobs:
           cat > "$RUNNER_TEMP/run.sh" <<'END'
           openbox > /dev/null 2>&1 &
           check() { target/debug/window-check "$1" "$2" "out/$1-$2${3:+-$3}.txt" "${3:-}" > /dev/null 2>> out/errors.log || echo "$* ended with $?"; }
-          for more in plain polls minimized; do check timer new $more & done
+          for more in polls mini; do check timer new $more & done
           for what in cookies store pictures pages; do check $what new; done
           import -window root out/screen-1.png
           check bin new
@@ -137,4 +138,38 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: window-check-linux
+          path: out/
+
+  # Nothing may have changed here: WebView2 with a folder of its own for each window, and pictures that name their page by Referer.
+  windows:
+    name: Windows (x86_64)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: The program
+        run: |
+          # The installer's libmpv is not needed here: a file in its place lets the program build.
+          mkdir -p third_party/mpv && : > third_party/mpv/libmpv-2.dll
+          cargo build -p stash-desktop --bin window-check
+      - name: What the windows do
+        timeout-minutes: 20
+        run: |
+          mkdir -p out
+          for what in cookies store pictures pages; do target/debug/window-check.exe $what new out/$what-new.txt > /dev/null 2>> out/errors.log || echo "$what ended with $?"; done
+          target/debug/window-check.exe store old out/store-old.txt > /dev/null 2>> out/errors.log || echo "store old ended with $?"
+      - name: What they did
+        if: ${{ !cancelled() }}
+        run: for f in out/*.txt; do echo "=== $(basename "$f" .txt)"; cat "$f"; echo; done; tail -40 out/errors.log
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: window-check-windows
           path: out/

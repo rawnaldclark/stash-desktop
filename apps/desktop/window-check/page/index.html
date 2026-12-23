@@ -12,7 +12,7 @@
 <p>Window check (never part of Stash)</p>
 <script>
 	// ----- a window out of sight: when its timers ran -----
-	const ticks = { second: [], quarter: [], late: [], asked: [] };
+	const ticks = { second: [], quarter: [], late: [], asked: [], song: [] };
 	// What the page was told it is.
 	const seen = [document.visibilityState];
 	document.addEventListener('visibilitychange', () => seen.push(document.visibilityState));
@@ -28,10 +28,19 @@
 		start();
 		// The page asks the core how the player is twice a second in a session.
 		if (window.__POLLS__) {
+			let next = Date.now() + 5000;
 			const ask = async () => {
 				await fetch(`http://127.0.0.1:${window.__PORT__}/poll`).catch(() => {});
 				ticks.asked.push(Date.now());
 				setTimeout(ask, 500);
+				// As the room says "this song, from then on" (follow.ts): a timer set when something came over the network, not from
+				// another timer.
+				if (Date.now() >= next) {
+					const ahead = 700 + Math.random() * 2000;
+					const at = Date.now() + ahead;
+					next = at + 4000;
+					setTimeout(() => ticks.song.push([at, Date.now() - at]), ahead);
+				}
 			};
 			ask();
 		}
@@ -47,12 +56,16 @@
 			if (from) for (let m = from; m < to; m += 60000) minutes.push(within.filter((t) => t >= m && t < m + 60000).length);
 			return { times: within.length, longest_gap_s: +(longest / 1000).toFixed(1), by_minute: minutes.join(' ') };
 		};
-		const late = ticks.late.filter(([at]) => at >= from && at < to).map(([, by]) => by).sort((a, b) => a - b);
+		const lateness = (list) => {
+			const late = list.filter(([at]) => at >= from && at < to).map(([, by]) => by).sort((a, b) => a - b);
+			return { times: late.length, middle: Math.round(late[late.length >> 1] ?? 0), most: Math.round(late[late.length - 1] ?? 0) };
+		};
 		return JSON.stringify({
 			every_second: of(ticks.second),
 			every_quarter: of(ticks.quarter),
 			asked_the_core: of(ticks.asked),
-			started_late_ms: { times: late.length, middle: Math.round(late[late.length >> 1] ?? 0), most: Math.round(late[late.length - 1] ?? 0) }
+			timer_from_a_timer_late_ms: lateness(ticks.late),
+			song_from_the_room_late_ms: lateness(ticks.song)
 		});
 	}
 
