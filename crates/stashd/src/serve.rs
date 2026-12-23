@@ -2227,7 +2227,7 @@ fn plays_here(item: &QueueItem, here: &std::collections::HashSet<i64>) -> bool {
 
 /// How Stash was set to run when it was first opened (the `mode` setting): `local` is the listener's own music files
 /// and nothing from the internet, `everything` is streaming and discovery too. Unset until they choose.
-const MODE_SETTING: &str = "mode";
+pub(crate) const MODE_SETTING: &str = "mode";
 fn mode(state: &State) -> Option<String> {
     state
         .library

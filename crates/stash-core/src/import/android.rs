@@ -45,8 +45,15 @@ impl Scratch {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("stash-import-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(unreadable)?;
+        let temp = std::env::temp_dir();
+        std::fs::create_dir_all(&temp).map_err(unreadable)?;
+        let dir = temp.join(format!("stash-import-{}-{nanos}", std::process::id()));
+        // On Linux every account can look into the temporary folder: this one is new, and only its owner's.
+        let mut new = std::fs::DirBuilder::new();
+        new.recursive(false);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+        new.create(&dir).map_err(unreadable)?;
         Ok(Self(dir))
     }
 
@@ -539,4 +546,16 @@ fn read_copy(
         }
     }
     Ok(incoming)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_phone_s_library_is_unpacked_where_only_the_listener_can_look() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = Scratch::new().unwrap();
+        assert_eq!(std::fs::metadata(&scratch.0).unwrap().permissions().mode() & 0o777, 0o700);
+    }
 }

@@ -322,6 +322,8 @@ impl Mornye {
     ) -> Result<Arc<Mornye>> {
         let seal = {
             let mut library = library.lock().unwrap();
+            // One the system's key store didn't answer for is an error, not none: with a new one in its place, everything the
+            // extensions keep would be lost.
             match library.setting(SEAL)?.filter(|hex| hex.len() == 64) {
                 Some(hex) => hex,
                 None => {
@@ -1060,6 +1062,8 @@ pub(crate) fn route(state: &State, request: &mut Request, path: &str) -> Result<
         return Ok(None);
     }
     let Some(mornye) = state.mornye() else {
+        // Not opened as the key store didn't answer: that is said, and what to do.
+        state.library.lock().unwrap().setting(SEAL)?;
         return Ok(Some(refuse(
             404,
             "Mornye extensions are not part of this core",

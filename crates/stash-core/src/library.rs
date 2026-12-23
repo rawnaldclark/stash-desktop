@@ -1002,8 +1002,9 @@ impl Library {
             .query_map([], |r| {
                 Ok(StoredAddon {
                     id: r.get(0)?,
-                    // One sealed on another computer reads as no link: the listener adds the add-on again.
-                    link: crate::logins::open(&r.get::<_, String>(1)?).unwrap_or_default(),
+                    // One sealed on another computer reads as no link: the listener adds the add-on again. So does one that
+                    // opens at the next start only: the add-on rests until then.
+                    link: crate::logins::open(&r.get::<_, String>(1)?).ok().flatten().unwrap_or_default(),
                     manifest: r.get(2)?,
                     enabled: r.get(3)?,
                 })
@@ -1045,7 +1046,7 @@ impl Library {
             .query_row("SELECT link FROM addons WHERE id = ?1 AND manifest = ?2", params![id, was_manifest], |r| r.get(0))
             .optional()?;
         // Compared as what it is: the same link is sealed differently each time.
-        if kept.and_then(|k| crate::logins::open(&k)).as_deref() != Some(was_link) {
+        if kept.and_then(|k| crate::logins::open(&k).ok().flatten()).as_deref() != Some(was_link) {
             return Ok(false);
         }
         let changed = tx.execute("UPDATE addons SET link = ?2, manifest = ?3 WHERE id = ?1", params![id, sealed, manifest])?;

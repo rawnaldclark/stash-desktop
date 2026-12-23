@@ -87,7 +87,7 @@ fn account_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Account>> {
         kind,
         name: r.get(2).unwrap_or_default(),
         email: r.get(3).unwrap_or_default(),
-        signed_in: r.get::<_, Option<String>>(4).unwrap_or_default().and_then(|t| crate::logins::open(&t)).is_some(),
+        signed_in: r.get::<_, Option<String>>(4).unwrap_or_default().and_then(|t| crate::logins::open(&t).ok().flatten()).is_some(),
         connected_at_ms: r.get(5).unwrap_or_default(),
     }))
 }
@@ -145,7 +145,9 @@ impl Library {
             .query_row([id], |r| r.get::<_, Option<String>>(0))
             .optional()?
             .flatten()
-            .and_then(|t| crate::logins::open(&t)))
+            .map(|t| crate::logins::open(&t))
+            .transpose()?
+            .flatten())
     }
 
     /// Keeps a signed-in account: one connected before is signed in again (its folders and songs stay).
