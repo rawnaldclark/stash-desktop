@@ -35,6 +35,16 @@ pub(super) fn number_and_time(p: &Playlist) -> Option<String> {
     Some(format!("{}-{}", number(&p.external_id)?, p.created_at_ms?))
 }
 
+/// Whether `made_at_ms` is when a playlist's id says it was made: one given here (`desk-<ms>-12`), or in the web player, which ends in
+/// the ms (in base 36). Any other time is one a phone gave it.
+pub(super) fn made_with_its_id(id: &str, made_at_ms: i64) -> bool {
+    let said = match id.strip_prefix("desk-") {
+        Some(rest) => rest.split('-').next().and_then(|ms| ms.parse().ok()),
+        None => id.len().checked_sub(8).and_then(|at| i64::from_str_radix(id.get(at..)?, 36).ok()),
+    };
+    said.is_some_and(|said: i64| said.abs_diff(made_at_ms) < 1_000)
+}
+
 /// Whether the two are one playlist's id, which a number never is. By cable a phone puts `custom_web_` before the id of a playlist
 /// it got from the web or from a computer's file, in its own file it doesn't.
 fn one_id(a: &str, b: &str) -> bool {

@@ -341,24 +341,27 @@ impl Merger<'_> {
         Ok(self.tx.prepare_cached("SELECT 1 FROM playlists WHERE follow_id = ?1")?.exists([follow_id])?)
     }
 
-    /// Playlist `id` is `theirs` of a phone's file: when the phone says it was made finds it from now on, however it has changed.
-    /// (Not when it was made before that: the phone got it from the account.) It goes by the phone's own id for it when all it had
-    /// was a phone's number, or when the phone keeps the list (`kept`), as that id says so; one made here keeps its id, which this
-    /// computer's files have.
+    /// Playlist `id` is `theirs` of a phone's: when the phone says it was made finds it from now on, however it has changed. Not when
+    /// it was made before that (the phone got it from the account), nor when it has another phone's id or time, by which that phone
+    /// finds it. It goes by the phone's own id for it when all it had was a phone's number, or when the phone keeps the list
+    /// (`kept`), as that id says so; one made here keeps its id, which this computer's files have.
     fn is_theirs(&self, id: i64, theirs: &Playlist, kept: bool) -> crate::Result<()> {
         let to = theirs.external_id.as_str();
         let number = |id: &str| same_playlist::number(id).is_some();
-        if !kept && !number(to) && !to.starts_with("custom_") {
+        let its_own = kept || to.starts_with("custom_");
+        if !self.phone_s && !its_own && !number(to) {
             return Ok(());
         }
-        self.tx
-            .prepare_cached("UPDATE playlists SET created_at_ms = COALESCE(MIN(created_at_ms, ?2), ?2, created_at_ms) WHERE id = ?1")?
-            .execute(params![id, theirs.created_at_ms])?;
-        let has: Option<String> = self
+        let (has, made): (Option<String>, Option<i64>) = self
             .tx
-            .prepare_cached("SELECT external_id FROM playlists WHERE id = ?1")?
-            .query_row([id], |r| r.get(0))?;
-        if number(to) || to.starts_with("custom_sync_") || !(kept || has.as_deref().is_none_or(number)) {
+            .prepare_cached("SELECT external_id, created_at_ms FROM playlists WHERE id = ?1")?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if has.as_deref().zip(made).is_none_or(|(has, made)| same_playlist::made_with_its_id(has, made)) {
+            self.tx
+                .prepare_cached("UPDATE playlists SET created_at_ms = COALESCE(MIN(created_at_ms, ?2), ?2, created_at_ms) WHERE id = ?1")?
+                .execute(params![id, theirs.created_at_ms])?;
+        }
+        if !its_own || number(to) || to.starts_with("custom_sync_") || !(kept || has.as_deref().is_none_or(number)) {
             return Ok(());
         }
         if has.as_deref() != Some(to) {
