@@ -286,7 +286,7 @@ fn a_playlist_mirrored_is_what_the_file_says_it_is_now() {
     let newer = serde_json::json!({
         "kind": "stash-web-library", "v": 1,
         "playlists": [
-            { "id": "app-2", "name": "Night drive (this week)", "items": [
+            { "id": "app-2", "name": "Night drive (this week)", "createdAt": 1_759_838_400_002i64, "items": [
                 { "title": "Nights", "artist": "Frank Ocean" },
                 { "title": "Ivy", "artist": "Frank Ocean" } ] },
             { "id": "spotify-37i9dQZF1E39vTG3GurFPW", "name": "Daily Mix 1", "items": [

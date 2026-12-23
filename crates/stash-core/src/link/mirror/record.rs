@@ -634,6 +634,13 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Whether playlist `id` came here through the account: another device put it there.
+    pub fn mirrored_from_another(&self, id: i64) -> Result<bool> {
+        let sql = "SELECT mirror_id FROM playlists p WHERE id = ?1 AND mirror_id IS NOT NULL AND NOT EXISTS
+                   (SELECT 1 FROM mirror_state s, json_each(s.value) given WHERE s.key = 'mine' AND given.value = p.mirror_id)";
+        Ok(self.conn.prepare_cached(sql)?.exists([id])?)
+    }
+
     /// Writes `r` in one transaction: only the rows that differ from `saved`, and the playlists' mirror ids as `r.map` says.
     pub fn mirror_save(&mut self, saved: &mut Saved, r: &Record) -> Result<()> {
         self.mirror_save_deleting(saved, r, None).map(|_| ())

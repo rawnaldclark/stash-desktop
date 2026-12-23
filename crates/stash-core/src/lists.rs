@@ -1242,8 +1242,7 @@ impl Library {
             .flatten())
     }
 
-    /// Makes an empty playlist, last in the list. Its id for other Stashes is made here, and stays until a phone turns out to
-    /// have the same playlist under an id of its own (`import::same_playlist`).
+    /// Makes an empty playlist, last in the list. Its id for other Stashes is made here and never changes.
     pub fn create_playlist(&mut self, name: &str, now_ms: i64) -> Result<i64> {
         let name = named(name)?;
         let tx = self.conn.transaction()?;

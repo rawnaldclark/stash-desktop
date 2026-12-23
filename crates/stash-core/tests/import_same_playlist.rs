@@ -51,6 +51,31 @@ fn import(library: &mut Library, playlists: &[Playlist]) -> (usize, usize) {
     (playlists_added, playlist_songs_added)
 }
 
+/// Takes these by cable, those with the ids `kept` kept by a service on the phone; the playlists made and how many are here now.
+fn cable(library: &mut Library, sent: &[Playlist], kept: &[&str]) -> (usize, usize) {
+    let kept: HashSet<String> = kept.iter().map(|id| id.to_string()).collect();
+    let made = library.import_mirroring(&file(sent), &kept, sent).unwrap().playlists_added;
+    (made, library.playlists().unwrap().len())
+}
+
+/// This computer's playlist `id` is in the account from here on, as `mirror_id`.
+fn to_account(library: &mut Library, id: i64, mirror_id: &str) {
+    let mut record = Record::new("s_space");
+    record.map = BTreeMap::from([(mirror_id.to_string(), id)]);
+    library.mirror_save(&mut Saved::default(), &record).unwrap();
+}
+
+/// The account's settings say that these playlists of it are copies another computer made of these lists of the phone's.
+fn copies(library: &mut Library, of: &[(&str, &str)]) {
+    let mut record = Record::new("s_space");
+    let mut config = MirrorConfig::off(Hlc(9, 0, "d_computercompute".into()));
+    config.ids = of.iter().map(|(mid, _)| mid.to_string()).collect();
+    config.from = of.iter().map(|(mid, list)| (mid.to_string(), list.to_string())).collect::<BTreeMap<_, _>>();
+    record.config = Some(config);
+    record.map = library.mirror_ids().unwrap();
+    library.mirror_save(&mut Saved::default(), &record).unwrap();
+}
+
 /// Every playlist here, in order: its name and its songs.
 fn lists(library: &Library) -> Vec<(String, Vec<String>)> {
     let rows = library.playlists().unwrap();
@@ -68,8 +93,8 @@ fn external_id(library: &Library, id: i64) -> String {
 #[test]
 fn whoever_signed_in_first_gets_no_playlist_twice_by_file_or_by_cable_in_either_order() {
     let night: &[&str] = &["Alpha", "Beta", "Gamma"];
-    let by_file = [list("app-1", "Night drive", night), list("app-2", "gym", &["Delta"]), list("app-3", "New", &[])];
-    let by_cable = [list("custom_1", "Night drive", night), list("custom_2", "Gym", &["Delta"]), list("custom_3", "New", &[])];
+    let sent = |ids: [&str; 3]| [("Night drive", night), ("gym", &["Delta"]), ("New", &[])].iter().zip(ids).zip(NOW..).map(|(((name, songs), id), at)| made(at, list(id, name, songs))).collect::<Vec<_>>();
+    let (by_file, by_cable) = (sent(["app-1", "app-2", "app-3"]), sent(["custom_1", "custom_2", "custom_3"]));
     for order in [[&by_file, &by_cable, &by_file, &by_cable], [&by_cable, &by_file, &by_cable, &by_file]] {
         let mut library = Library::open_in_memory().unwrap();
         let first = from_account(&mut library, None, M1, "Night drive", night);
@@ -81,13 +106,14 @@ fn whoever_signed_in_first_gets_no_playlist_twice_by_file_or_by_cable_in_either_
             assert_eq!(import(&mut library, send), (0, 0));
         }
         assert_eq!(lists(&library), before);
-        // It goes by the cable's id, the same in every send; never by a number.
-        assert_eq!(external_id(&library, first), "custom_1");
+        // It keeps the id that this computer's own files have for it, and the account's.
+        assert!(external_id(&library, first).starts_with("desk-"));
         assert_eq!(library.mirror_ids().unwrap()[M1], first);
-        // Signed out, the cable still knows it, however it has changed; the file does while it is the same.
+        // Signed out, both still know it by when it was made: with every song another, and by another name.
         library.mirror_clear(&mut Saved::default()).unwrap();
-        assert_eq!(import(&mut library, &by_file), (0, 0));
-        assert_eq!(import(&mut library, &[list("custom_1", "Nights", &["Alpha", "One", "Two", "Three"])]), (0, 3));
+        for (id, name, songs, more) in [("app-1", "Night drive", ["One", "Two", "Three", "Four"], 4), ("custom_1", "Nights", ["One", "Two", "Three", "Alpha"], 0)] {
+            assert_eq!(import(&mut library, &[made(NOW, list(id, name, &songs))]), (0, more));
+        }
     }
 }
 
@@ -105,6 +131,12 @@ fn a_playlist_that_changed_meanwhile_is_still_the_account_s_and_another_of_its_n
     assert_eq!(import(&mut library, &sent), (2, 1));
     assert_eq!(titles_of(&library, night), ["Alpha", "Beta", "Gamma", "Delta"]);
     assert_eq!((titles_of(&library, chill), titles_of(&library, own)), (vec!["Eta".to_string()], Vec::new()));
+    // A short one that only grew: by cable, which says which lists a service keeps. A file's may be a service's of that name.
+    for (id, made_now) in [("custom_2", 0), ("app-2", 1)] {
+        let mut library = Library::open_in_memory().unwrap();
+        from_account(&mut library, None, M2, "Chill", &["Eta"]);
+        assert_eq!(import(&mut library, &[list(id, "Chill", &["Eta", "Iota", "Kappa"])]).0, made_now);
+    }
 }
 
 #[test]
@@ -174,20 +206,178 @@ fn another_phone_s_numbers_never_mix_two_playlists() {
 }
 
 #[test]
-fn a_number_is_the_same_playlist_with_when_it_was_made_or_its_name_or_half_the_songs() {
+fn a_number_is_the_same_playlist_with_when_it_was_made_or_with_its_name_and_half_its_songs() {
     let mut library = Library::open_in_memory().unwrap();
-    let ab: &[&str] = &["Alpha", "Beta"];
-    assert_eq!(import(&mut library, &[list("app-1", "Gym", ab), made(NOW, list("app-2", "Discover Weekly", ab))]), (2, 0));
-    let weekly = library.playlists().unwrap()[1].id;
-    // Renamed on the phone, with as many new songs; the same name with every song another.
-    assert_eq!(import(&mut library, &[list("app-1", "Morning run", &["Alpha", "Beta", "One", "Two"])]), (0, 2));
-    assert_eq!(import(&mut library, &[list("app-1", "gym!", &["Three"])]), (0, 1));
-    // Renamed here in a clash of names, and every song another since: by when it was made.
-    from_account(&mut library, Some(weekly), M1, "Discover Weekly (computer)", ab);
-    assert_eq!(import(&mut library, &[made(NOW, list("app-2", "Discover Weekly", &["Four", "Five"]))]), (0, 2));
-    // None of the three: another playlist.
-    assert_eq!(import(&mut library, &[made(NOW, list("app-1", "Sleep", &["Alpha", "Six", "Seven"]))]), (1, 0));
-    assert_eq!(library.playlists().unwrap().len(), 3);
+    let all: Vec<String> = (0..60).map(|n| format!("Song {n}")).collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).collect();
+    let mix = Playlist { follow_id: Some("abcd1234".into()), follow_version: Some(1), ..list("app-4", "Shared", &["A", "B"]) };
+    let sent = [list("app-1", "Gym", &["A", "B"]), list("app-2", "Discover Weekly", &["A", "B"]), list("app-3", "Everything", &all), mix];
+    assert_eq!(import(&mut library, &sent.map(|p| made(NOW, p))), (4, 0));
+    let ids: Vec<i64> = library.playlists().unwrap().iter().map(|p| p.id).collect();
+    // Renamed on the phone, and most songs others; renamed here in a clash of names, and every song another.
+    from_account(&mut library, Some(ids[1]), M1, "Discover Weekly (computer)", &["A", "B"]);
+    let sent = [list("app-1", "Morning run", &["A", "One", "Two"]), list("app-2", "Discover Weekly", &["Three"])];
+    assert_eq!(import(&mut library, &sent.map(|p| made(NOW, p))), (0, 3));
+    // A playlist that the phone doesn't know the date of has another in every file.
+    assert_eq!(import(&mut library, &[made(NOW + 1, list("app-1", "gym!", &["A", "B", "Four", "Five"]))]), (0, 2));
+    // Another phone's: a small one that is in the big one with its number, one of a mix's number, one of a name with other songs.
+    let sent = [list("app-3", "Run", &["Song 1", "Song 2", "Six"]), list("app-4", "Mine", &["A", "Six"]), list("app-1", "Gym", &["Six"])];
+    let sent = sent.map(|p| made(NOW + 2, p));
+    for made_now in [3, 0] {
+        assert_eq!(import(&mut library, &sent), (made_now, 0));
+    }
+    let songs: Vec<usize> = ids.iter().map(|id| titles_of(&library, *id).len()).collect();
+    assert_eq!(songs, [6, 3, 60, 2]);
+}
+
+#[test]
+fn a_playlist_that_changed_between_the_file_and_the_cable_is_one() {
+    let weekly = "spotify-37i9dQZEVXcJZyENOWUFo7";
+    let (before, after): (&[&str], &[&str]) = (&["Alpha", "Beta"], &["Alpha", "Gamma", "Delta"]);
+    // With no account: the phone's own, and one it keeps from Spotify, which its file calls by a number too. Each way by each.
+    for (first, then) in [(("app-1", "app-2"), ("custom_1", weekly)), (("custom_1", weekly), ("app-1", "app-2"))] {
+        let mut library = Library::open_in_memory().unwrap();
+        let sent = |(own, kept): (&str, &str), songs| [made(NOW, list(own, "Gym", songs)), made(NOW + 5, list(kept, "Weekly", songs))];
+        assert_eq!(cable(&mut library, &sent(first, before), &[weekly]), (2, 2));
+        let ids: Vec<i64> = library.playlists().unwrap().iter().map(|p| p.id).collect();
+        assert_eq!(cable(&mut library, &sent(then, after), &[weekly]), (0, 2));
+        assert_eq!(titles_of(&library, ids[0]), ["Alpha", "Beta", "Gamma", "Delta"], "the listener's own only gains");
+        assert_eq!((external_id(&library, ids[0]), external_id(&library, ids[1])), ("custom_1".into(), weekly.into()));
+        // The cable makes the other what the phone has.
+        assert_eq!(cable(&mut library, &sent(("custom_1", weekly), after), &[weekly]), (0, 2));
+        assert_eq!(titles_of(&library, ids[1]), after);
+    }
+    // One that a file brought and the listener changed here since is theirs: the phone's comes beside it.
+    let mut library = Library::open_in_memory().unwrap();
+    let mut by_file = made(NOW, list("app-2", "Weekly", before));
+    by_file.updated_at_ms = by_file.created_at_ms;
+    import(&mut library, &[by_file.clone()]);
+    let mine = library.playlists().unwrap()[0].id;
+    library.remove_from_playlist(mine, 0, NOW + 100).unwrap();
+    let by_cable = Playlist { external_id: weekly.into(), ..by_file };
+    for made_now in [1, 0] {
+        assert_eq!(cable(&mut library, &[by_cable.clone()], &[weekly]), (made_now, 2));
+    }
+    assert_eq!(titles_of(&library, mine), ["Beta"]);
+}
+
+#[test]
+fn a_playlist_found_once_is_found_however_it_changes_since() {
+    // Its number is another playlist's here; it came from the account; it goes by the account's id and both signed out since.
+    let songs: &[&str] = &["Alpha", "Beta"];
+    let night = |id: &str, songs| [made(NOW + 7, list(id, "Night drive", songs))];
+    for (n, ids) in [["app-1", "custom_1"], ["custom_1", "app-1"], ["custom_sync_m_AAAAAAAAAAAAAAAA", "custom_1"], ["app-1", "app-1"]].iter().enumerate() {
+        let mut library = Library::open_in_memory().unwrap();
+        import(&mut library, &[made(NOW, list("app-1", "Focus", &["Zeta"]))]);
+        if n > 0 {
+            from_account(&mut library, None, M1, "Night drive", songs);
+        }
+        cable(&mut library, &night(ids[0], songs), &[]);
+        library.mirror_clear(&mut Saved::default()).unwrap();
+        cable(&mut library, &night(ids[1], songs), &[]);
+        assert_eq!(cable(&mut library, &night(ids[1], &["Alpha", "One", "Two", "Three"]), &[]), (0, 2), "{ids:?}");
+    }
+    // Made here, brought into the phone from this computer's file, which gives it back under another id by cable.
+    let mut library = Library::open_in_memory().unwrap();
+    let mine = library.create_playlist("Made here", NOW).unwrap();
+    let id = external_id(&library, mine);
+    assert_eq!(cable(&mut library, &[list(&format!("custom_web_{id}"), "Made here", songs)], &[]), (0, 1));
+    assert_eq!(external_id(&library, mine), id);
+    // But a number is another phone's playlist also when it came from the web's file.
+    import(&mut library, &[made(NOW, list("app-1", "Focus", &["Zeta"]))]);
+    for made_now in [1, 0] {
+        assert_eq!(cable(&mut library, &[list("custom_web_app-1", "Sleep", songs)], &[]), (made_now, 3));
+    }
+}
+
+#[test]
+fn an_old_file_is_no_other_playlist_of_the_account_s() {
+    let mut library = Library::open_in_memory().unwrap();
+    let gym = from_account(&mut library, None, M1, "Gym", &["Alpha", "Beta", "Gamma", "Delta", "Epsilon"]);
+    let before = lists(&library);
+    assert_eq!(import(&mut library, &[made(NOW, list("app-1", "Gym", &["Beta"]))]), (0, 0));
+    assert_eq!(lists(&library), before);
+    // The next one is found by when it was made.
+    assert_eq!(import(&mut library, &[made(NOW, list("app-1", "Gym", &["Beta", "One", "Two"]))]), (0, 2));
+    assert_eq!(titles_of(&library, gym).len(), 7);
+}
+
+#[test]
+fn two_of_the_phone_s_are_two_here_by_what_the_account_calls_them() {
+    let (m1, m2) = ("custom_sync_m_AAAAAAAAAAAAAAAA", "custom_sync_m_BBBBBBBBBBBBBBBB");
+    let songs: &[&str] = &["Alpha", "Beta"];
+    // As beta 3 left it by cable: the phone's playlist, renamed here in a clash of names, still goes by the phone's id for it.
+    let mut library = Library::open_in_memory().unwrap();
+    import(&mut library, &[made(NOW, list("custom_1", "Night drive", songs))]);
+    let copy = library.playlists().unwrap()[0].id;
+    from_account(&mut library, Some(copy), M2, "Night drive (computer)", songs);
+    let night = from_account(&mut library, None, M1, "Night drive", songs);
+    let sent = |name: &str, songs| [made(NOW, list("custom_1", name, songs)), made(NOW + 9, list(m2, "Night drive (computer)", &["Alpha", "Beta"]))];
+    assert_eq!(cable(&mut library, &sent("Night drive", &["Alpha", "Beta", "New"]), &[]), (0, 2));
+    assert_eq!((titles_of(&library, copy).len(), titles_of(&library, night).len()), (2, 3));
+    // Renamed on the phone; then with every song another too, which nothing here is: one more, once.
+    assert_eq!(cable(&mut library, &sent("Morning", &["Alpha", "Beta", "New", "One"]), &[]), (0, 2));
+    assert_eq!(titles_of(&library, night).len(), 4);
+    for made_now in [1, 0] {
+        assert_eq!(cable(&mut library, &sent("Evening", &["Two"]), &[]), (made_now, 3));
+    }
+    // The computer signed out and in again, and changed it between: the account's came in beside it.
+    let mut library = Library::open_in_memory().unwrap();
+    let was = from_account(&mut library, None, M1, "Night drive", songs);
+    cable(&mut library, &[made(NOW, list(m1, "Night drive", songs))], &[]);
+    library.mirror_clear(&mut Saved::default()).unwrap();
+    from_account(&mut library, Some(was), M2, "Night drive (computer)", &["Alpha", "Here"]);
+    let night = from_account(&mut library, None, M1, "Night drive", songs);
+    let sent = [made(NOW, list(m1, "Night drive", &["Alpha", "Beta", "New"])), made(NOW + 9, list(m2, "Night drive (computer)", &["Alpha", "Here"]))];
+    for _ in 0..2 {
+        assert_eq!(cable(&mut library, &sent, &[]), (0, 2));
+        assert_eq!((titles_of(&library, was).len(), titles_of(&library, night).len()), (2, 3));
+    }
+}
+
+#[test]
+fn the_listener_s_own_playlist_is_no_copy_of_a_service_s_list() {
+    let (road, theirs, now): (&str, &[&str], &[&str]) = ("spotify-37i9dQZEVXcJZyENOWUFo7", &["Alpha", "Beta", "Gamma"], &["New"]);
+    // The copy is another computer's, here through the account, or this one's.
+    for from_another in [true, false] {
+        let mut library = Library::open_in_memory().unwrap();
+        if from_another {
+            from_account(&mut library, None, M1, "Road trip", theirs);
+            copies(&mut library, &[(M1, road)]);
+        } else {
+            cable(&mut library, &[made(NOW, list(road, "Road trip", theirs))], &[road]);
+        }
+        // The phone's own of that name, with the same songs, sent while it had no Spotify; made at one time when Stash was updated.
+        assert_eq!(cable(&mut library, &[made(NOW, list("custom_7", "Road trip", theirs))], &[]), (1, 2));
+        assert_eq!(cable(&mut library, &[made(NOW, list(road, "Road trip", now))], &[road]), (0, 2));
+        assert_eq!(lists(&library), [("Road trip", now), ("Road trip", theirs)].map(|(n, t)| (n.to_string(), t.iter().map(|t| t.to_string()).collect())));
+    }
+    // A mix that goes by a number, as another phone's playlist here does.
+    let mut library = Library::open_in_memory().unwrap();
+    import(&mut library, &[made(NOW, list("app-9", "Everything", theirs))]);
+    for (made_now, songs) in [(1, theirs), (0, now), (0, now)] {
+        assert_eq!(cable(&mut library, &[made(NOW + 1, list("app-9", "Stash Mix", songs))], &["app-9"]), (made_now, 2));
+    }
+    assert_eq!(lists(&library)[1].1, now);
+    assert_eq!(lists(&library)[0].1, theirs);
+}
+
+#[test]
+fn a_list_that_came_back_to_the_phone_as_a_copy_is_one_here() {
+    // A file brought the list of a service, the computer put it in the account, and the phone got it from there beside its own.
+    let (weekly, copy): (&str, &str) = ("spotify-37i9dQZEVXcJZyENOWUFo7", "custom_sync_m_AAAAAAAAAAAAAAAA");
+    let mut library = Library::open_in_memory().unwrap();
+    import(&mut library, &[made(NOW, list("app-5", "Weekly", &["Alpha", "Beta"]))]);
+    let here = library.playlists().unwrap()[0].id;
+    to_account(&mut library, here, M1);
+    // By file again, twice there: no third. By cable, the list has other songs by now.
+    let sent = [made(NOW, list("app-5", "Weekly", &["Alpha", "Beta"])), made(NOW + 40, list("app-9", "Weekly", &["Alpha", "Beta"]))];
+    assert_eq!(import(&mut library, &sent), (0, 0));
+    let sent = [made(NOW, list(weekly, "Weekly", &["Gamma"])), made(NOW + 40, list(copy, "Weekly", &["Alpha", "Beta"]))];
+    for sent in [[sent[0].clone(), sent[1].clone()], [sent[1].clone(), sent[0].clone()]] {
+        assert_eq!(cable(&mut library, &sent, &[weekly]), (0, 1));
+        assert_eq!((titles_of(&library, here), external_id(&library, here)), (vec!["Gamma".to_string()], weekly.to_string()));
+    }
 }
 
 #[test]
@@ -231,6 +421,9 @@ fn two_names_of_symbols_only_are_two_names() {
     assert_eq!(import(&mut library, &sent), (0, 0));
     assert_eq!(lists(&library).iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["🌙", "🖤"]);
     assert_eq!(titles_of(&library, moon), ["Alpha"]);
+    // A file's reader takes the joiner out of one.
+    from_account(&mut library, None, M2, "👩\u{200d}💻", &["Beta"]);
+    assert_eq!(import(&mut library, &[list("app-3", "👩 💻", &["Beta"])]), (0, 0));
 }
 
 #[test]
@@ -238,13 +431,7 @@ fn a_list_the_phone_keeps_is_the_copy_another_computer_made_of_it() {
     let mut library = Library::open_in_memory().unwrap();
     let weekly = "spotify-37i9dQZEVXcJZyENOWUFo7";
     let copy = from_account(&mut library, None, M1, "Discover Weekly", &["Alpha", "Beta"]);
-    let mut record = Record::new("s_space");
-    let mut config = MirrorConfig::off(Hlc(9, 0, "d_computercompute".into()));
-    config.ids = vec![M1.into()];
-    config.from = BTreeMap::from([(M1.to_string(), weekly.to_string())]);
-    record.config = Some(config);
-    record.map = library.mirror_ids().unwrap();
-    library.mirror_save(&mut Saved::default(), &record).unwrap();
+    copies(&mut library, &[(M1, weekly)]);
 
     let kept: HashSet<String> = [weekly.to_string()].into();
     let sent = [list(weekly, "Discover Weekly", &["Gamma", "Delta"])];
@@ -261,22 +448,25 @@ fn a_playlist_coming_in_with_only_some_songs_or_beside_one_left_out_is_still_the
     let all: &[&str] = &["Alpha", "Beta", "Gamma", "Delta", "Epsilon"];
     let gym = from_account(&mut library, None, M1, "Gym", all);
     let most = from_account(&mut library, None, M2, "Gym", &all[..4]);
-    let whole = [list("custom_1", "Gym", all), list("custom_2", "Gym", &all[..4])];
+    let whole = [made(NOW, list("custom_1", "Gym", all)), made(NOW + 1, list("custom_2", "Gym", &all[..4]))];
     // The second one only, and of its songs the one that is downloaded.
-    let some = file(&[list("custom_2", "Gym", &all[..1])]);
+    let some = file(&[made(NOW + 1, list("custom_2", "Gym", &all[..1]))]);
     let summary = library.import_mirroring(&some, &HashSet::new(), &whole).unwrap();
     assert_eq!((summary.playlists_added, summary.playlist_songs_added), (0, 0));
-    assert_eq!(external_id(&library, most), "custom_2");
-    assert!(external_id(&library, gym).starts_with("desk-"));
+    // And the next time it is that one.
+    library.mirror_clear(&mut Saved::default()).unwrap();
+    assert_eq!(import(&mut library, &[made(NOW + 1, list("custom_2", "Gym", &["One", "Two"]))]), (0, 2));
+    assert_eq!((titles_of(&library, gym).len(), titles_of(&library, most).len()), (5, 6));
 }
 
 #[test]
 fn a_file_this_computer_wrote_before_finds_its_playlists_after_the_phone_s_came_in() {
     let mut library = Library::open_in_memory().unwrap();
-    from_account(&mut library, None, M1, "Night drive", &["Alpha", "Beta"]);
+    let night = from_account(&mut library, None, M1, "Night drive", &["Alpha", "Beta"]);
     let mine = library.create_playlist("Made here", NOW).unwrap();
     let written = library.export(NOW, "test").unwrap().to_string();
     assert_eq!(import(&mut library, &[list("custom_1", "Night drive", &["Alpha", "Beta"])]), (0, 0));
+    library.rename_playlist(night, "Morning", NOW).unwrap();
     let back = web_library::read(written.as_bytes(), NOW).unwrap();
     assert_eq!(library.import(&back).unwrap().playlists_added, 0);
     // Nor does another computer's file take this one's ids.

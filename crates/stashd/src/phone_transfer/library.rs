@@ -454,9 +454,9 @@ pub(super) fn for_take(
 /// every playlist not left out (one the phone gained since comes in). Likes and its own playlists only gain; a
 /// playlist synced from a service, or a Stash Mix, is made what the phone has it as now (their songs change), here
 /// already or not. With `only_here`, of each only the songs coming in now as files or files here already; a playlist
-/// left with none of its songs is not made (but one made what the phone has, here already, is emptied). Then the send
-/// is marked as brought in, so another try at it does not bring it in again. Trouble in the library here as
-/// [`in_library`] says it.
+/// left with none of its songs is not made (but one made what the phone has, here already, is emptied), and one made what
+/// the phone has that is another computer's copy here, through the account, stays whole. Then the send is marked as
+/// brought in, so another try at it does not bring it in again. Trouble in the library here as [`in_library`] says it.
 pub(super) fn bring_in(
     ctx: &Ctx,
     phone: &str,
@@ -475,8 +475,12 @@ pub(super) fn bring_in(
             .map(as_song)
             .collect();
         let downloaded = Downloaded::of(ctx.library, &Coming::of(&coming), songs_in(&incoming));
-        let here = ctx.library.lock().unwrap().playlists_here(&from.library.playlists, &mirrored).unwrap_or_default();
-        only_downloaded(&mut incoming, &downloaded, |id| mirrored.contains(id) && here.contains_key(id));
+        let library = ctx.library.lock().unwrap();
+        let mut here = library.playlists_here(&from.library.playlists, &mirrored).unwrap_or_default();
+        here.retain(|id, _| mirrored.contains(id));
+        let another_s = |id: &str| here.get(id).is_some_and(|id| library.mirrored_from_another(*id).unwrap_or(false));
+        incoming.playlists.retain(|p| !another_s(&p.external_id));
+        only_downloaded(&mut incoming, &downloaded, |id| here.contains_key(id));
     }
     let summary =
         in_library(ctx.library, |library| library.import_mirroring(&incoming, &mirrored, &from.library.playlists))?;

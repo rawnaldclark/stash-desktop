@@ -2,36 +2,51 @@
 //!
 //! One playlist goes by several ids. The phone's library file calls it by its number there (`app-12`), which another phone,
 //! or the same one after Stash was installed again, gives to another playlist; by cable the phone sends it under an id of its
-//! own (`custom_…`); and one that came through the listener's Stash account has an id made here (`desk-…`), which no file
-//! names. Told apart by those ids alone, every playlist of someone who signed in before bringing the phone's library in would
-//! be there twice, on every device, and a second phone's file would pour its songs into whichever playlists have its numbers.
+//! own (`custom_…`, `spotify-…`); and one that came through the listener's Stash account has an id made here (`desk-…`), which
+//! the phone it was made on doesn't know. Told apart by those ids alone, every playlist of someone who signed in before bringing
+//! the phone's library in would be there twice, on every device, and a second phone's file would pour its songs into whichever
+//! playlists have its numbers.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 
 use super::Playlist;
 use crate::Result;
-use crate::identity::{fold, match_occurrences};
+use crate::identity::{clean_text, fold, match_occurrences};
 use crate::link::mirror::library::{phone_list, playlist_songs};
 use crate::link::mirror::record::copies_of_lists;
 use crate::link::mirror::song::MSong;
 
-/// Whether `id` is a phone's number for a playlist (`app-12`). Any other id is the same playlist's in every file.
-pub(super) fn is_number(id: &str) -> bool {
-    id.strip_prefix("app-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+/// The phone's number (`app-12`) in an id that is one, with when the playlist was made ([`number_and_time`]) or without. Any
+/// other id is one playlist's in every file.
+pub(super) fn number(id: &str) -> Option<&str> {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = id.strip_prefix("app-")?.split('-');
+    let n = parts.next().filter(|n| digits(n))?;
+    parts.all(digits).then(|| &id[.."app-".len() + n.len()])
 }
 
 /// The id a phone's playlist goes by when its number is another playlist's here: its number and when it was made. None when the
 /// file doesn't say when.
 pub(super) fn number_and_time(p: &Playlist) -> Option<String> {
-    p.created_at_ms.filter(|_| is_number(&p.external_id)).map(|made| format!("{}-{made}", p.external_id))
+    Some(format!("{}-{}", number(&p.external_id)?, p.created_at_ms?))
 }
 
-/// A playlist's name as two are compared: folded, or as written when nothing of it is a letter or a digit ("🖤" is not "🌙").
+/// Whether the two are one playlist's id, which a number never is. By cable a phone puts `custom_web_` before the id of a playlist
+/// it got from the web or from a computer's file, in its own file it doesn't.
+pub(super) fn one_id(a: &str, b: &str) -> bool {
+    let is_one = |a: &str, b: &str| a == b && number(a).is_none();
+    let before = |id: &'_ str| id.strip_prefix("custom_web_").unwrap_or(id).to_string();
+    is_one(a, b) || is_one(&before(a), &before(b))
+}
+
+/// A playlist's name as two are compared: folded, or as a file's reader writes it when nothing of it is a letter or a digit ("🖤" is
+/// not "🌙").
 fn name_key(name: &str) -> String {
     let folded = fold(name);
-    if folded.is_empty() { name.trim().to_string() } else { folded }
+    if folded.is_empty() { clean_text(name, 100) } else { folded }
 }
 
 /// A playlist here.
@@ -40,114 +55,173 @@ struct Here {
     /// Its name ([`name_key`]).
     name: String,
     external_id: Option<String>,
+    /// The account's id for it.
+    mirror_id: Option<String>,
+    follow_id: Option<String>,
     created_at_ms: Option<i64>,
-    /// The account has it too.
-    mirrored: bool,
+    updated_at_ms: Option<i64>,
     /// Its songs are its own: no shared mix, no smart playlist, not a source's list.
     plain: bool,
+    /// The list of a phone's it is a copy of, made here or by another computer of the account's (sync-v1 §5.2 `from`).
+    copy_of: Option<String>,
 }
 
-/// By the file's id for it, the playlist here that each of `theirs` is: all the file's playlists, with all their songs. One that
-/// is none of those here isn't in it.
-///
-/// - Its id says so, or the shared mix it follows. The phone calls a playlist it got from the account by its mirror id
-///   (`custom_sync_…`), and the account's settings name the copy another computer made of a list the phone keeps from a
-///   service (sync-v1 §5.2 `from`).
-/// - A number ([`is_number`]) says so only with when the playlist was made, or with its name, or with at least half of the
-///   file's songs in the playlist (the last two are the phone's own rule for its files).
-/// - The account's playlist of that name is it when at least half of all the songs of the two are in both: the file or the
-///   account may be the newer. One that is in no account, when their songs are the same.
-///
-/// A list the phone keeps from a service ([`phone_list`], or in `kept_there`) is never the listener's own by its name: its songs
-/// would take the place of theirs. The surest go together first, then the closest, each once: of two with one name each finds its
-/// own, and a library that has a playlist twice already ("Night drive" and "Night drive (computer)") gets no third.
-pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &HashSet<String>) -> Result<HashMap<String, i64>> {
-    let by = |column: &str, value: &str| -> Result<Option<i64>> {
-        let sql = format!("SELECT id FROM playlists WHERE {column} = ?1 ORDER BY id LIMIT 1");
-        Ok(conn.prepare_cached(&sql)?.query_row([value], |r| r.get(0)).optional()?)
-    };
-    let copies = copies_of_lists(conn)?;
-    let mut found: HashMap<String, i64> = HashMap::new();
-    let mut taken: HashSet<i64> = HashSet::new();
-    for p in theirs {
-        let id = p.external_id.as_str();
-        let mut here = match &p.follow_id {
-            Some(mix) => by("follow_id", mix)?,
-            None => None,
-        };
-        if here.is_none() && let Some(id) = number_and_time(p) {
-            here = by("external_id", &id)?;
-        } else if here.is_none() && !is_number(id) {
-            here = by("external_id", id)?;
-            let mirror_ids = id.strip_prefix("custom_sync_").into_iter();
-            for mirror_id in mirror_ids.chain(copies.iter().filter(|(_, list)| *list == id).map(|(mid, _)| mid.as_str())) {
-                if here.is_none() {
-                    here = by("mirror_id", mirror_id)?;
-                }
-            }
-        }
-        if let Some(here) = here {
-            found.insert(p.external_id.clone(), here);
-            taken.insert(here);
-        }
-    }
+/// What says that a playlist of a file is one here, the surest last.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum By {
+    /// Its name, or when it was made, with its songs.
+    Songs,
+    /// Its name and when it was made, to the millisecond: the phone writes the same time into its file and by cable.
+    Date,
+    /// The account's settings: this is another computer's copy of the list.
+    Copy,
+    /// Its id.
+    Id,
+    /// The account's id for it (`custom_sync_…`, as the phone calls a playlist it got from there), or the shared mix it follows.
+    Account,
+}
 
+/// A playlist of the file (`id`) that may be the one here (`here`).
+struct Pair<'p> {
+    by: By,
+    /// How much of all the songs of the two is in both: 1 when they are the same, 0 when it wasn't looked at.
+    alike: f64,
+    /// They have one name.
+    named: bool,
+    /// It is a list the phone keeps.
+    kept: bool,
+    id: &'p str,
+    here: i64,
+}
+
+/// Which playlists here a file's are ([`playlists`]).
+#[derive(Default)]
+pub(super) struct Found {
+    /// By the file's id for it, the playlist here that it is. One that is none of those here isn't in it.
+    pub here: HashMap<String, i64>,
+    /// Those that are there twice, by the ids of the copies: the other says what is in the playlist here.
+    pub copies: HashSet<String>,
+}
+
+/// The playlists here that `theirs` are: all the file's playlists, with all their songs.
+///
+/// The surest go together first ([`By`]), then the closest, each once: of two with one name each finds its own, and a library that
+/// has a playlist twice already ("Night drive" and "Night drive (computer)") gets no third.
+///
+/// - When it was made says so with its name or its number, or with at least half of all the songs of the two in both (renamed since).
+/// - The account's playlist of its name is it when half are in both too, or when one of the two has all songs of the other: either
+///   may be the newer. (Not when only the account's lacks some and the file has a number for it: that may be a service's list.)
+/// - Any other of its name is it with the same songs, or with its number and at least half of its songs.
+/// - The songs of a list the phone keeps (`kept_there`, [`phone_list`]) take the place of those here, so it is never one of the
+///   listener's own by its name and songs, nor one of theirs the copy of it. It is a playlist a file brought, which doesn't say
+///   what the phone keeps, by when it was made, unless that was changed here since.
+pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &HashSet<String>) -> Result<Found> {
+    let copies = copies_of_lists(conn)?;
     let all: Vec<Here> = conn
         .prepare(
-            "SELECT id, name, external_id, created_at_ms, mirror_id IS NOT NULL,
+            "SELECT id, name, external_id, mirror_id, follow_id, created_at_ms, updated_at_ms,
                     follow_id IS NULL AND rules IS NULL AND source_list IS NULL
              FROM playlists ORDER BY position, id",
         )?
         .query_map([], |r| {
+            let (external_id, mirror_id): (Option<String>, Option<String>) = (r.get(2)?, r.get(3)?);
+            let another_s = mirror_id.as_ref().and_then(|mid| copies.get(mid));
             Ok(Here {
                 id: r.get(0)?,
                 name: name_key(&r.get::<_, String>(1)?),
-                external_id: r.get(2)?,
-                created_at_ms: r.get(3)?,
-                mirrored: r.get(4)?,
-                plain: r.get(5)?,
+                copy_of: external_id.as_ref().filter(|id| phone_list(id)).or(another_s).cloned(),
+                external_id,
+                mirror_id,
+                follow_id: r.get(4)?,
+                created_at_ms: r.get(5)?,
+                updated_at_ms: r.get(6)?,
+                plain: r.get(7)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
-    // Whether it is sure (the number, when it was made and the name all say so), how alike the two are (1: the same songs), and
-    // whether they have one name.
-    type Pair<'p> = ((bool, f64, bool), &'p str, i64);
-    let mut pairs: Vec<Pair<'_>> = Vec::new();
+
+    let mut found = Found::default();
+    let mut taken: HashMap<i64, &str> = HashMap::new();
     let mut songs: HashMap<i64, Vec<MSong>> = HashMap::new();
-    for p in theirs.iter().filter(|p| !found.contains_key(&p.external_id)) {
-        let id = p.external_id.as_str();
-        let own = p.follow_id.is_none() && p.rules.is_none() && !phone_list(id) && !kept_there.contains(id);
-        let name = name_key(&p.name);
-        for here in all.iter().filter(|h| !taken.contains(&h.id)) {
-            let (named, numbered) = (here.name == name, here.external_id.as_deref() == Some(id));
-            if !numbered && !(named && own && here.plain) {
-                continue;
-            }
-            if !songs.contains_key(&here.id) {
-                songs.insert(here.id, playlist_songs(conn, here.id)?);
-            }
-            let held = &songs[&here.id];
-            let both = match_occurrences(held, &p.items).iter().flatten().count();
-            let either = held.len() + p.items.len() - both;
-            let made_then = numbered && p.created_at_ms.is_some() && here.created_at_ms == p.created_at_ms;
-            let is_it = if numbered {
-                made_then || named || (both > 0 && both * 2 >= p.items.len())
-            } else if here.mirrored {
-                both * 2 >= either
-            } else {
-                both == either
-            };
-            if is_it {
-                let alike = if either == 0 { 1.0 } else { both as f64 / either as f64 };
-                pairs.push(((made_then && named, alike, named), id, here.id));
+    // By what they are called first; the songs only of those that leaves.
+    for by_songs in [false, true] {
+        let mut pairs: Vec<Pair<'_>> = Vec::new();
+        for p in theirs.iter().filter(|p| !found.here.contains_key(&p.external_id)) {
+            let (id, name, its_number) = (p.external_id.as_str(), name_key(&p.name), number(&p.external_id));
+            let kept = phone_list(id) || kept_there.contains(id);
+            let own = !kept && p.follow_id.is_none() && p.rules.is_none();
+            for here in &all {
+                let named = here.name == name;
+                let number_here = here.external_id.as_deref().and_then(number);
+                let numbered = its_number.is_some() && number_here == its_number;
+                let made_then = p.created_at_ms.is_some() && here.created_at_ms == p.created_at_ms;
+                let may_be = here.plain
+                    && if kept {
+                        number_here.is_some() && here.updated_at_ms <= p.updated_at_ms
+                    } else {
+                        own && (its_number.is_some() || here.copy_of.is_none())
+                    };
+                let by = if (p.follow_id.is_some() && here.follow_id == p.follow_id)
+                    || (here.mirror_id.is_some() && here.mirror_id.as_deref() == id.strip_prefix("custom_sync_"))
+                {
+                    By::Account
+                } else if here.external_id.as_deref().is_some_and(|has| one_id(has, id)) || (kept && numbered && made_then) {
+                    By::Id
+                } else if kept && here.copy_of.as_deref() == Some(id) {
+                    By::Copy
+                } else if may_be && named && made_then {
+                    By::Date
+                } else if may_be && own && (named || made_then) {
+                    By::Songs
+                } else {
+                    continue;
+                };
+                if (by <= By::Date) != by_songs {
+                    continue;
+                }
+                let mut alike = 0.0;
+                if by_songs {
+                    let held = match songs.entry(here.id) {
+                        Entry::Occupied(read) => read.into_mut(),
+                        Entry::Vacant(unread) => unread.insert(playlist_songs(conn, here.id)?),
+                    };
+                    let both = match_occurrences(held, &p.items).iter().flatten().count();
+                    let either = held.len() + p.items.len() - both;
+                    let half = both > 0 && both * 2 >= either;
+                    let is_it = if made_then {
+                        named || numbered || half
+                    } else if here.mirror_id.is_some() && here.copy_of.is_none() {
+                        half || both == p.items.len() || (both == held.len() && its_number.is_none())
+                    } else {
+                        both == either || (numbered && both * 2 >= p.items.len())
+                    };
+                    if !is_it {
+                        continue;
+                    }
+                    alike = if either == 0 { 1.0 } else { both as f64 / either as f64 };
+                }
+                pairs.push(Pair { by, alike, named, kept, id, here: here.id });
             }
         }
-    }
-    // Stable: of equals, the file's first with the library's first.
-    pairs.sort_by(|(a, ..), (b, ..)| b.partial_cmp(a).expect("never NaN"));
-    for (_, id, here) in pairs {
-        if !found.contains_key(id) && taken.insert(here) {
-            found.insert(id.to_string(), here);
+        // Stable: of equals, the file's first with the library's first.
+        pairs.sort_by(|a, b| (b.by, b.alike, b.named).partial_cmp(&(a.by, a.alike, a.named)).expect("never NaN"));
+        for pair in &pairs {
+            if !found.here.contains_key(pair.id)
+                && let Entry::Vacant(free) = taken.entry(pair.here)
+            {
+                free.insert(pair.id);
+                found.here.insert(pair.id.to_string(), pair.here);
+            }
+        }
+        // The phone can have one twice: its own, and a computer's copy of it that came back through the account.
+        for pair in &pairs {
+            let first = taken[&pair.here];
+            let copy = if pair.kept { first } else { pair.id };
+            let twice = if pair.kept { first.starts_with("custom_sync_") } else { pair.by == By::Account || (pair.named && pair.alike == 1.0) };
+            if twice && !found.here.contains_key(pair.id) {
+                found.here.insert(pair.id.to_string(), pair.here);
+                found.copies.insert(copy.to_string());
+            }
         }
     }
     Ok(found)
