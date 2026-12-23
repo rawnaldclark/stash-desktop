@@ -48,8 +48,9 @@ pub(crate) const PLAIN_FILE: &str = "phone-link.json";
 /// Where a sealed file that doesn't open here is moved aside, `stash-sync.unreadable-<ms>.dat`: a new name each time, so no copy
 /// set aside earlier is ever replaced (nothing is destroyed; signing in again brings everything back).
 const UNREADABLE_PREFIX: &str = "stash-sync.unreadable";
-/// Where a sealed file is copied before a newer plain file (a build before accounts ran since) is sealed over it,
-/// `stash-sync.replaced-<ms>.dat`: what it kept (an account's keys among it) is never destroyed.
+/// Where a sealed file is copied before a newer plain file (a build before accounts ran since) is sealed over it, or a new
+/// sign-in where the key store didn't answer, `stash-sync.replaced-<ms>.dat`: what it kept (an account's keys among it) is
+/// never destroyed.
 const REPLACED_PREFIX: &str = "stash-sync.replaced";
 /// Attempts at a write that a rotation or a key walk can make stale.
 const ATTEMPTS: usize = 4;
@@ -325,6 +326,9 @@ pub(crate) struct Link {
     /// The kept file is there and couldn't be read (an error of the disk, not a seal that doesn't open here): it is left as it
     /// is and nothing is written over it until the core starts again.
     unread: AtomicBool,
+    /// It couldn't be read because the system's key store didn't answer. That can be so at every start (a keyring that is gone),
+    /// so one thing may still go over the file: the listener's own new sign-in or link.
+    unanswered: AtomicBool,
 }
 
 impl Default for Link {
@@ -349,6 +353,7 @@ impl Default for Link {
             ending_own: AtomicBool::new(false),
             read: AtomicBool::new(false),
             unread: AtomicBool::new(false),
+            unanswered: AtomicBool::new(false),
         }
     }
 }
@@ -380,10 +385,37 @@ fn ws_of(base: &str) -> String {
     base.trim_end_matches('/').replacen("https://", "wss://", 1).replacen("http://", "ws://", 1)
 }
 
-/// This computer's name, as the phone shows it.
+/// This computer's name, as the phone shows it. The system is asked once: the window reads it every few seconds.
 fn computer_name() -> String {
-    let host = std::env::var("COMPUTERNAME").unwrap_or_default();
-    if host.trim().is_empty() { "Stash on this computer".into() } else { format!("Stash on {}", host.trim()) }
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| stash_on(&system_name().unwrap_or_default())).clone()
+}
+
+/// What the system calls this computer: on a Mac the name its owner sees and gives it ("Ann's MacBook Air"), else its host name.
+fn system_name() -> Option<String> {
+    if cfg!(windows) {
+        std::env::var("COMPUTERNAME").ok()
+    } else if cfg!(target_os = "macos") {
+        let says = |program: &str, args: &[&str]| {
+            let mut command = std::process::Command::new(program);
+            command.args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            command.output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        says("/usr/sbin/scutil", &["--get", "ComputerName"]).or_else(|| says("/bin/hostname", &[]))
+    } else {
+        std::fs::read_to_string("/proc/sys/kernel/hostname").or_else(|_| std::fs::read_to_string("/etc/hostname")).ok()
+    }
+}
+
+/// "Stash on" and the computer's name: "this computer" where the system has none, or only the one every computer has.
+fn stash_on(host: &str) -> String {
+    const NAMELESS: &str = "Stash on this computer";
+    let host = plain_name(host);
+    let host = host.strip_suffix(".local").unwrap_or(&host);
+    if host.is_empty() || host.split('.').next().is_some_and(|h| h.eq_ignore_ascii_case("localhost")) {
+        return NAMELESS.into();
+    }
+    clean_name(&format!("Stash on {host}"), NAMELESS)
 }
 
 /// A name as a label holds it: plain, at most 60 characters, never empty.
@@ -398,8 +430,9 @@ impl Link {
     /// The sealed file first. With none, a link an earlier build kept in plain JSON is moved: sealed into the new file, and
     /// the plain one deleted only once that write succeeded. A sealed file that doesn't open on this computer means "not
     /// linked, not signed in": it is moved aside and the library is left as it is. A file that couldn't be read at all (the
-    /// disk, a lock) is neither: it stays where it is, and nothing is written over it until the next start. A plain file this
-    /// build can't read hides nothing: the sealed file is read as if it weren't there.
+    /// disk, a lock) is neither: it stays where it is, and nothing is written over it until the next start. Nor is one the
+    /// system's key store didn't answer for: it stays for the next start too, unless the listener signs in or links anew. A
+    /// plain file this build can't read hides nothing: the sealed file is read as if it weren't there.
     pub(crate) fn keep_in(&self, folder: PathBuf) {
         let file = folder.join(SEALED_FILE);
         let plain = folder.join(PLAIN_FILE);
@@ -468,6 +501,11 @@ impl Link {
                 eprintln!("link: {SEALED_FILE} doesn't open on this computer ({e}): not linked, not signed in");
                 aside();
             }
+            Err(stash_core::secrets::SecretsError::NoAnswer(e)) => {
+                eprintln!("link: the system's key store didn't answer ({e}): {SEALED_FILE} is left as it is until the next start");
+                self.unread.store(true, Ordering::SeqCst);
+                self.unanswered.store(true, Ordering::SeqCst);
+            }
             Err(stash_core::secrets::SecretsError::Io(e)) => {
                 eprintln!("link: {SEALED_FILE} couldn't be read ({:?}): left as it is, nothing is written over it until the next start", e.kind());
                 self.unread.store(true, Ordering::SeqCst);
@@ -493,17 +531,29 @@ impl Link {
         }
     }
 
-    /// Seals what is kept into the file: true when it was written. Never over a kept file that couldn't be read.
+    /// Seals what is kept into the file: true when it was written. Never over a kept file that couldn't be read, but for a new
+    /// sign-in or link (what is kept has a space then) where the key store didn't answer: the file is copied aside first.
     fn write_sealed(&self, kept: &Kept) -> bool {
         let Some(file) = self.file.get() else { return false };
         if self.unread.load(Ordering::SeqCst) {
-            eprintln!("link: {SEALED_FILE} couldn't be read as the core started: not written over");
-            return false;
+            if !self.unanswered.load(Ordering::SeqCst) || kept.space.is_none() {
+                eprintln!("link: {SEALED_FILE} couldn't be read as the core started: not written over");
+                return false;
+            }
+            if let Err(e) = std::fs::copy(file, aside_name(file.parent().unwrap_or(file), REPLACED_PREFIX, now_ms())) {
+                eprintln!("link: {SEALED_FILE} couldn't be set aside ({:?}): not written over", e.kind());
+                return false;
+            }
         }
         let Ok(text) = serde_json::to_vec(kept) else { return false };
         let text = zeroize::Zeroizing::new(text);
         match stash_core::secrets::write(file, &text) {
-            Ok(()) => true,
+            Ok(()) => {
+                // What the file holds is known again.
+                self.unread.store(false, Ordering::SeqCst);
+                self.unanswered.store(false, Ordering::SeqCst);
+                true
+            }
             Err(e) => {
                 eprintln!("link: what this computer keeps of the link wasn't written: {e}");
                 false
@@ -597,7 +647,13 @@ impl Link {
         if let Some(d) = self.inner().kept.device.clone() {
             return Ok(d);
         }
-        self.try_with_kept(|kept| kept.device.get_or_insert_with(|| Device::new(computer_name())).clone())
+        let made = |kept: &mut Kept| kept.device.get_or_insert_with(|| Device::new(computer_name())).clone();
+        if self.unanswered.load(Ordering::SeqCst) {
+            // The file the key store didn't answer for stays until there is a sign-in or a link to go over it (a wrong password
+            // makes none): the new device waits in memory, and is written with that.
+            return Ok(made(&mut self.inner().kept));
+        }
+        self.try_with_kept(made)
     }
 
     /// Keeps a newer space. A device signed out here is forgotten once a rotation landed past the epoch it was signed out at.
@@ -735,7 +791,8 @@ impl Link {
             "hasPhone": has_phone,
             "devices": inner.devices,
             "pair": inner.pair,
-            "problem": inner.problem,
+            // Not linked, as far as this run knows: why, and what to do.
+            "problem": inner.problem.as_deref().or(self.unanswered.load(Ordering::SeqCst).then_some(stash_core::secrets::NO_ANSWER)),
             "busy": inner.busy,
             "inAccount": self.accounts_on() && inner.kept.space.as_ref().is_some_and(|s| s.account.is_some()),
             "notice": notice.map(|n| n.0),
@@ -2246,6 +2303,24 @@ mod tests {
         assert!(said.starts_with("Data at line 1"), "{said}");
         let e = serde_json::from_slice::<Kept>(br#"{"device":{"token":"a-SECRET-test-token""#).err().expect("cut short");
         assert!(!unread_why(&e).contains("SECRET"));
+    }
+
+    #[test]
+    fn a_computer_goes_by_the_system_s_name_for_it() {
+        assert_eq!(stash_on("DESKTOP-4K2"), "Stash on DESKTOP-4K2");
+        assert_eq!(stash_on("Ann's MacBook Air\n"), "Stash on Ann's MacBook Air");
+        assert_eq!(stash_on("anns-macbook-air.local\n"), "Stash on anns-macbook-air");
+        for nameless in ["", " \n", "localhost\n", "localhost.localdomain", "Localhost.local"] {
+            assert_eq!(stash_on(nameless), "Stash on this computer", "{nameless:?}");
+        }
+        assert_eq!(stash_on(&"a".repeat(200)).chars().count(), MAX_LABEL);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_mac_or_linux_computer_is_told_from_another_by_its_own_name() {
+        let name = computer_name();
+        assert!(name.starts_with("Stash on ") && name != "Stash on this computer", "{name}");
     }
 
     #[test]

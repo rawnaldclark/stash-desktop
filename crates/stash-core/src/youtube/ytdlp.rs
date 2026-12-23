@@ -174,8 +174,16 @@ impl Cookies {
             std::process::id(),
             now.as_nanos()
         ));
-        std::fs::write(&path, login.cookies_txt(now.as_secs())).ok()?;
-        Some(Cookies(path))
+        // The session in it works as it is, and on Linux every account can look into the temporary folder: a new file, only
+        // its owner's.
+        let mut new = std::fs::OpenOptions::new();
+        new.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+        let mut file = new.open(&path).ok()?;
+        let cookies = Cookies(path);
+        std::io::Write::write_all(&mut file, login.cookies_txt(now.as_secs()).as_bytes()).ok()?;
+        Some(cookies)
     }
 }
 
@@ -606,6 +614,19 @@ mod tests {
         // An address Stash would not take (not https), or none at all.
         assert!(stream_of("{\"url\": \"file:///etc/passwd\"}").is_err());
         assert!(stream_of("").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_cookies_file_is_its_owner_s_only_and_goes_when_yt_dlp_is_done() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let login = Login::read("SAPISID=a-test-id-not-a-real-one; SID=s").unwrap();
+        let cookies = Cookies::write(&login).unwrap();
+        let path = cookies.0.clone();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("a-test-id-not-a-real-one"));
+        drop(cookies);
+        assert!(!path.exists());
     }
 
     #[test]

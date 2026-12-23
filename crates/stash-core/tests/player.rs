@@ -221,8 +221,9 @@ fn a_track_that_cannot_be_played_is_named_and_the_queue_goes_on() {
             item(2, "Here", &b),
         ])
         .unwrap();
+    // The engine may be on the second track before the player has read why the first ended.
     let state = until(&player, "the second track after the first failed", |s| {
-        s.index == Some(1) && s.status == "playing"
+        s.index == Some(1) && s.status == "playing" && s.error.is_some()
     });
     assert!(
         state
@@ -843,7 +844,7 @@ fn a_stream_that_does_not_start_is_asked_for_once_more() {
     assert_eq!(asked.lock().unwrap().clone(), ["flaky", "flaky"]);
     // A stream that fails twice is left: the queue moves on and says why, in the engine's words.
     let fine = until(&player, "the third track, the second being dead", |s| {
-        s.status == "playing" && s.index == Some(2)
+        s.status == "playing" && s.index == Some(2) && s.error.is_some()
     });
     assert!(
         fine.error

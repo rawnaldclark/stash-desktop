@@ -58,6 +58,12 @@ pub(crate) fn on(library: &Library) -> bool {
     library.setting(SETTING).ok().flatten().as_deref() == Some("1")
 }
 
+/// Whether Discord is told what plays: switched on, and Stash not running on "My own music files" alone. That mode never goes
+/// online, and Settings leaves the switch out of it, so the switch is as good as off there. It counts again after.
+fn tells(library: &Library) -> bool {
+    on(library) && library.setting(crate::serve::MODE_SETTING).ok().flatten().as_deref() != Some("local")
+}
+
 /// Stash's own Discord application, the name a profile shows above the song ("Stash"). An application's id is no
 /// secret: Discord shows it to anyone.
 pub const STASH: &str = "1532188030285385869";
@@ -425,7 +431,7 @@ fn find(app: &str) -> io::Result<pipe::Open> {
 }
 
 /// Follows the player until `stop`, about once a second: a song that plays is shown, a pause takes it away, and
-/// while the switch is off Discord is not spoken to at all.
+/// while the switch is off, or Stash runs on "My own music files", Discord is not spoken to at all.
 pub(crate) fn follow(library: &std::sync::Mutex<Library>, player: &Player, app: &str, stop: &AtomicBool) {
     let mut open: Option<pipe::Open> = None;
     let mut teller = Teller::default();
@@ -445,7 +451,7 @@ pub(crate) fn follow(library: &std::sync::Mutex<Library>, player: &Player, app: 
         std::thread::sleep(LOOK);
         // Switched off: the pipe is closed, which takes Stash off the profile by itself, and Discord is not looked
         // for until the switch is on again.
-        if !on(&library.lock().unwrap()) {
+        if !tells(&library.lock().unwrap()) {
             open = None;
             teller.gone();
             continue;
@@ -545,6 +551,20 @@ mod tests {
             Want::Song(song) => song,
             other => panic!("no song: {other:?}"),
         }
+    }
+
+    #[test]
+    fn my_own_music_files_is_as_good_as_switched_off() {
+        let mut library = Library::open_in_memory().unwrap();
+        assert!(!tells(&library), "off until switched on");
+        library.set_setting(SETTING, "1").unwrap();
+        assert!(tells(&library), "a Stash that was never asked how it runs");
+        library.set_setting(crate::serve::MODE_SETTING, "local").unwrap();
+        assert!(!tells(&library));
+        // The switch stays where the listener left it, for when streaming is back.
+        assert!(on(&library));
+        library.set_setting(crate::serve::MODE_SETTING, "everything").unwrap();
+        assert!(tells(&library));
     }
 
     #[test]

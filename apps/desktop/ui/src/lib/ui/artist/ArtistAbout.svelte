@@ -35,7 +35,7 @@
 	<div class="ab-card" class:solo={!bio}>
 		<div class="ab-pic" style="--h:{hueOf(name)}">
 			{#if pic && failed !== pic}
-				<img src={pic} alt="Photo of {name}" loading="lazy" decoding="async" draggable="false" onerror={() => pic && missed(pic)} />
+				<img crossorigin="anonymous" src={pic} alt="Photo of {name}" loading="lazy" decoding="async" draggable="false" onerror={() => pic && missed(pic)} />
 			{:else}
 				<span class="ab-ph" aria-hidden="true">{initials(name)}</span>
 			{/if}

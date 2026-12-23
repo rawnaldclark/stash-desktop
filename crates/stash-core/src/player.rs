@@ -579,6 +579,22 @@ impl Ctx {
             .unwrap_or_else(|| "auto".into())
     }
 
+    /// Where in its playlist the engine is now; `None` while it is on none.
+    fn engine_place(&self) -> Option<usize> {
+        self.engine
+            .mpv()
+            .get("playlist-pos")
+            .and_then(|v| v.parse::<i64>().ok())
+            .and_then(|i| usize::try_from(i).ok())
+    }
+
+    /// Where in the engine's playlist its entry `id` is; `None` once another playlist took its place.
+    fn place_of(&self, id: i64) -> Option<usize> {
+        let text = self.engine.mpv().get("playlist")?;
+        let entries = serde_json::from_str::<Vec<serde_json::Value>>(&text).ok()?;
+        entries.iter().position(|e| e["id"].as_i64() == Some(id))
+    }
+
     /// The engine opens a file (its `on_preloaded` hook): its equalizer goes in from its first sample. The engine
     /// waits until this is done, so it is quick: a property read and one write (and, for the system's choice before
     /// the engine said which output it opened, a question to the system). The engine is let go whatever happens here.
@@ -1125,7 +1141,9 @@ impl Player {
                         } else {
                             0.25
                         };
-                        match ctx.engine.next_event(wait) {
+                        let event = ctx.engine.next_event(wait);
+                        let ended = matches!(event, Event::EndFile(_));
+                        match event {
                             Event::Hook { name, id } if name == "on_preloaded" => ctx.preloaded(id),
                             Event::Hook { id, .. } => {
                                 let _ = ctx.engine.mpv().hook_continue(id);
@@ -1284,15 +1302,10 @@ impl Player {
                             }
                             // The engine only says its place when the number changes. A new playlist that starts on
                             // the same place as the old one (first track to first track) changes nothing, so the
-                            // place is read whenever a track starts.
-                            Event::StartFile => {
-                                let pos = ctx
-                                    .engine
-                                    .mpv()
-                                    .get("playlist-pos")
-                                    .and_then(|v| v.parse::<i64>().ok())
-                                    .filter(|i| *i >= 0)
-                                    .map(|i| i as usize);
+                            // place is read whenever a track starts: that of the very track that started, for one
+                            // that cannot be opened may have ended by now, with the engine on the next or on none.
+                            Event::StartFile(entry) => {
+                                let pos = ctx.place_of(entry).or_else(|| ctx.engine_place());
                                 let mut shared = ctx.shared.lock().unwrap();
                                 shared.pos = pos;
                                 shared.complaints.clear();
@@ -1316,6 +1329,12 @@ impl Player {
                             }
                             Event::Shutdown => break,
                             _ => {}
+                        }
+                        // A track that ends as soon as it starts changes nothing between two looks at the engine's
+                        // place, so the engine says nothing of it: asked here, or the queue would stay on that track.
+                        if ended {
+                            let pos = ctx.engine_place();
+                            ctx.shared.lock().unwrap().pos = pos;
                         }
                         ctx.retry_failed();
                         ctx.keep_ahead();

@@ -458,6 +458,9 @@ fn route(w: &mut World, req: &SyncRequest<'_>, t: i64) -> (Answer, Vec<Effect>) 
             if sp.config.as_ref().map(|(_, at)| *at).unwrap_or(0).to_string() != want {
                 return (fail(412, "changed", json!({})), Vec::new());
             }
+            if !config_fits(&body["env"]) {
+                return (fail(400, "bad_request", json!({ "why": "Not an envelope" })), Vec::new());
+            }
             let at = t.max(sp.config.as_ref().map(|(_, at)| at + 1).unwrap_or(0));
             sp.config = Some((body["env"].clone(), at));
             (ok(json!({ "serverAt": at })), Vec::new())
@@ -604,7 +607,7 @@ fn rotate(sp: &mut SpaceS, sid: &str, me: &str, body: &Value, t: i64) -> (Answer
     }
     let config = body.get("config").filter(|c| !c.is_null());
     if let Some(c) = config
-        && !is_box(c, epoch, false)
+        && (!is_box(c, epoch, false) || !config_fits(c))
     {
         return (fail(400, "bad_request", json!({})), Vec::new());
     }
@@ -640,6 +643,11 @@ fn rotate(sp: &mut SpaceS, sid: &str, me: &str, body: &Value, t: i64) -> (Answer
     }
     let _ = me;
     (ok(json!({ "epoch": epoch })), vec![Effect::Epoch(sid.to_string(), epoch)])
+}
+
+/// The sealed settings are no longer than the service takes (its `validate.js`: `configChars`, 64 KiB).
+fn config_fits(env: &Value) -> bool {
+    env["c"].as_str().is_some_and(|c| c.len() <= 64 * 1024)
 }
 
 /// A space as a test seeds it: these devices (labels sealed under `k` of `epoch`), envelopes none yet.

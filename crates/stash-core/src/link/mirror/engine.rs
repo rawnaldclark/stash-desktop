@@ -428,7 +428,11 @@ impl<'a, H: Host> Run<'a, H> {
         self.account_defaults()?;
         self.join()?;
         self.mirror_new_ones()?;
-        self.name_copies()?;
+        // The names only spare the phone a second copy of its own lists: refused, they keep back nothing that was made here.
+        match self.name_copies() {
+            Err(stop) if !covers_run::stops(&stop) => {}
+            other => other?,
+        }
         self.reconcile_covers()?;
         self.save()?;
         // After a key change the service takes no batch before a snapshot under the new key: that first, then the push.
@@ -695,6 +699,7 @@ impl<'a, H: Host> Run<'a, H> {
                 }
             }
             next.tidy_from();
+            next.fit_from(&cur.from);
             let since_of = |r: &Option<Hlc>| match r {
                 Some(l) if *l > cur.at => l.clone(),
                 _ => cur.at.clone(),
@@ -799,8 +804,15 @@ impl<'a, H: Host> Run<'a, H> {
             return Ok(());
         }
         let playlists = self.lib(|l| l.mirror_playlists())?;
-        let copies = self.taken_from(&playlists);
-        if copies.iter().all(|(mid, list)| !self.cfg.ids.contains(mid) || self.cfg.from.get(mid) == Some(list)) {
+        let mut next = self.cfg.clone();
+        next.from.extend(self.taken_from(&playlists));
+        next.tidy_from();
+        if next.from == self.cfg.from {
+            return Ok(());
+        }
+        // Of more than fit, those that do may be said already.
+        next.fit_from(&self.cfg.from);
+        if next.from.iter().all(|(mid, list)| self.cfg.from.get(mid) == Some(list)) {
             return Ok(());
         }
         self.write_config(&Change::default(), false)

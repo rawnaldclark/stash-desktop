@@ -7,9 +7,12 @@
 //! reads as it is, and is sealed when it is next written.
 //!
 //! A file that can't be opened here (another user's, a copied disk, after an administrator reset the password) reads as
-//! [`SecretsError::Unreadable`]: the caller treats it as "not linked, not signed in" and keeps the library as it is.
+//! [`SecretsError::Unreadable`]: the caller treats it as "not linked, not signed in" and keeps the library as it is. One that
+//! may open at another start, as the system's key store didn't answer at this one (a keyring that stayed locked, a refused
+//! Keychain question), reads as [`SecretsError::NoAnswer`]: the caller leaves it as it is, and writes nothing over it.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use zeroize::Zeroizing;
 
@@ -21,9 +24,16 @@ pub enum SecretsError {
     /// There is a file and it doesn't open here.
     #[error("the file doesn't open on this computer: {0}")]
     Unreadable(String),
+    /// It doesn't open with the keys at hand, and the system's key store, which may keep the one it is sealed with, didn't
+    /// answer: it may open at the next start.
+    #[error("the system's key store didn't answer: {0}")]
+    NoAnswer(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
+
+/// What the listener reads for [`SecretsError::NoAnswer`]: nothing is lost, and what to do.
+pub const NO_ANSWER: &str = "This computer's keychain or keyring didn't answer, so Stash can't open your sign-ins. Make sure it is running and unlocked, then start Stash again.";
 
 #[cfg(windows)]
 mod dpapi {
@@ -87,6 +97,8 @@ mod keyed {
     use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
     use zeroize::Zeroizing;
 
+    use super::SecretsError;
+
     pub const MAGIC: &[u8] = b"stash-seal-1\0";
     const SERVICE: &str = "Stash";
     const ACCOUNT: &str = "library seal key";
@@ -99,6 +111,9 @@ mod keyed {
     static FOLDER: OnceLock<PathBuf> = OnceLock::new();
     /// The keys this run has read, the system's first: a blob sealed under either opens.
     static KEYS: Mutex<Vec<Key>> = Mutex::new(Vec::new());
+    /// Why the system's store didn't answer, when it didn't: what doesn't open in this run may be sealed with the key it keeps.
+    /// It isn't asked again until the next start, as each ask may put its question to the listener once more.
+    static SILENT: OnceLock<String> = OnceLock::new();
 
     pub fn keep_key_in(folder: &Path) {
         let _ = FOLDER.set(folder.to_path_buf());
@@ -119,11 +134,13 @@ mod keyed {
         if !system_store() {
             return Err("not asked".into());
         }
-        let entry = keyring::Entry::new(SERVICE, ACCOUNT).map_err(|e| e.to_string())?;
-        match entry.get_secret() {
+        if let Some(why) = SILENT.get() {
+            return Err(why.clone());
+        }
+        match keyring::Entry::new(SERVICE, ACCOUNT).and_then(|e| e.get_secret()) {
             Ok(bytes) => as_key(&bytes).map(Some).ok_or_else(|| "the system keeps a key of the wrong size".into()),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(SILENT.get_or_init(|| e.to_string()).clone()),
         }
     }
 
@@ -219,23 +236,31 @@ mod keyed {
         Ok(out)
     }
 
-    pub fn unseal(sealed: &[u8], entropy: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+    pub fn unseal(sealed: &[u8], entropy: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretsError> {
         let Some(rest) = sealed.strip_prefix(MAGIC) else {
             // Kept before there was a seal here.
             return Ok(Zeroizing::new(sealed.to_vec()));
         };
+        let damaged = || SecretsError::Unreadable("damaged".into());
         if rest.len() < NONCE_LEN {
-            return Err("damaged".into());
+            return Err(damaged());
         }
         let (nonce, body) = rest.split_at(NONCE_LEN);
-        for key in keys(false)? {
+        let keys = keys(false);
+        for key in keys.iter().flatten() {
             let mut buf = Zeroizing::new(body.to_vec());
-            let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| "damaged".to_string())?;
-            if let Ok(plain) = cipher(&key).open_in_place(nonce, Aad::from(entropy), buf.as_mut_slice()) {
+            let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| damaged())?;
+            if let Ok(plain) = cipher(key).open_in_place(nonce, Aad::from(entropy), buf.as_mut_slice()) {
                 return Ok(Zeroizing::new(plain.to_vec()));
             }
         }
-        Err("sealed with a key this computer doesn't have, or damaged".into())
+        // The key file, when there is one, isn't the only key there may be: an earlier start like this one made it.
+        if let Some(why) = SILENT.get() {
+            return Err(SecretsError::NoAnswer(why.clone()));
+        }
+        Err(SecretsError::Unreadable(
+            keys.err().unwrap_or_else(|| "sealed with a key this computer doesn't have, or damaged".into()),
+        ))
     }
 
     #[cfg(test)]
@@ -266,14 +291,25 @@ pub fn seal(plain: &[u8]) -> Result<Vec<u8>, SecretsError> {
 
 /// What [`seal`] sealed, when it opens here.
 pub fn unseal(sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretsError> {
+    if SILENCED.load(Ordering::SeqCst) {
+        return Err(SecretsError::NoAnswer("a test's".into()));
+    }
     #[cfg(windows)]
     {
         dpapi::unseal(sealed, ENTROPY).map_err(SecretsError::Unreadable)
     }
     #[cfg(not(windows))]
     {
-        keyed::unseal(sealed, ENTROPY).map_err(SecretsError::Unreadable)
+        keyed::unseal(sealed, ENTROPY)
     }
+}
+
+static SILENCED: AtomicBool = AtomicBool::new(false);
+
+/// Tests only: nothing sealed opens from now on, as in a start the system's key store doesn't answer at, or it does again.
+#[doc(hidden)]
+pub fn silence(on: bool) {
+    SILENCED.store(on, Ordering::SeqCst);
 }
 
 /// Seals `plain` into `path` in one step: written beside it first (`.part`, on the disk), then renamed over it with the rename
@@ -312,7 +348,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
-/// The document sealed at `path`: None when there is no file, [`SecretsError::Unreadable`] when there is one that doesn't open.
+/// The document sealed at `path`: None when there is no file, [`SecretsError::Unreadable`] when there is one that doesn't open,
+/// [`SecretsError::NoAnswer`] when it may open at the next start.
 pub fn read(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, SecretsError> {
     if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         keep_key_in(folder);

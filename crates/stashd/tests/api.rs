@@ -3150,7 +3150,9 @@ fn a_web_page_cannot_use_the_core_and_the_window_can() {
         status(&[other, ("Referer", "http://tauri.localhost/library")]),
         200
     );
-    assert_eq!(status(&[other, ("Referer", "tauri://localhost/")]), 200);
+    // On a Mac and on Linux (tauri://localhost) a picture never names the page it was asked from: a plain one says as
+    // little as a web page's, above, and one asked for with crossorigin says the window's origin.
+    assert_eq!(status(&[other, ("Origin", "tauri://localhost")]), 200);
     // The page the core serves itself, the listener typing the address, and programs that are not browsers.
     assert_eq!(status(&[("Sec-Fetch-Site", "same-origin")]), 200);
     assert_eq!(status(&[("Sec-Fetch-Site", "none")]), 200);
