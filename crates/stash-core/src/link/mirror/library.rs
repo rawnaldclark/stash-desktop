@@ -24,8 +24,8 @@ use super::merge::{Follow, Origins, PlayRec, counts_as, newest_first};
 use super::record::song_keep;
 use super::song::{MSong, song_in};
 use super::wire::{MAX_PL_ITEMS, is_list_id};
-use crate::identity::{SongLike, isrc_of, text_key, words_key};
-use crate::import::Song;
+use crate::identity::{SongLike, fold, isrc_of, match_occurrences, text_key, words_key};
+use crate::import::{Playlist, Song};
 use crate::{Library, Result};
 
 /// One of this computer's playlists as the mirror sees it.
@@ -47,6 +47,49 @@ pub struct LocalPlaylist {
 fn phone_list(external_id: &str) -> bool {
     let kept_there = ["spotify-", "youtube-", "soundcloud-", "stash-mix-", "qobuz-album-", "album-h"];
     kept_there.iter().any(|p| external_id.starts_with(p)) && is_list_id(external_id)
+}
+
+/// The playlists here that the account mirrors and no file brought (they came through the account, or were made here), by their
+/// folded name: what an import looks through for a playlist none of its ids find. Someone who signs in first and then brings
+/// the phone's library in has the phone's playlists here already, under ids no file knows.
+#[derive(Default)]
+pub(crate) struct ThroughAccount(HashMap<String, Vec<i64>>);
+
+impl ThroughAccount {
+    /// Those here now, in the library's order. `known`: the ids the file names, whose playlists it finds itself.
+    pub(crate) fn of(conn: &rusqlite::Connection, known: &HashSet<&str>) -> Result<Self> {
+        let mut stmt = conn.prepare(
+            "SELECT id, name, external_id FROM playlists
+             WHERE mirror_id IS NOT NULL AND follow_id IS NULL AND rules IS NULL AND source_list IS NULL
+               AND (external_id IS NULL OR external_id LIKE 'desk-%') ORDER BY position, id",
+        )?;
+        let mut by_name: HashMap<String, Vec<i64>> = HashMap::new();
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            if !r.get::<_, Option<String>>(2)?.is_some_and(|id| known.contains(id.as_str())) {
+                by_name.entry(fold(&r.get::<_, String>(1)?)).or_default().push(r.get(0)?);
+            }
+        }
+        Ok(Self(by_name))
+    }
+
+    /// The one that is the file's `playlist`, given once: the first with its name of which one holds all the other's songs, in
+    /// any order (sync-v1 §7.4's "same songs = one", either way round: the file or the account may be the newer). None for a
+    /// shared mix, a smart playlist, and a list the phone keeps from an account ([`phone_list`]), which is never one of these.
+    pub(crate) fn take(&mut self, conn: &rusqlite::Connection, playlist: &Playlist) -> Result<Option<i64>> {
+        if playlist.follow_id.is_some() || playlist.rules.is_some() || phone_list(&playlist.external_id) {
+            return Ok(None);
+        }
+        let Some(ids) = self.0.get_mut(&fold(&playlist.name)) else { return Ok(None) };
+        for at in 0..ids.len() {
+            let here: Vec<MSong> = playlist_rows(conn, ids[at])?.0.into_iter().filter_map(|(_, song)| song).collect();
+            let all = |pairs: Vec<Option<usize>>| pairs.iter().all(Option::is_some);
+            if all(match_occurrences(&here, &playlist.items)) || all(match_occurrences(&playlist.items, &here)) {
+                return Ok(Some(ids.remove(at)));
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// A playlist's content now.
@@ -155,8 +198,8 @@ fn own_play_is(words: &str, key: Option<&str>, title: &str, artist: &str) -> boo
 }
 
 /// Drops the other devices' plays that are this computer's own (same words and start as a play in `plays` or `heard`): what
-/// a build before [`Library::mirror_add_plays`] skipped them took in when the library mirrored under a new device id (V30).
-/// How many went.
+/// a build before [`Library::mirror_add_plays`] skipped them took in when the library mirrored under a new device id (V30),
+/// and what an import brought after the account did. How many went.
 pub(crate) fn drop_own_mirrored_plays(conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
     let mirrored: Vec<(i64, String, i64)> = conn
         .prepare(
