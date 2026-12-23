@@ -367,8 +367,9 @@ impl Merger<'_> {
         }
         if has.as_deref() != Some(to) {
             self.let_go_of(to)?;
+            // A list that was here before a cable brought it stays known as one ([`Library::was_here_whole`]).
             self.tx
-                .prepare_cached("UPDATE playlists SET external_id = ?2 WHERE id = ?1")?
+                .prepare_cached("UPDATE playlists SET external_id = ?2, source_checked_ms = IFNULL(source_checked_ms, 0) WHERE id = ?1")?
                 .execute(params![id, to])?;
         }
         Ok(())
@@ -623,11 +624,16 @@ impl Library {
         Ok(same_playlist::playlists(&self.conn, playlists, kept_there)?.here)
     }
 
-    /// Whether a phone's file brought playlist `id` in, which the phone calls `theirs` by cable. The file had every song of it.
-    pub fn brought_by_file(&self, id: i64, theirs: &str) -> crate::Result<bool> {
-        let has: Option<String> =
-            self.conn.prepare_cached("SELECT external_id FROM playlists WHERE id = ?1")?.query_row([id], |r| r.get(0))?;
-        Ok(same_playlist::number(theirs).is_none() && has.as_deref().and_then(same_playlist::number).is_some())
+    /// Whether playlist `id`, which is the list a phone calls `theirs` by cable, was here before a cable brought it: a file did, or the
+    /// account. It came with every song, downloaded or not.
+    pub fn was_here_whole(&self, id: i64, theirs: &str) -> crate::Result<bool> {
+        let sql = "SELECT external_id, source_checked_ms IS NOT NULL FROM playlists WHERE id = ?1";
+        let (has, stamped): (Option<String>, bool) =
+            self.conn.prepare_cached(sql)?.query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        // One that a cable made has the phone's id for it, or the number with when it was made where another here has that number.
+        let number = same_playlist::number;
+        let by_cable = has.is_some_and(|has| has == theirs || (number(&has).is_some() && number(&has) == number(theirs)));
+        Ok(stamped || !by_cable)
     }
 
     /// Merges `incoming` into the library, all of it or (on an error) none of it.

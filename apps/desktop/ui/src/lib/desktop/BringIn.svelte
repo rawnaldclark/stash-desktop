@@ -400,7 +400,7 @@
 					<p class="bi-old">Stash plays only your own files, so only songs you downloaded come in.</p>
 				{:else if lib}
 					<button type="button" role="switch" class="bi-sw" class:on={picks.onlyHere} aria-checked={picks.onlyHere} disabled={busy} onclick={() => picks && (picks = { ...picks, onlyHere: !picks.onlyHere })}>
-						<span class="bi-sw-k" aria-hidden="true"></span>{picks.onlyHere ? `Only songs you downloaded. Nothing streams${first ? ', and Stash stays offline' : ''}.` : 'Bring only the songs I downloaded'}
+						<span class="bi-sw-k" aria-hidden="true"></span>{picks.onlyHere ? `Only songs you downloaded.${t?.whole ? '' : ` Nothing streams${first ? ', and Stash stays offline' : ''}.`}` : 'Bring only the songs I downloaded'}
 					</button>
 				{:else}
 					<p class="bi-old">{phone} sent its songs only. To bring your likes, playlists and plays too, update Stash on the phone and send again.</p>
