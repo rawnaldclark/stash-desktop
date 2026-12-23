@@ -335,9 +335,10 @@ impl Merger<'_> {
             .unwrap_or(false))
     }
 
-    /// Playlist `id` is `theirs` of a phone's file: when the phone says it was made finds it from now on, however it has changed (not
-    /// when it was made here before: the phone got it from here). It goes by the phone's own id for it when all it had was a phone's number, or when the phone keeps the list (`kept`), as that id
-    /// says so; one made here keeps its id, which this computer's files have.
+    /// Playlist `id` is `theirs` of a phone's file: when the phone says it was made finds it from now on, however it has changed.
+    /// (Not when it was made before that: the phone got it from the account.) It goes by the phone's own id for it when all it had
+    /// was a phone's number, or when the phone keeps the list (`kept`), as that id says so; one made here keeps its id, which this
+    /// computer's files have.
     fn is_theirs(&self, id: i64, theirs: &Playlist, kept: bool) -> crate::Result<()> {
         let to = theirs.external_id.as_str();
         let number = |id: &str| same_playlist::number(id).is_some();

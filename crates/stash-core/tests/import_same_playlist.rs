@@ -521,8 +521,8 @@ fn playlists_that_all_have_one_old_time_are_never_mixed() {
         assert!(first.starts_with(&["G1", "G2", "G3"].map(String::from)) && second.starts_with(&["S1", "S2", "S3"].map(String::from)));
         assert!(!first.contains(&"Two".to_string()) && !second.contains(&"One".to_string()));
     }
-    // By cable, which has no number, by its name and its songs: it only gained some there, or lost some.
-    for now in [&["G1", "G2", "G3", "One", "Two", "Three", "Four", "Five"][..], &["G1"]] {
+    // By cable, which has no number, by its name and a song of it: it gained some there, or lost some, or most of it is new.
+    for now in [&["G1", "G2", "G3", "One", "Two", "Three", "Four", "Five"][..], &["G1"], &["G3", "One", "Two", "Three", "Four"]] {
         let mut library = Library::open_in_memory().unwrap();
         import(&mut library, &two(("app-1", "Gym", gym), ("app-9", "Summer", summer)));
         assert_eq!(cable(&mut library, &two(("custom_1", "Gym", now), ("custom_9", "Summer", summer)), &[]), (0, 2));
@@ -595,6 +595,21 @@ fn a_service_s_list_a_file_brought_is_the_phone_s_until_songs_are_added_here() {
     // The file again is the phone's, which has all its songs.
     assert_eq!(import(&mut library, &[at(NOW, NOW + 20, list("app-5", "Road trip", &["Alpha", "Beta", "Gamma", "Delta"]))]), (0, 0));
     assert_eq!((library.playlists().unwrap().len(), titles_of(&library, mine).len()), (2, 4));
+}
+
+#[test]
+fn a_service_s_list_in_another_player_s_file_is_here_already_while_it_is_the_same() {
+    let road = "spotify-5abcDEFghijKLMnopQRSt1";
+    let mut library = Library::open_in_memory().unwrap();
+    cable(&mut library, &[made(NOW, list(road, "Weekly", &["Alpha", "Beta"]))], &[road]);
+    // The web player got it from the account: by an id and a time of its own, and as any playlist.
+    for (songs, comes) in [(&["Alpha", "Beta"][..], (0, 0)), (&["Alpha", "Beta", "Mine"], (1, 0)), (&["Alpha", "Beta", "Mine"], (0, 0))] {
+        assert_eq!(import(&mut library, &[made(NOW + 5, list("u1Zk3vQ9xYb1Lm", "Weekly", songs))]), comes);
+    }
+    // What the phone sends is still the one of its own.
+    assert_eq!(cable(&mut library, &[made(NOW, list(road, "Weekly", &["Gamma"]))], &[road]), (0, 2));
+    let songs = |titles: &[&str]| ("Weekly".to_string(), titles.iter().map(|t| t.to_string()).collect::<Vec<_>>());
+    assert_eq!(lists(&library), [songs(&["Gamma"]), songs(&["Alpha", "Beta", "Mine"])]);
 }
 
 #[test]

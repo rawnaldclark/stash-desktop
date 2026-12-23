@@ -5132,6 +5132,30 @@ mod tests {
     }
 
     #[test]
+    fn only_the_songs_here_cut_no_list_a_file_brought() {
+        let here = Here::asking("library-only-here-a-file-s");
+        // The phone's file brought its Road in whole, under its number there.
+        let made = json!(1_700_000_000_007_i64);
+        let items = json!([item("Far Away", "Nobody", json!({})), item("Further", "Nobody", json!({}))]);
+        let file = json!({ "kind": "stash-web-library", "v": 1, "playlists": [
+            { "id": "app-6", "name": "Road", "createdAt": made, "items": items } ] });
+        let incoming = import::web_library::read(file.to_string().as_bytes(), 1).unwrap();
+        here.library.lock().unwrap().import(&incoming).unwrap();
+        // By cable it is Far Away alone by now, which isn't downloaded. With every song the list is made that, and it is the
+        // phone's own from then on: only the songs here are none.
+        for (sent_at_ms, only_here, songs) in [(9, true, 2), (10, false, 1), (11, true, 0)] {
+            let mut library = live_at(sent_at_ms);
+            library["playlists"].as_array_mut().unwrap().iter_mut().find(|p| p["id"] == "spotify-6").unwrap()["createdAt"] = made.clone();
+            let phone = one_more("Test phone", sent_at_ms, false, &library);
+            let mut tries = Tries::default();
+            here.take(&phone, &mut tries);
+            assert_eq!(choose_with(&here, sent_at_ms, Choice::All, parts(false, false, &["spotify-6"], only_here)), Ok(1));
+            assert_eq!(here.take(&phone, &mut tries).unwrap().state, "done");
+            assert_eq!(playlists(&here), [("Road".to_string(), songs)]);
+        }
+    }
+
+    #[test]
     fn a_library_brought_in_without_its_likes_brings_no_like_with_the_songs() {
         let here = Here::asking("library-no-likes");
         here.take_all(true);

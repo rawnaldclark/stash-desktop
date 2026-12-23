@@ -115,13 +115,15 @@ pub(super) struct Found {
 ///
 /// - When it was made says so, whatever its songs are by now: with its number or its name, or alone when only one was made then. A
 ///   whole second says it with its number alone: when the app began to keep it (0.5.0), every playlist it had got one such time.
-/// - One of its name is it when at least half of all the songs of the two are in both, or with its number half of the file's.
+/// - One of its name is it when at least half of all the songs of the two are in both, or with its number half of the file's, or
+///   when both have one such old time and a song in common.
 /// - The account's of its name is it when one of the two has all songs of the other, too: either may be the newer. (Not when only
 ///   the account's lacks some and the file has a number for it: that may be a service's list.)
 /// - Of those that leaves, one made when others were is it when one of the two has all songs of the other (renamed since).
 /// - The songs of a list the phone keeps (`kept_there`, [`phone_list`]) take the place of those here, so it is never one of the
-///   listener's own by its name and songs, nor one of theirs the copy of it. It is a playlist a file brought, which doesn't say
-///   what the phone keeps, by when it was made, unless it was changed here since.
+///   listener's own by its name and songs, nor one of theirs the copy of it. (Another player's file doesn't say which is a copy:
+///   one of its name with just its songs is.) It is a playlist a file brought, which doesn't say what the phone keeps, by when it
+///   was made, unless it was changed here since.
 pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &HashSet<String>) -> Result<Found> {
     let copies = copies_of_lists(conn)?;
     let all: Vec<Here> = conn
@@ -174,7 +176,7 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                     && if kept {
                         number_here.is_some() && made_then
                     } else {
-                        own && (its_number.is_some() || here.copy_of.is_none())
+                        own && (its_number.is_some() || here.copy_of.is_none() || !id.starts_with("custom_"))
                     };
                 let by = if (p.follow_id.is_some() && here.follow_id == p.follow_id)
                     || (here.mirror_id.is_some() && here.mirror_id.as_deref() == id.strip_prefix("custom_sync_"))
@@ -213,6 +215,8 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                             Some(true) => both == either,
                             None => all_there || (dated && here.updated_at_ms == p.updated_at_ms),
                         }
+                    } else if its_number.is_none() && here.copy_of.is_some() {
+                        both == either && both > 0
                     } else if by == By::Time {
                         all_here || (both > 0 && all_there) || (precise && half)
                     } else {
@@ -220,8 +224,8 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                             || half
                             || either == 0
                             || (numbered && both > 0 && both * 2 >= p.items.len())
-                            || (all_here && (made_then || account_s))
-                            || (all_there && (made_then || (account_s && its_number.is_none())))
+                            || (made_then && (both > 0 || all_there))
+                            || (account_s && (all_here || (all_there && its_number.is_none())))
                     };
                     if !is_it {
                         continue;
