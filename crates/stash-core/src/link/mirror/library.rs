@@ -645,10 +645,12 @@ impl Library {
             Some(f) => (Some(f.id.as_str()), Some(f.version)),
             None => (None, None),
         };
+        // Being in the account is no change of the playlist's own.
+        tx.execute("UPDATE playlists SET mirror_id = ?2 WHERE id = ?1 AND mirror_id IS NOT ?2", params![pid, mirror_id])?;
         let changed = tx.execute(
-            "UPDATE playlists SET name = ?2, follow_id = ?3, follow_version = ?4, mirror_id = ?5
-             WHERE id = ?1 AND (name <> ?2 OR follow_id IS NOT ?3 OR follow_version IS NOT ?4 OR mirror_id IS NOT ?5)",
-            params![pid, name, follow_id, follow_version, mirror_id],
+            "UPDATE playlists SET name = ?2, follow_id = ?3, follow_version = ?4
+             WHERE id = ?1 AND (name <> ?2 OR follow_id IS NOT ?3 OR follow_version IS NOT ?4)",
+            params![pid, name, follow_id, follow_version],
         )?;
         // The rows the mirror doesn't carry stay where they were (a file with no tags is never another device's to remove).
         let (rows, _) = playlist_rows(&tx, pid)?;

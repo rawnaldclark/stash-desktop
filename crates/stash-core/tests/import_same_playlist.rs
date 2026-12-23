@@ -527,13 +527,25 @@ fn playlists_that_all_have_one_old_time_are_never_mixed() {
         import(&mut library, &two(("app-1", "Gym", gym), ("app-9", "Summer", summer)));
         assert_eq!(cable(&mut library, &two(("custom_1", "Gym", now), ("custom_9", "Summer", summer)), &[]), (0, 2));
     }
-    // Another of the time, with most of its songs but not its name; and a service's list, with its name but not its songs.
+    // Of the time with another name: itself renamed when it has all its songs, but not when the phone has that one too, nor with
+    // only most of them. A service's list with its name but not its songs isn't it either.
     let road = "spotify-5abcDEFghijKLMnopQRSt1";
-    for sent in [list("custom_2", "Gym 2", &["G1", "G2", "G3", "One"]), list(road, "Gym", summer)] {
+    let (renamed, most) = (["G1", "G2", "G3", "One"], ["G1", "G2", "One"]);
+    let itself = || list("custom_1", "Gym", gym);
+    for (sent, comes) in [
+        (vec![list("custom_1", "Gym 2", &renamed)], (0, 1)),
+        (vec![list("custom_2", "Gym 2", &renamed), itself()], (1, 2)),
+        (vec![list("custom_2", "Gym 2", &most)], (1, 2)),
+        (vec![list(road, "Gym", summer)], (1, 2)),
+    ] {
         let mut library = Library::open_in_memory().unwrap();
         import(&mut library, &[made(OLD, list("app-1", "Gym", gym))]);
-        assert_eq!(cable(&mut library, &[made(OLD, sent)], &[road]), (1, 2));
-        assert_eq!(lists(&library)[0].1, gym);
+        let sent: Vec<Playlist> = sent.into_iter().map(|p| made(OLD, p)).collect();
+        for added in [comes.0, 0] {
+            assert_eq!(cable(&mut library, &sent, &[road]), (added, comes.1));
+        }
+        assert!(lists(&library)[0].1.starts_with(&["G1", "G2", "G3"].map(String::from)));
+        assert_eq!(lists(&library)[0].1.len(), if comes.1 == 1 { 4 } else { 3 });
     }
 }
 
@@ -580,9 +592,9 @@ fn a_service_s_list_a_file_brought_is_the_phone_s_until_songs_are_added_here() {
         assert_eq!(cable(&mut library, &sent, &[road]), (made_now, 2));
     }
     assert_eq!(titles_of(&library, mine), ["Alpha", "Beta", "Gamma", "Mine"]);
-    // The file again is the listener's still.
-    assert_eq!(import(&mut library, &[at(NOW, NOW + 20, list("app-5", "Road trip", &["Alpha", "Delta"]))]), (0, 1));
-    assert_eq!((library.playlists().unwrap().len(), titles_of(&library, mine).len()), (2, 5));
+    // The file again is the phone's, which has all its songs.
+    assert_eq!(import(&mut library, &[at(NOW, NOW + 20, list("app-5", "Road trip", &["Alpha", "Beta", "Gamma", "Delta"]))]), (0, 0));
+    assert_eq!((library.playlists().unwrap().len(), titles_of(&library, mine).len()), (2, 4));
 }
 
 #[test]
