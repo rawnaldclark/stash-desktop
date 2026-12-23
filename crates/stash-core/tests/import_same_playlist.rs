@@ -1185,6 +1185,23 @@ fn a_stash_mix_sent_by_its_number_stays_one() {
 }
 
 #[test]
+fn a_list_that_was_here_before_the_cable_stays_known_as_one() {
+    let sent = [made(NOW, list("app-5", "Weekly", &["Alpha"]))];
+    let bare = Library::open_in_memory().unwrap();
+    for (mut library, was_here) in [(computer(&sent), true), (beta_3_computer("was-here", &sent), true), (bare, false)] {
+        for _ in 0..2 {
+            cable(&mut library, &[made(NOW, list(ROAD, "Weekly", &["Alpha"]))], &[ROAD]);
+            assert_eq!(library.was_here_whole(only(&library), ROAD).unwrap(), was_here);
+        }
+    }
+    // A Stash Mix came by cable, by a number that another phone's playlist has here.
+    let mut library = computer(&[made(NOW + 5, list("app-9", "Focus", &["Eta"]))]);
+    cable(&mut library, &[made(NOW, list("app-9", "Stash Mix 1", &["Alpha"]))], &["app-9"]);
+    let mix = library.playlists().unwrap()[1].id;
+    assert!(!library.was_here_whole(mix, "app-9").unwrap());
+}
+
+#[test]
 fn a_service_s_list_in_a_computer_s_file_is_not_the_listener_s_own() {
     let mut library = Library::open_in_memory().unwrap();
     let own = library.create_playlist("Chill", NOW).unwrap();

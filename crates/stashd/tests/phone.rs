@@ -171,9 +171,9 @@ fn a_send_with_the_phones_library_is_summed_up_and_brought_in_as_chosen() {
             // Neither playlist is in this library yet.
             "playlists": [
                 { "id": "app-2", "name": "Night drive", "from": null, "kind": null, "songs": 2, "downloaded": 2,
-                  "covers": ["https://art/ivy"], "here": false },
+                  "covers": ["https://art/ivy"], "here": false, "whole": false },
                 { "id": "app-9", "name": "Daily Mix 1", "from": "spotify", "kind": "mix", "songs": 1, "downloaded": 0,
-                  "covers": ["https://art/halo"], "here": false },
+                  "covers": ["https://art/halo"], "here": false, "whole": false },
             ],
             "albums": [{ "title": "Blonde", "artist": "Frank Ocean", "art_url": "https://i.scdn.co/blonde", "songs": 2 }],
             "choice": null,
