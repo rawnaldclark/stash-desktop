@@ -330,13 +330,10 @@ impl Merger<'_> {
         Ok(())
     }
 
-    fn is_smart(&self, id: i64) -> crate::Result<bool> {
-        Ok(self
-            .tx
-            .prepare_cached("SELECT rules IS NOT NULL FROM playlists WHERE id = ?1")?
-            .query_row([id], |r| r.get(0))
-            .optional()?
-            .unwrap_or(false))
+    /// Whether playlist `id` is a smart one, and whether it is a shared mix someone else owns.
+    fn smart_or_followed(&self, id: i64) -> crate::Result<(bool, bool)> {
+        let mut of = self.tx.prepare_cached("SELECT rules IS NOT NULL, follow_id IS NOT NULL FROM playlists WHERE id = ?1")?;
+        Ok(of.query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?)
     }
 
     /// Playlist `id` is `theirs` of a phone's file: when the phone says it was made finds it from now on, however it has changed.
@@ -387,6 +384,7 @@ impl Merger<'_> {
         }
         let add_item =
             "INSERT INTO playlist_items(playlist_id, position, track_id) VALUES (?1, ?2, ?3)";
+        let (smart, followed) = here.map(|id| self.smart_or_followed(id)).transpose()?.unwrap_or_default();
         match here {
             // A new one is added whole, in its order.
             None => {
@@ -446,11 +444,12 @@ impl Merger<'_> {
                 }
                 self.summary.playlists_added += 1;
             }
-            // A shared mix someone else owns that is here already is left as it is.
-            Some(_) if playlist.follow_id.is_some() => {}
+            // A shared mix someone else owns that is here already is left as it is, also when the phone has it as a playlist of its own
+            // (its owner stopped sharing it, which this computer finds out by itself).
+            Some(_) if playlist.follow_id.is_some() || followed => {}
             // So is a smart playlist, here or in the file: this one's rules stay, and the songs come into the library
             // for them to find.
-            Some(id) if playlist.rules.is_some() || self.is_smart(id)? => {
+            Some(_) if playlist.rules.is_some() || smart => {
                 for song in &playlist.items {
                     self.track(song)?;
                 }

@@ -822,6 +822,30 @@ fn an_id_that_another_playlist_here_has_goes_to_the_one_it_is() {
 // ------------------------------------------------------------------------------------------------ mixes, and one the file has twice
 
 #[test]
+fn a_mix_whose_owner_stopped_sharing_it_is_the_playlist_it_was() {
+    let songs: &[&str] = &["Alpha", "Beta"];
+    let own = |id: &str, made_at: i64, songs: &[&str]| made(made_at, list(id, "Robin's", songs));
+    let shared = |id: &str| mix("abcd1234", own(id, NOW, songs));
+    // The phone knew it first: what is followed here gets no songs. Then this computer.
+    let mut library = computer(&[shared("app-8")]);
+    assert_eq!(import(&mut library, &[own("app-8", NOW, &["Alpha", "Beta", "Gamma"])]), (0, 0));
+    assert_eq!(lists(&library), [("Robin's".to_string(), strings(songs))]);
+    let mut library = computer(&[own("app-8", NOW, songs)]);
+    assert_eq!(import(&mut library, &[shared("app-8")]), (0, 0));
+    // By cable in between, which calls it by its link.
+    let mut library = computer(&[shared("app-8")]);
+    for sent in [shared("share-abcd1234"), own("app-8", NOW, songs)] {
+        assert_eq!(import(&mut library, &[sent]), (0, 0));
+    }
+    // Its id says so, or a number with the time: not its name and songs, nor another phone's number. And another mix is another.
+    let web = "u1Zk3vQ9xYb1Lm";
+    assert_eq!(import_web(&mut computer(&[shared(web)]), &[own(web, NOW + 1, &["Gamma"])]), (0, 0));
+    for other in [own("custom_8", NOW, songs), own("app-8", NOW + 1, songs), mix("efgh5678", own("app-8", NOW, songs))] {
+        assert_eq!(import(&mut computer(&[shared("app-8")]), &[other]), (1, 0));
+    }
+}
+
+#[test]
 fn a_mix_a_followed_list_or_a_smart_one_is_no_playlist_of_the_phone_s_own() {
     let songs: &[&str] = &["Alpha", "Beta", "Gamma"];
     let rules = Rules::read(&json!({ "rules": [{ "field": "liked", "op": "is" }] })).unwrap();
