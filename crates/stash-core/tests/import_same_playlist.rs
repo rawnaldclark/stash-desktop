@@ -998,6 +998,21 @@ fn a_service_s_old_list_is_found_by_half_of_the_songs() {
 }
 
 #[test]
+fn a_song_in_common_makes_no_old_playlist_a_service_s_list() {
+    let own: &[&str] = &["Mine 1", "Mine 2", "Both"];
+    let theirs = || made(OLD, list(ROAD, "Chill", &["One", "Two", "Both"]));
+    // The listener's own is deleted on the phone, or is there only as the account's copy.
+    let copy = made(NOW, list(&format!("custom_sync_{M1}"), "Chill", own));
+    for sent in [vec![theirs()], vec![copy, theirs()]] {
+        let mut library = computer(&[made(OLD, list("app-3", "Chill", own))]);
+        let mine = only(&library);
+        to_account(&mut library, mine, M1);
+        assert_eq!(cable(&mut library, &sent, &[ROAD]), (1, 2));
+        assert_eq!(titles_of(&library, mine), own);
+    }
+}
+
+#[test]
 fn a_service_s_list_takes_no_playlist_s_place_by_most_of_its_songs() {
     let (own, theirs): (&[&str], &[&str]) = (&["Mine", "Both 1", "Both 2"], &["Theirs", "Both 1", "Both 2"]);
     // One of its name made at another time; one of the old time that came by cable, which said whose it was; and one of another name.
