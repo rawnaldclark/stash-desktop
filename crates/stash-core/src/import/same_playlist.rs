@@ -76,6 +76,8 @@ struct Here {
     changed: Option<bool>,
     /// Its songs are its own: no shared mix, no smart playlist, not a source's list.
     plain: bool,
+    /// How many songs it has, with the files that have no tags ([`playlist_songs`] leaves them out).
+    size: usize,
     /// The list of a phone's it is a copy of, made here or by another computer of the account's (sync-v1 §5.2 `from`).
     copy_of: Option<String>,
 }
@@ -102,6 +104,8 @@ struct Pair<'p> {
     by: By,
     /// How much of all the songs of the two is in both: 1 when they are the same, 0 when it wasn't looked at.
     alike: f64,
+    /// They have the same songs, but for files here that have no tags.
+    same: bool,
     /// They have one name.
     named: bool,
     /// It is a list the phone keeps.
@@ -140,7 +144,8 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
     let all: Vec<Here> = conn
         .prepare(
             "SELECT id, name, external_id, mirror_id, follow_id, created_at_ms, updated_at_ms,
-                    follow_id IS NULL AND rules IS NULL AND source_list IS NULL, NULLIF(source_checked_ms, 0) <> updated_at_ms
+                    follow_id IS NULL AND rules IS NULL AND source_list IS NULL, NULLIF(source_checked_ms, 0) <> updated_at_ms,
+                    (SELECT COUNT(*) FROM playlist_items WHERE playlist_id = playlists.id)
              FROM playlists ORDER BY position, id",
         )?
         .query_map([], |r| {
@@ -158,6 +163,7 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                 updated_at_ms: r.get(6)?,
                 plain: r.get(7)?,
                 changed: r.get(8)?,
+                size: r.get::<_, i64>(9)? as usize,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -212,16 +218,16 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                 if by < from || by > to {
                     continue;
                 }
-                let mut alike = 0.0;
+                let (mut alike, mut same) = (0.0, false);
                 if by <= By::Date {
                     let held = match songs.entry(here.id) {
                         Entry::Occupied(read) => read.into_mut(),
                         Entry::Vacant(unread) => unread.insert(playlist_songs(conn, here.id)?),
                     };
                     let both = match_occurrences(held, &p.items).iter().flatten().count();
-                    let either = held.len() + p.items.len() - both;
+                    let either = here.size + p.items.len() - both;
                     let half = both > 0 && both * 2 >= either;
-                    let (all_here, all_there) = (both > 0 && both == p.items.len(), both == held.len());
+                    let (all_here, all_there) = (both > 0 && both == p.items.len(), both == here.size);
                     let account_s = here.mirror_id.is_some() && here.copy_of.is_none();
                     let is_it = if kept {
                         match here.changed {
@@ -245,8 +251,9 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                         continue;
                     }
                     alike = if either == 0 { 1.0 } else { both as f64 / either as f64 };
+                    same = both == held.len() && both == p.items.len();
                 }
-                pairs.push(Pair { by, alike, named, kept, id, here: here.id });
+                pairs.push(Pair { by, alike, same, named, kept, id, here: here.id });
             }
         }
         // Stable: of equals, the file's first with the library's first.
@@ -273,7 +280,7 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
             let (twice, copy) = if pair.kept {
                 (first.starts_with("custom_sync_"), *first)
             } else {
-                let same = pair.named && pair.alike == 1.0 && !brings_songs(first, pair.here);
+                let same = pair.named && pair.same && !brings_songs(first, pair.here);
                 (same || pair.by == By::Account, pair.id)
             };
             if twice && !found.here.contains_key(pair.id) {

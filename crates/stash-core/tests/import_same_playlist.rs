@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use serde_json::json;
-use stash_core::Library;
 use stash_core::import::{Incoming, Playlist, Song, Summary, web_library};
 use stash_core::link::mirror::clock::Hlc;
 use stash_core::link::mirror::library::LocalVersion;
@@ -14,7 +13,9 @@ use stash_core::link::mirror::record::{Record, Saved};
 use stash_core::link::mirror::song::{MSong, song_in};
 use stash_core::link::mirror::wire::MirrorConfig;
 use stash_core::lists::Heard;
+use stash_core::scan::UNKNOWN_ARTIST;
 use stash_core::smart::Rules;
+use stash_core::{Library, NewTrack, Origin};
 
 /// To the millisecond, as the phone keeps when a playlist was made.
 const NOW: i64 = 1_700_000_000_007;
@@ -158,6 +159,33 @@ fn beta_3_computer(what: &str, sent: &[Playlist]) -> Library {
 fn put_in(library: &mut Library, id: i64, title: &str) {
     let rows = library.adopt_songs(&[song(title)]).unwrap();
     library.add_to_playlist(id, &rows, NOW + 100).unwrap();
+}
+
+/// The listener puts a file with no tags into playlist `id` here.
+fn put_in_untagged(library: &mut Library, id: i64, title: &str) {
+    let file = NewTrack {
+        title: title.into(),
+        artist: UNKNOWN_ARTIST.into(),
+        album_artist: None,
+        album: None,
+        year: None,
+        disc_no: 1,
+        track_no: 0,
+        duration_ms: 200_000,
+        isrc: None,
+        origin: Origin::File,
+        addon_id: None,
+        locator: format!("C:/m/{title}.flac"),
+        codec: Some("flac".into()),
+        sample_rate: Some(44_100),
+        bit_depth: Some(16),
+        added_at: 1_700_000_000,
+        file_size: Some(1),
+        file_mtime: Some(1),
+    };
+    library.add_tracks([file]).unwrap();
+    let row = library.tracks_at(0, 100).unwrap().into_iter().find(|t| t.title == title).unwrap().id;
+    library.add_to_playlist(id, &[row], NOW + 100).unwrap();
 }
 
 /// `list` as a shared mix someone else owns.
@@ -783,6 +811,38 @@ fn of_two_as_close_the_one_with_the_name_is_it() {
     let sent = [made(NOW, list("app-1", "Nights", songs)), made(NOW + 9, list("app-2", "Gym", songs))];
     assert_eq!(import(&mut library, &sent), (1, 0));
     assert_eq!(lists(&library), ["Gym", "Nights"].map(|name| (name.to_string(), strings(songs))));
+}
+
+// ------------------------------------------------------------------------------------------------ files with no tags
+
+#[test]
+fn a_file_with_no_tags_is_one_of_the_playlist_s_songs() {
+    let songs: &[&str] = &["Alpha", "Beta"];
+    let brought = [made(NOW, list("app-5", "Road trip", songs))];
+    // In a service's list that the phone's file brought, it is a change of the listener's.
+    for mut library in [computer(&brought), beta_3_computer("untagged", &brought)] {
+        let mine = only(&library);
+        put_in_untagged(&mut library, mine, "track 07");
+        assert_eq!(cable(&mut library, &[made(NOW, list(ROAD, "Road trip", songs))], &[ROAD]), (1, 2));
+        assert_eq!(titles_of(&library, mine), ["Alpha", "Beta", "track 07"]);
+    }
+    // A playlist of such files only, in the account, has none of the phone's songs.
+    let mut library = Library::open_in_memory().unwrap();
+    let mine = library.create_playlist("Gym", NOW).unwrap();
+    put_in_untagged(&mut library, mine, "track 01");
+    to_account(&mut library, mine, M1);
+    assert_eq!(cable(&mut library, &[made(NOW + 9, list("custom_1", "Gym", songs))], &[]), (1, 2));
+    assert_eq!(titles_of(&library, mine), ["track 01"]);
+}
+
+#[test]
+fn one_the_phone_has_twice_is_here_once_beside_a_file_with_no_tags() {
+    let mut library = Library::open_in_memory().unwrap();
+    let songs: &[&str] = &["Alpha", "Beta", "Gamma"];
+    let night = from_account(&mut library, None, M1, "Night drive", songs);
+    put_in_untagged(&mut library, night, "track 07");
+    let sent = ["app-5", "app-12"].map(|id| made(NOW, list(id, "Night drive", songs)));
+    assert_eq!(import(&mut library, &sent), (0, 0));
 }
 
 // ------------------------------------------------------------------------------------------------ lists the phone keeps, by cable
