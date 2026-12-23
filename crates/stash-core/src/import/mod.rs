@@ -21,6 +21,7 @@ use crate::identity::{isrcs_agree, words_key};
 use crate::library::{Library, NewTrack, Origin, Writer};
 use crate::liked_on::{Origins, counts_as};
 use crate::link::mirror::library::{drop_own_mirrored_plays, phone_list};
+use crate::link::mirror::record::are_copies;
 
 /// A song as an import describes it. Already cleaned by the reader that made it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -673,6 +674,8 @@ impl Library {
             for playlist in &incoming.playlists {
                 merger.playlist(playlist, mirrored.contains(&playlist.external_id))?;
             }
+            let lists = incoming.playlists.iter().map(|p| &p.external_id).filter(|id| phone_list(id));
+            are_copies(&tx, lists.filter_map(|id| merger.found.here.get(id).copied()))?;
             for (song, played_at_ms) in &incoming.plays {
                 merger.play(song, *played_at_ms)?;
             }

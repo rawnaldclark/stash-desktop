@@ -1016,11 +1016,11 @@ fn settings(standin: &Standin, sid: &str, k: &[u8]) -> MirrorConfig {
     read_config(&open(&data_key(k, sid), sid, place::CONFIG, &env).unwrap()).unwrap()
 }
 
-/// The space's settings as an app writes them that doesn't know the names of the lists.
-fn leave_out_the_names(standin: &Standin, sid: &str, (k, epoch): &(Vec<u8>, i64)) {
+/// The space's settings as another app writes them, with these names of lists (none: it doesn't know them).
+fn write_the_names(standin: &Standin, sid: &str, (k, epoch): &(Vec<u8>, i64), from: BTreeMap<String, String>) {
     let old = settings(standin, sid, k);
-    let left_out = MirrorConfig { at: Hlc(old.at.0 + 1, 0, old.at.2.clone()), from: BTreeMap::new(), ..old };
-    let env = seal(&data_key(k, sid), sid, *epoch, place::CONFIG, &config_doc(&left_out)).unwrap();
+    let next = MirrorConfig { at: Hlc(old.at.0 + 1, 0, old.at.2.clone()), from, ..old };
+    let env = seal(&data_key(k, sid), sid, *epoch, place::CONFIG, &config_doc(&next)).unwrap();
     let mut world = standin.world();
     let slot = &mut world.spaces.get_mut(sid).unwrap().config;
     let at = slot.as_ref().unwrap().1;
@@ -1073,7 +1073,7 @@ fn the_settings_say_which_list_of_a_phone_s_each_copy_was_taken_from() {
     assert_eq!(named(), copies);
 
     // Settings written since by an app that leaves it out: said again, once.
-    leave_out_the_names(&standin, &sid, &(k.clone(), epoch));
+    write_the_names(&standin, &sid, &(k.clone(), epoch), BTreeMap::new());
     let writes = || standin.calls("PUT", &format!("/spaces/{sid}/slots/config")).len();
     let before = writes();
     synced(&a);
@@ -1103,6 +1103,37 @@ fn weekly(id: &str, titles: &[&str]) -> Incoming {
 fn weekly_by_cable(dir: &Path, titles: &[&str]) -> usize {
     let sent = weekly(WEEKLY, titles);
     lib(dir).import_mirroring(&sent, &[WEEKLY.to_string()].into(), &sent.playlists).unwrap().playlists_added
+}
+
+#[test]
+fn a_list_found_in_the_account_by_cable_is_named_for_the_computers_after_it() {
+    let standin = Standin::new();
+    // The first computer has it from the phone's file, which doesn't say what it is.
+    let (a_dir, a, sid) = made("named-a", &standin, "mirror_named", |d| {
+        lib(d).import(&weekly("app-5", &["Alpha", "Beta"])).unwrap();
+    });
+    synced(&a);
+    let key = space_key(&standin, "mirror_named");
+    let named = || settings(&standin, &sid, &key.0).from.into_values().collect::<Vec<_>>();
+    assert!(named().is_empty());
+    let (b_dir, b) = signed_in("named-b", &standin, "mirror_named", |_| {});
+    synced(&b);
+    assert_eq!(weekly_by_cable(&b_dir, &["Alpha", "Beta"]), 0);
+    synced(&b);
+    assert_eq!(named(), [WEEKLY]);
+    // The third gets it by cable a week later, with other songs.
+    let (c_dir, c) = signed_in("named-c", &standin, "mirror_named", |_| {});
+    synced(&c);
+    assert_eq!(weekly_by_cable(&c_dir, &["Gamma"]), 0);
+    synced(&c);
+    synced(&a);
+    assert_eq!((playlist_names(&a), playlist_named(&a_dir, "Weekly")), (vec!["Weekly".to_string()], songs(&["Gamma"])));
+    // Another device that says it is the copy of another list is left to say so: two that both know better would write forever.
+    let other = "youtube-PLabcdefghijklmnopqrstu0000005";
+    let mine = settings(&standin, &sid, &key.0).from;
+    write_the_names(&standin, &sid, &key, mine.into_keys().map(|mid| (mid, other.to_string())).collect());
+    synced(&b);
+    assert_eq!(named(), [other]);
 }
 
 #[test]
@@ -1246,7 +1277,7 @@ fn settings_that_refuse_the_names_keep_nothing_back_that_was_made_here() {
     });
     synced(&a);
     let key = space_key(&standin, "mirror_from_refused");
-    leave_out_the_names(&standin, &sid, &key);
+    write_the_names(&standin, &sid, &key, BTreeMap::new());
     let slot = format!("/spaces/{sid}/slots/config");
     for _ in 0..1_000 {
         standin.queue("PUT", &slot, 400, "bad_request", json!({}));
