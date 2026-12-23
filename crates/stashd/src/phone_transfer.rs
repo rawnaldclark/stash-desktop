@@ -4236,9 +4236,10 @@ mod tests {
                 { "item": had, "likedAt": 102 }, { "item": far, "likedAt": 103 },
             ],
             "playlists": [
-                { "id": "app-9", "name": "Daily Mix 1", "from": "spotify", "items": [far, by_isrc, far, by_video, had, three] },
-                { "id": "app-2", "name": "Gym", "items": [three, far] },
-                { "id": "app-12", "name": "Supermix", "from": "youtube", "items": [] },
+                { "id": "app-9", "name": "Daily Mix 1", "createdAt": 9, "from": "spotify",
+                  "items": [far, by_isrc, far, by_video, had, three] },
+                { "id": "app-2", "name": "Gym", "createdAt": 2, "items": [three, far] },
+                { "id": "app-12", "name": "Supermix", "createdAt": 12, "from": "youtube", "items": [] },
             ],
             "history": [{ "item": far, "playedAt": 300 }, { "item": by_isrc, "playedAt": 301 }],
         })
@@ -5086,8 +5087,8 @@ mod tests {
         let here = Here::asking("library-mirror-first");
         // Here already from another file (or the other Stash on the phone): the Daily Mix and Gym, by the same ids.
         let before = json!({ "kind": "stash-web-library", "v": 1, "playlists": [
-            { "id": "app-9", "name": "Daily Mix 1", "items": [{ "title": "Old Song", "artist": "Someone" }] },
-            { "id": "app-2", "name": "Gym", "items": [{ "title": "Old Song", "artist": "Someone" }] } ] });
+            { "id": "app-9", "name": "Daily Mix 1", "createdAt": 9, "items": [{ "title": "Old Song", "artist": "Someone" }] },
+            { "id": "app-2", "name": "Gym", "createdAt": 2, "items": [{ "title": "Old Song", "artist": "Someone" }] } ] });
         let incoming = import::web_library::read(before.to_string().as_bytes(), 1).unwrap();
         here.library.lock().unwrap().import(&incoming).unwrap();
         let phone = sending_library("Test phone");
@@ -5100,6 +5101,58 @@ mod tests {
             ["Far Away", "First of all", "Far Away", "Song 2 (Official Video)", "Song 0.wav", "Song 3.wav"]
         );
         assert_eq!(playlist_songs(&here, "Gym"), ["Old Song", "Song 3.wav", "Far Away"]);
+    }
+
+    #[test]
+    fn only_the_songs_here_cut_no_list_another_computer_put_in_the_account() {
+        use stash_core::link::mirror::{clock::Hlc, library::LocalVersion, record::Record, song::song_in, wire::MirrorConfig};
+        let here = Here::asking("library-only-here-another-s");
+        let road = "m_AAAAAAAAAAAAAAAA";
+        {
+            let song = |title| song_in(&json!({ "title": title, "artist": "Nobody", "durationMs": 200_000 }), 8).unwrap();
+            let items = vec![song("Far Away"), song("Further")];
+            let mut library = here.library.lock().unwrap();
+            library.mirror_put_playlist(None, road, &LocalVersion { name: "Road".into(), items, ..LocalVersion::default() }).unwrap();
+            let mut config = MirrorConfig::off(Hlc(9, 0, "d_computercompute".into()));
+            config.ids = vec![road.into()];
+            config.from = [(road.to_string(), "spotify-6".to_string())].into();
+            let record = Record { config: Some(config), map: library.mirror_ids().unwrap(), ..Record::new("s_space") };
+            library.mirror_save(&mut Default::default(), &record).unwrap();
+        }
+        // The phone's Road is Far Away alone by now, which isn't downloaded. With every song the list is made that, and it goes by
+        // the phone's id from then on; it is still the other computer's.
+        for (sent_at_ms, only_here, songs) in [(9, true, 2), (10, false, 1), (11, true, 1)] {
+            let phone = one_more("Test phone", sent_at_ms, false, &live_at(sent_at_ms));
+            let mut tries = Tries::default();
+            here.take(&phone, &mut tries);
+            assert_eq!(choose_with(&here, sent_at_ms, Choice::All, parts(false, false, &["spotify-6"], only_here)), Ok(1));
+            assert_eq!(here.take(&phone, &mut tries).unwrap().state, "done");
+            assert_eq!(playlists(&here), [("Road".to_string(), songs)]);
+        }
+    }
+
+    #[test]
+    fn only_the_songs_here_cut_no_list_a_file_brought() {
+        let here = Here::asking("library-only-here-a-file-s");
+        // The phone's file brought its Road in whole, under its number there.
+        let made = json!(1_700_000_000_007_i64);
+        let items = json!([item("Far Away", "Nobody", json!({})), item("Further", "Nobody", json!({}))]);
+        let file = json!({ "kind": "stash-web-library", "v": 1, "playlists": [
+            { "id": "app-6", "name": "Road", "createdAt": made, "items": items } ] });
+        let incoming = import::web_library::read(file.to_string().as_bytes(), 1).unwrap();
+        here.library.lock().unwrap().import(&incoming).unwrap();
+        // By cable it is Far Away alone by now, which isn't downloaded. With every song the list is made that, and it is the
+        // phone's own from then on: only the songs here are none.
+        for (sent_at_ms, only_here, songs) in [(9, true, 2), (10, false, 1), (11, true, 0)] {
+            let mut library = live_at(sent_at_ms);
+            library["playlists"].as_array_mut().unwrap().iter_mut().find(|p| p["id"] == "spotify-6").unwrap()["createdAt"] = made.clone();
+            let phone = one_more("Test phone", sent_at_ms, false, &library);
+            let mut tries = Tries::default();
+            here.take(&phone, &mut tries);
+            assert_eq!(choose_with(&here, sent_at_ms, Choice::All, parts(false, false, &["spotify-6"], only_here)), Ok(1));
+            assert_eq!(here.take(&phone, &mut tries).unwrap().state, "done");
+            assert_eq!(playlists(&here), [("Road".to_string(), songs)]);
+        }
     }
 
     #[test]

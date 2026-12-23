@@ -560,6 +560,15 @@ pub struct Saved {
     map: BTreeMap<String, i64>,
 }
 
+/// The copies the account's computers made of lists a phone keeps, by mirror id, each with the phone's id for its list: what the
+/// newest settings kept here say (sync-v1 §5.2 `from`). None with no account.
+pub(crate) fn copies_of_lists(conn: &rusqlite::Connection) -> Result<BTreeMap<String, String>> {
+    let config: Option<String> =
+        conn.query_row("SELECT value FROM mirror_state WHERE key = 'config'", [], |r| r.get(0)).optional()?;
+    let config = config.and_then(|c| serde_json::from_str::<Value>(&c).ok()).and_then(|c| read_config(&c).ok());
+    Ok(config.map(|c| c.from).unwrap_or_default())
+}
+
 impl Library {
     /// The mirror's record as kept, or None (none kept, or one this build doesn't read). `saved` now holds what was read.
     pub fn mirror_load(&self, saved: &mut Saved) -> Result<Option<Record>> {
@@ -623,6 +632,13 @@ impl Library {
         let mut stmt = self.conn.prepare("SELECT mirror_id, id FROM playlists WHERE mirror_id IS NOT NULL")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether playlist `id` came here through the account: another device put it there.
+    pub fn mirrored_from_another(&self, id: i64) -> Result<bool> {
+        let sql = "SELECT mirror_id FROM playlists p WHERE id = ?1 AND mirror_id IS NOT NULL AND NOT EXISTS
+                   (SELECT 1 FROM mirror_state s, json_each(s.value) given WHERE s.key = 'mine' AND given.value = p.mirror_id)";
+        Ok(self.conn.prepare_cached(sql)?.exists([id])?)
     }
 
     /// Writes `r` in one transaction: only the rows that differ from `saved`, and the playlists' mirror ids as `r.map` says.

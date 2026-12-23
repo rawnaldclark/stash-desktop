@@ -856,8 +856,9 @@ fn autoplay_goes_on_with_similar_music_when_the_queue_ends() {
         "/api/player/play",
         json!({ "ids": [rig.id("AUD-20231004-WA0012")] }),
     );
+    // The songs are in the queue a moment before the station is told.
     let now = client.player_until("autoplay from the library", |s| {
-        s["queue_len"].as_u64() > Some(1)
+        s["queue_len"].as_u64() > Some(1) && s["station"].is_object()
     });
     assert_eq!(
         (&now["station"]["kind"], &now["station"]["via"]),
@@ -1186,8 +1187,9 @@ fn a_build_without_the_proxy_has_no_radio() {
     assert_eq!(status, 404);
     // Autoplay picks from the library, as it always did.
     client.post("/api/player/play", json!({ "ids": [rig.id("Teardrop")] }));
+    // The songs are in the queue a moment before the station is told.
     let now = client.player_until("autoplay from the library", |s| {
-        s["queue_len"].as_u64() > Some(1)
+        s["queue_len"].as_u64() > Some(1) && s["station"].is_object()
     });
     assert_eq!(
         (&now["station"]["kind"], &now["station"]["via"]),
