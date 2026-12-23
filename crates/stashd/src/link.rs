@@ -385,10 +385,37 @@ fn ws_of(base: &str) -> String {
     base.trim_end_matches('/').replacen("https://", "wss://", 1).replacen("http://", "ws://", 1)
 }
 
-/// This computer's name, as the phone shows it.
+/// This computer's name, as the phone shows it. The system is asked once: the window reads it every few seconds.
 fn computer_name() -> String {
-    let host = std::env::var("COMPUTERNAME").unwrap_or_default();
-    if host.trim().is_empty() { "Stash on this computer".into() } else { format!("Stash on {}", host.trim()) }
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| stash_on(&system_name().unwrap_or_default())).clone()
+}
+
+/// What the system calls this computer: on a Mac the name its owner sees and gives it ("Ann's MacBook Air"), else its host name.
+fn system_name() -> Option<String> {
+    if cfg!(windows) {
+        std::env::var("COMPUTERNAME").ok()
+    } else if cfg!(target_os = "macos") {
+        let says = |program: &str, args: &[&str]| {
+            let mut command = std::process::Command::new(program);
+            command.args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            command.output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        says("/usr/sbin/scutil", &["--get", "ComputerName"]).or_else(|| says("/bin/hostname", &[]))
+    } else {
+        std::fs::read_to_string("/proc/sys/kernel/hostname").or_else(|_| std::fs::read_to_string("/etc/hostname")).ok()
+    }
+}
+
+/// "Stash on" and the computer's name: "this computer" where the system has none, or only the one every computer has.
+fn stash_on(host: &str) -> String {
+    const NAMELESS: &str = "Stash on this computer";
+    let host = plain_name(host);
+    let host = host.strip_suffix(".local").unwrap_or(&host);
+    if host.is_empty() || host.split('.').next().is_some_and(|h| h.eq_ignore_ascii_case("localhost")) {
+        return NAMELESS.into();
+    }
+    clean_name(&format!("Stash on {host}"), NAMELESS)
 }
 
 /// A name as a label holds it: plain, at most 60 characters, never empty.
@@ -2276,6 +2303,17 @@ mod tests {
         assert!(said.starts_with("Data at line 1"), "{said}");
         let e = serde_json::from_slice::<Kept>(br#"{"device":{"token":"a-SECRET-test-token""#).err().expect("cut short");
         assert!(!unread_why(&e).contains("SECRET"));
+    }
+
+    #[test]
+    fn a_computer_goes_by_the_system_s_name_for_it() {
+        assert_eq!(stash_on("DESKTOP-4K2"), "Stash on DESKTOP-4K2");
+        assert_eq!(stash_on("Ann's MacBook Air\n"), "Stash on Ann's MacBook Air");
+        assert_eq!(stash_on("anns-macbook-air.local\n"), "Stash on anns-macbook-air");
+        for nameless in ["", " \n", "localhost\n", "localhost.localdomain", "Localhost.local"] {
+            assert_eq!(stash_on(nameless), "Stash on this computer", "{nameless:?}");
+        }
+        assert_eq!(stash_on(&"a".repeat(200)).chars().count(), MAX_LABEL);
     }
 
     #[cfg(not(windows))]
