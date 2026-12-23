@@ -74,7 +74,7 @@ struct Here {
     updated_at_ms: Option<i64>,
     /// Whether it was changed here since the phone's file brought it in. None: no file of the phone's did, or it was before that was kept.
     changed: Option<bool>,
-    /// Its songs are its own: no shared mix, no smart playlist, not a source's list.
+    /// Its songs are its own: no smart playlist, not a source's list.
     plain: bool,
     /// How many songs it has, with the files that have no tags ([`playlist_songs`] leaves them out).
     size: usize,
@@ -137,6 +137,8 @@ pub(super) struct Found {
 /// - Of those that leaves, one made then is it when at least half of all the songs of the two are in both (renamed since). With a
 ///   whole second only when one of the two has all songs of the other, too, and not when both have a number: a phone has many of
 ///   that time.
+/// - A shared mix is the one that follows its link. When only one of the two is a mix (its owner stopped sharing), its id says so, or its
+///   number with when it was made, and nothing else.
 /// - The songs of a list the phone keeps (`kept_there`, [`phone_list`]) take the place of those here, so it is never one of the
 ///   listener's own by its name and songs, nor one of theirs the copy of it. (Another player's file doesn't say which is a copy:
 ///   one of its name with just its songs is.) It is a playlist a file brought, which doesn't say what the phone keeps, by when it
@@ -145,9 +147,8 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
     let copies = copies_of_lists(conn)?;
     let all: Vec<Here> = conn
         .prepare(
-            "SELECT id, name, external_id, mirror_id, follow_id, created_at_ms, updated_at_ms,
-                    follow_id IS NULL AND rules IS NULL AND source_list IS NULL, NULLIF(source_checked_ms, 0) <> updated_at_ms,
-                    (SELECT COUNT(*) FROM playlist_items WHERE playlist_id = playlists.id)
+            "SELECT id, name, external_id, mirror_id, follow_id, created_at_ms, updated_at_ms, rules IS NULL AND source_list IS NULL,
+                    NULLIF(source_checked_ms, 0) <> updated_at_ms, (SELECT COUNT(*) FROM playlist_items WHERE playlist_id = playlists.id)
              FROM playlists ORDER BY position, id",
         )?
         .query_map([], |r| {
@@ -183,7 +184,6 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
         for p in theirs.iter().filter(|p| !found.here.contains_key(&p.external_id)) {
             let (id, name, its_number) = (p.external_id.as_str(), name_key(&p.name), number(&p.external_id));
             let kept = phone_list(id) || kept_there.contains(id);
-            let own = !kept && p.follow_id.is_none() && p.rules.is_none();
             for here in &all {
                 let named = here.name == name;
                 // A list of the phone's still has its name when the account made it the second of two.
@@ -194,11 +194,19 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                 let precise = made_then && p.created_at_ms.is_some_and(|at| at % 1000 != 0);
                 let alone = kept && made_then && p.created_at_ms.is_some_and(|at| times[&at] == (1, 1));
                 let dated = made_then && (numbered || (precise && (called || alone)));
-                let may_be = here.plain
+                // A shared mix goes by its own id. When its owner stopped sharing it, one of the two may not know that yet.
+                let plain = here.plain
+                    && p.rules.is_none()
+                    && match (&p.follow_id, &here.follow_id) {
+                        (None, None) => true,
+                        (Some(_), Some(_)) => false,
+                        _ => numbered && made_then,
+                    };
+                let may_be = plain
                     && if kept {
                         number_here.is_some() && made_then
                     } else {
-                        own && (its_number.is_some() || here.copy_of.is_none() || !id.starts_with("custom_"))
+                        here.copy_of.is_none() || !id.starts_with("custom_")
                     };
                 let by = if (p.follow_id.is_some() && here.follow_id == p.follow_id)
                     || (here.mirror_id.is_some() && here.mirror_id.as_deref() == id.strip_prefix("custom_sync_"))
@@ -212,7 +220,7 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                     By::Date
                 } else if may_be && (called || dated) {
                     By::Songs
-                } else if may_be && own && made_then && !taken.contains_key(&here.id) {
+                } else if may_be && !kept && made_then && !taken.contains_key(&here.id) {
                     By::Time
                 } else {
                     continue;
