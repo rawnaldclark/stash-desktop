@@ -61,6 +61,8 @@ struct Here {
     follow_id: Option<String>,
     created_at_ms: Option<i64>,
     updated_at_ms: Option<i64>,
+    /// Whether it was changed here since a file brought it in. None: one from before that was kept.
+    changed: Option<bool>,
     /// Its songs are its own: no shared mix, no smart playlist, not a source's list.
     plain: bool,
     /// The list of a phone's it is a copy of, made here or by another computer of the account's (sync-v1 §5.2 `from`).
@@ -70,7 +72,7 @@ struct Here {
 /// What says that a playlist of a file is one here, the surest last.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum By {
-    /// Its name, or when it was made, with its songs.
+    /// Its name and its songs, or when it was made.
     Songs,
     /// Its name and when it was made, to the millisecond: the phone writes the same time into its file and by cable.
     Date,
@@ -109,19 +111,21 @@ pub(super) struct Found {
 /// The surest go together first ([`By`]), then the closest, each once: of two with one name each finds its own, and a library that
 /// has a playlist twice already ("Night drive" and "Night drive (computer)") gets no third.
 ///
-/// - When it was made says so with its name or its number, or with at least half of all the songs of the two in both (renamed since).
-/// - The account's playlist of its name is it when half are in both too, or when one of the two has all songs of the other: either
-///   may be the newer. (Not when only the account's lacks some and the file has a number for it: that may be a service's list.)
-/// - Any other of its name is it with the same songs, or with its number and at least half of its songs.
+/// - When it was made says so, whatever its name and its songs are by now. A whole second doesn't: when the app began to keep it
+///   (0.5.0), every playlist it had got one such time. With the phone's number for it that says so too.
+/// - One of its name is it when at least half of all the songs of the two are in both, or with its number half of the file's. So is
+///   one made at a time that two playlists have.
+/// - When one of the two has all songs of the other, too, if both have one time, or if it is the account's: either may be the
+///   newer. (Not when only the account's lacks some and the file has a number for it: that may be a service's list.)
 /// - The songs of a list the phone keeps (`kept_there`, [`phone_list`]) take the place of those here, so it is never one of the
 ///   listener's own by its name and songs, nor one of theirs the copy of it. It is a playlist a file brought, which doesn't say
-///   what the phone keeps, by when it was made, unless that was changed here since.
+///   what the phone keeps, by when it was made, unless it was changed here since.
 pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &HashSet<String>) -> Result<Found> {
     let copies = copies_of_lists(conn)?;
     let all: Vec<Here> = conn
         .prepare(
             "SELECT id, name, external_id, mirror_id, follow_id, created_at_ms, updated_at_ms,
-                    follow_id IS NULL AND rules IS NULL AND source_list IS NULL
+                    follow_id IS NULL AND rules IS NULL AND source_list IS NULL, source_checked_ms <> updated_at_ms
              FROM playlists ORDER BY position, id",
         )?
         .query_map([], |r| {
@@ -137,9 +141,15 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                 created_at_ms: r.get(5)?,
                 updated_at_ms: r.get(6)?,
                 plain: r.get(7)?,
+                changed: r.get(8)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
+
+    let mut times: HashMap<i64, (usize, usize)> = HashMap::new();
+    theirs.iter().filter_map(|p| p.created_at_ms).for_each(|at| times.entry(at).or_default().0 += 1);
+    all.iter().filter_map(|here| here.created_at_ms).for_each(|at| times.entry(at).or_default().1 += 1);
+    let precise = |at: i64| at % 1000 != 0;
 
     let mut found = Found::default();
     let mut taken: HashMap<i64, &str> = HashMap::new();
@@ -155,10 +165,13 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                 let named = here.name == name;
                 let number_here = here.external_id.as_deref().and_then(number);
                 let numbered = its_number.is_some() && number_here == its_number;
-                let made_then = p.created_at_ms.is_some() && here.created_at_ms == p.created_at_ms;
+                let made_then = p.created_at_ms.filter(|at| here.created_at_ms == Some(*at));
+                let dated = made_then.is_some_and(|at| numbered || (precise(at) && times[&at] == (1, 1)));
+                let maybe_dated = dated || (own && made_then.is_some_and(precise));
+                let made_then = made_then.is_some();
                 let may_be = here.plain
                     && if kept {
-                        number_here.is_some() && here.updated_at_ms <= p.updated_at_ms
+                        number_here.is_some() && made_then
                     } else {
                         own && (its_number.is_some() || here.copy_of.is_none())
                     };
@@ -170,10 +183,8 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                     By::Id
                 } else if kept && here.copy_of.as_deref() == Some(id) {
                     By::Copy
-                } else if may_be && named && made_then {
-                    By::Date
-                } else if may_be && own && (named || made_then) {
-                    By::Songs
+                } else if may_be && (named || maybe_dated) {
+                    if kept || (named && dated) { By::Date } else { By::Songs }
                 } else {
                     continue;
                 };
@@ -188,13 +199,19 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                     };
                     let both = match_occurrences(held, &p.items).iter().flatten().count();
                     let either = held.len() + p.items.len() - both;
-                    let half = both > 0 && both * 2 >= either;
-                    let is_it = if made_then {
-                        named || numbered || half
-                    } else if here.mirror_id.is_some() && here.copy_of.is_none() {
-                        half || both == p.items.len() || (both == held.len() && its_number.is_none())
+                    let (all_here, all_there) = (both > 0 && both == p.items.len(), both == held.len());
+                    let account_s = here.mirror_id.is_some() && here.copy_of.is_none();
+                    let is_it = if kept {
+                        match here.changed {
+                            Some(changed) => !changed && (dated || all_there),
+                            None => all_there || (dated && here.updated_at_ms == p.updated_at_ms),
+                        }
                     } else {
-                        both == either || (numbered && both * 2 >= p.items.len())
+                        dated
+                            || either == 0
+                            || (both > 0 && (both * 2 >= either || (numbered && both * 2 >= p.items.len())))
+                            || (all_here && (made_then || account_s))
+                            || (all_there && (made_then || (account_s && its_number.is_none())))
                     };
                     if !is_it {
                         continue;

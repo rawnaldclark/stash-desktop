@@ -335,8 +335,8 @@ impl Merger<'_> {
             .unwrap_or(false))
     }
 
-    /// Playlist `id` is `theirs` of a phone's file: when the phone says it was made finds it from now on, however it has changed. It
-    /// goes by the phone's own id for it when all it had was a phone's number, or when the phone keeps the list (`kept`), as that id
+    /// Playlist `id` is `theirs` of a phone's file: when the phone says it was made finds it from now on, however it has changed (not
+    /// when it was made here before: the phone got it from here). It goes by the phone's own id for it when all it had was a phone's number, or when the phone keeps the list (`kept`), as that id
     /// says so; one made here keeps its id, which this computer's files have.
     fn is_theirs(&self, id: i64, theirs: &Playlist, kept: bool) -> crate::Result<()> {
         let to = theirs.external_id.as_str();
@@ -345,7 +345,7 @@ impl Merger<'_> {
             return Ok(());
         }
         self.tx
-            .prepare_cached("UPDATE playlists SET created_at_ms = COALESCE(?2, created_at_ms) WHERE id = ?1")?
+            .prepare_cached("UPDATE playlists SET created_at_ms = COALESCE(MIN(created_at_ms, ?2), ?2, created_at_ms) WHERE id = ?1")?
             .execute(params![id, theirs.created_at_ms])?;
         let has: Option<String> = self
             .tx
@@ -404,9 +404,10 @@ impl Merger<'_> {
                 };
                 self.tx
                     .prepare_cached(
-                        "INSERT INTO playlists(external_id, name, created_at_ms, updated_at_ms, follow_id, follow_version,
-                                               follow_shared_by, rules, position)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT IFNULL(MAX(position), 0) + 1 FROM playlists))",
+                        // `source_checked_ms`: as the file has it. It says `updated_at_ms` until it is changed here.
+                        "INSERT INTO playlists(external_id, name, created_at_ms, updated_at_ms, source_checked_ms, follow_id,
+                                               follow_version, follow_shared_by, rules, position)
+                         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, (SELECT IFNULL(MAX(position), 0) + 1 FROM playlists))",
                     )?
                     .execute(params![
                         external_id,
@@ -587,6 +588,13 @@ impl Library {
         kept_there: &HashSet<String>,
     ) -> crate::Result<HashMap<String, i64>> {
         Ok(same_playlist::playlists(&self.conn, playlists, kept_there)?.here)
+    }
+
+    /// Whether a phone's file brought playlist `id` in, which the phone calls `theirs` by cable. The file had every song of it.
+    pub fn brought_by_file(&self, id: i64, theirs: &str) -> crate::Result<bool> {
+        let has: Option<String> =
+            self.conn.prepare_cached("SELECT external_id FROM playlists WHERE id = ?1")?.query_row([id], |r| r.get(0))?;
+        Ok(same_playlist::number(theirs).is_none() && has.as_deref().and_then(same_playlist::number).is_some())
     }
 
     /// Merges `incoming` into the library, all of it or (on an error) none of it.
