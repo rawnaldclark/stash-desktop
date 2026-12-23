@@ -201,10 +201,21 @@ pub(super) struct Found {
 ///   that time.
 /// - A shared mix is the one that follows its link. When only one of the two is a mix (its owner stopped sharing), its id says so, or its
 ///   number with when it was made, and nothing else.
-/// - The songs of a list the phone keeps (`kept_there`, [`phone_list`]) take the place of those here, so it is never one of the
-///   listener's own by its name and songs, nor one of theirs the copy of it. (Another player's file doesn't say which is a copy:
-///   one of its name with just its songs is.) It is a playlist a file brought, which doesn't say what the phone keeps, by when it
-///   was made, unless it was changed here since.
+///
+/// A list the phone keeps for a service (`kept_there`, [`phone_list`]) comes by cable, and its songs take the place of those here. So
+/// it is told otherwise:
+///
+/// - By its id, or as the account's settings say: another computer's copy of it.
+/// - By when it was made, among the playlists that files brought, which don't say what the phone keeps: with its name, or alone when
+///   no other was made then. With a whole second by its name, and half of all the songs or all of those here. Not when its songs or
+///   its name were changed here since, unless it has just the list's songs and its name. (A new order is no change, nor is the
+///   account's "Gym (computer)".) When nothing says whether it was changed, since another app's file or an earlier version brought
+///   it: only when the list has all its songs, or was last changed when it was.
+/// - Last, by its name and just its songs, among the account's: the listener signed in first.
+///
+/// Nor is a playlist of the listener's own the copy of such a list, but a file doesn't say which are the listener's own. One in the
+/// phone's file is the copy of its name when half of the songs are in both, so an own one goes into it and is replaced with it by the
+/// next cable; one in another player's file only when it has just the copy's songs.
 pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &HashSet<String>) -> Result<Found> {
     let copies = copies_of_lists(conn)?;
     let all: Vec<Here> = conn
