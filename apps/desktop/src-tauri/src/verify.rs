@@ -7,8 +7,9 @@
 //!
 //! The window is the service's page and nothing else: it is given no script, no key to the core and no permission,
 //! opens only `https`, `about` and `data` addresses, and keeps its data in a folder apart from the main window's,
-//! deleted before it opens and after it closes. The callback's scheme is never registered with the system: it is
-//! caught here, so it cannot reach Mornye or another app that answers it.
+//! deleted before it opens and after it closes (on a Mac in memory, as the YouTube sign-in's: see `sign_in`). The
+//! callback's scheme is never registered with the system: it is caught here, so it cannot reach Mornye or another app
+//! that answers it.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -71,6 +72,8 @@ pub fn shell(app: AppHandle, folder: PathBuf) -> VerifyShell {
                 .inner_size(520.0, 760.0)
                 .min_inner_size(380.0, 520.0)
                 .data_directory(fresh.clone())
+                // Its own store on a Mac too, where the folder does nothing: wiping it leaves the main window's alone.
+                .incognito(cfg!(target_os = "macos"))
                 .on_navigation(navigating)
                 .build();
             match built {

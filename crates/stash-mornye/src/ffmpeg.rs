@@ -3,6 +3,7 @@
 //! system's; its own is fetched when the listener asks, on Windows: the newest release build of FFmpeg-Builds (LGPL)
 //! on GitHub, checked against the SHA-256 the release publishes, of which only `ffmpeg.exe` is kept.
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -20,15 +21,23 @@ const RELEASE: &str =
 /// The largest archive taken.
 const LARGEST: u64 = 400 * 1024 * 1024;
 
-/// Stash's own copy in `tools`, else the system's on the PATH.
+/// Stash's own copy in `tools`, else the system's.
 pub fn find(tools: &Path) -> Option<PathBuf> {
-    let own = tools.join(EXE);
-    if own.is_file() {
-        return Some(own);
-    }
-    std::env::split_paths(&std::env::var_os("PATH")?)
+    places(tools, std::env::var_os("PATH"))
+        .into_iter()
         .map(|dir| dir.join(EXE))
         .find(|path| path.is_file())
+}
+
+/// The folders FFmpeg is looked for in, first to last: Stash's own, the PATH's, and on a Mac Homebrew's two (Apple's
+/// chips and Intel's), which are not on the PATH of an app opened from the Dock.
+fn places(tools: &Path, path: Option<OsString>) -> Vec<PathBuf> {
+    let mut places = vec![tools.to_path_buf()];
+    places.extend(path.iter().flat_map(std::env::split_paths));
+    if cfg!(target_os = "macos") {
+        places.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    }
+    places
 }
 
 /// The build's name for this computer, when there is one Stash can fetch.
@@ -232,6 +241,28 @@ pub fn fetch(tools: &Path, told: &dyn Fn(u64, Option<u64>)) -> Result<PathBuf, S
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn it_is_looked_for_in_stash_s_folder_then_the_path_s_then_a_mac_s_homebrew_s() {
+        // The PATH a Mac gives an app opened from the Dock.
+        let dock = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+        let brew: &[&str] = if cfg!(target_os = "macos") {
+            &["/opt/homebrew/bin", "/usr/local/bin"]
+        } else {
+            &[]
+        };
+        let looked = |path: Option<OsString>| -> Vec<String> {
+            places(Path::new("tools"), path)
+                .iter()
+                .map(|dir| dir.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(
+            looked(Some(std::env::join_paths(dock).unwrap())),
+            [&["tools"], &dock[..], brew].concat()
+        );
+        assert_eq!(looked(None), [&["tools"], brew].concat());
+    }
 
     #[test]
     fn the_newest_release_build_is_picked_else_master() {
