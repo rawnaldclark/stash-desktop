@@ -99,19 +99,56 @@ enum By {
     Account,
 }
 
-/// A playlist of the file (`id`) that may be the one here (`here`).
+/// The songs of a playlist of the file and of one here.
+struct Songs {
+    /// How many are in both.
+    both: usize,
+    /// How many the two have, one in both counted once.
+    either: usize,
+    /// They have the same ones, but for files here that have no tags.
+    same: bool,
+}
+
+impl Songs {
+    fn of(held: &[MSong], here: &Here, theirs: &Playlist) -> Songs {
+        let both = match_occurrences(held, &theirs.items).iter().flatten().count();
+        let same = both == held.len() && both == theirs.items.len();
+        Songs { both, either: here.size + theirs.items.len() - both, same }
+    }
+    /// How much of them is in both: 1 when they are all.
+    fn alike(&self) -> f64 {
+        if self.either == 0 { 1.0 } else { self.both as f64 / self.either as f64 }
+    }
+}
+
+/// The songs of the playlists here, each read when first asked for.
+struct Held<'c> {
+    conn: &'c Connection,
+    songs: HashMap<i64, Vec<MSong>>,
+}
+
+impl Held<'_> {
+    fn songs(&mut self, here: i64) -> Result<&[MSong]> {
+        Ok(match self.songs.entry(here) {
+            Entry::Occupied(read) => read.into_mut(),
+            Entry::Vacant(unread) => unread.insert(playlist_songs(self.conn, here)?),
+        })
+    }
+}
+
+/// A playlist of the file (`theirs`) that may be the one here (`here`).
 struct Pair<'p> {
     by: By,
     /// How much of all the songs of the two is in both: 1 when they are the same, 0 when it wasn't looked at.
     alike: f64,
-    /// They have the same songs, but for files here that have no tags.
+    /// They have the same songs, as far as was looked at.
     same: bool,
     /// They have one name.
     named: bool,
     /// It is a list the phone keeps.
     kept: bool,
-    id: &'p str,
-    here: i64,
+    theirs: &'p Playlist,
+    here: &'p Here,
 }
 
 /// Which playlists here a file's are ([`playlists`]).
@@ -176,8 +213,8 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
     all.iter().filter_map(|here| here.created_at_ms).for_each(|at| times.entry(at).or_default().1 += 1);
 
     let mut found = Found::default();
-    let mut taken: HashMap<i64, &str> = HashMap::new();
-    let mut songs: HashMap<i64, Vec<MSong>> = HashMap::new();
+    let mut taken: HashMap<i64, &Playlist> = HashMap::new();
+    let mut held = Held { conn, songs: HashMap::new() };
     // By what they are called first; the songs only of those that leaves.
     for (from, to) in [(By::Copy, By::Account), (By::Songs, By::Date), (By::Time, By::Time)] {
         let mut pairs: Vec<Pair<'_>> = Vec::new();
@@ -228,14 +265,10 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                 if by < from || by > to {
                     continue;
                 }
-                let (mut alike, mut same) = (0.0, false);
+                let mut pair = Pair { by, alike: 0.0, same: false, named, kept, theirs: p, here };
                 if by <= By::Date {
-                    let held = match songs.entry(here.id) {
-                        Entry::Occupied(read) => read.into_mut(),
-                        Entry::Vacant(unread) => unread.insert(playlist_songs(conn, here.id)?),
-                    };
-                    let both = match_occurrences(held, &p.items).iter().flatten().count();
-                    let either = here.size + p.items.len() - both;
+                    let songs = Songs::of(held.songs(here.id)?, here, p);
+                    let Songs { both, either, .. } = songs;
                     let half = both > 0 && both * 2 >= either;
                     let (all_here, all_there) = (both > 0 && both == p.items.len(), both == here.size);
                     let account_s = here.mirror_id.is_some() && here.copy_of.is_none();
@@ -260,42 +293,54 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                     if !is_it {
                         continue;
                     }
-                    alike = if either == 0 { 1.0 } else { both as f64 / either as f64 };
-                    same = both == held.len() && both == p.items.len();
+                    (pair.alike, pair.same) = (songs.alike(), songs.same);
                 }
-                pairs.push(Pair { by, alike, same, named, kept, id, here: here.id });
+                pairs.push(pair);
+            }
+        }
+        // One told by its id is it whatever its songs are: they are looked at only when that fits two.
+        if from == By::Copy {
+            let (mut of_here, mut of_theirs) = (HashMap::new(), HashMap::new());
+            for pair in &pairs {
+                *of_here.entry(pair.here.id).or_insert(0) += 1;
+                *of_theirs.entry(pair.theirs.external_id.as_str()).or_insert(0) += 1;
+            }
+            for pair in &mut pairs {
+                if of_here[&pair.here.id] > 1 || of_theirs[pair.theirs.external_id.as_str()] > 1 {
+                    let songs = Songs::of(held.songs(pair.here.id)?, pair.here, pair.theirs);
+                    (pair.alike, pair.same) = (songs.alike(), songs.same);
+                }
             }
         }
         // Stable: of equals, the file's first with the library's first.
         pairs.sort_by(|a, b| (b.by, b.alike, b.named).partial_cmp(&(a.by, a.alike, a.named)).expect("never NaN"));
         for pair in &pairs {
-            if !found.here.contains_key(pair.id)
-                && let Entry::Vacant(free) = taken.entry(pair.here)
+            if !found.here.contains_key(&pair.theirs.external_id)
+                && let Entry::Vacant(free) = taken.entry(pair.here.id)
             {
-                free.insert(pair.id);
-                found.here.insert(pair.id.to_string(), pair.here);
+                free.insert(pair.theirs);
+                found.here.insert(pair.theirs.external_id.clone(), pair.here.id);
             }
         }
-        // Whether the file's `first` has a song that the one here lacks.
-        let brings_songs = |first: &str, here: i64| {
-            let mut has = SongIndex::new();
-            songs.get(&here).into_iter().flatten().for_each(|song| has.add(song, ()));
-            theirs.iter().find(|p| p.external_id == first).is_some_and(|p| p.items.iter().any(|song| !has.has(song)))
-        };
         // The phone can have one twice: its own, and a computer's copy of it that came back through the account. By its songs only
         // when the other brings none, so that the same file again finds the same.
         for pair in &pairs {
             // None of the file's is the one here when the only one that may be it is another.
-            let Some(first) = taken.get(&pair.here) else { continue };
-            let (twice, copy) = if pair.kept {
-                (first.starts_with("custom_sync_"), *first)
-            } else {
-                let same = pair.named && pair.same && !brings_songs(first, pair.here);
-                (same || pair.by == By::Account, pair.id)
+            let Some(first) = taken.get(&pair.here.id) else { continue };
+            let brings_none = |songs: &[MSong]| {
+                let mut has = SongIndex::new();
+                songs.iter().for_each(|song| has.add(song, ()));
+                first.items.iter().all(|song| has.has(song))
             };
-            if twice && !found.here.contains_key(pair.id) {
-                found.here.insert(pair.id.to_string(), pair.here);
-                found.copies.insert(copy.to_string());
+            let (twice, copy) = if pair.kept {
+                (first.external_id.starts_with("custom_sync_"), &first.external_id)
+            } else {
+                let same = pair.named && pair.same && brings_none(held.songs(pair.here.id)?);
+                (same || pair.by == By::Account, &pair.theirs.external_id)
+            };
+            if twice && !found.here.contains_key(&pair.theirs.external_id) {
+                found.here.insert(pair.theirs.external_id.clone(), pair.here.id);
+                found.copies.insert(copy.clone());
             }
         }
     }

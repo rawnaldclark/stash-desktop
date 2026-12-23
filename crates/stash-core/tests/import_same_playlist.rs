@@ -864,11 +864,49 @@ fn a_mix_a_followed_list_or_a_smart_one_is_no_playlist_of_the_phone_s_own() {
 }
 
 #[test]
+fn a_shared_mix_the_file_has_twice_is_followed_once() {
+    let shared = |id: &str, songs: &[&str]| mix("abcd1234", made(NOW, list(id, "Robin's", songs)));
+    let mut library = Library::open_in_memory().unwrap();
+    // One copy is older than the others.
+    let sent = [shared("share-abcd1234", &["Alpha"]), shared("desk-5-5", &["Alpha"]), shared("app-3", &["Alpha", "Beta"])];
+    // None is here yet; then one is.
+    for made_now in [1, 0] {
+        assert_eq!(import(&mut library, &sent), (made_now, 0));
+        assert_eq!(library.playlists_here(&sent, &HashSet::new()).unwrap().len(), 3);
+    }
+}
+
+#[test]
 fn a_smart_playlist_here_gets_no_songs_from_a_file() {
     let rules = Rules::read(&json!({ "rules": [{ "field": "liked", "op": "is" }] })).unwrap();
     let mut library = Library::open_in_memory().unwrap();
     import_web(&mut library, &[Playlist { rules: Some(rules), ..made(NOW, list("w2", "Smart", &[])) }]);
     assert_eq!(import(&mut library, &[made(NOW, list("custom_web_w2", "Smart", &["Alpha"]))]), (0, 0));
+}
+
+#[test]
+fn one_the_file_has_under_two_ids_is_here_once() {
+    let songs: &[&str] = &["Alpha", "Beta"];
+    let night = |id: &str, songs: &[&str]| made(NOW, list(id, "Night drive", songs));
+    let (web, by_cable, copy) = ("u1Zk3vQ9xYb1Lm", "custom_web_u1Zk3vQ9xYb1Lm", format!("custom_sync_{M1}"));
+    for (here, first, second) in [(web, web, by_cable), ("custom_1", "custom_1", copy.as_str())] {
+        for more in [&[][..], &["New"]] {
+            let mut library = Library::open_in_memory().unwrap();
+            import(&mut library, &[night(here, songs)]);
+            let id = only(&library);
+            to_account(&mut library, id, M1);
+            // Until the two differ: then the phone has two.
+            let sent = [night(first, songs), night(second, &[songs, more].concat())];
+            for time in ["the first time", "again"] {
+                import(&mut library, &sent);
+                assert_eq!(library.playlists().unwrap().len(), 1 + more.len(), "{here} {time}");
+            }
+        }
+    }
+    // Renamed is different too, and the one with the name here is the one here.
+    let mut library = computer(&[night(web, songs)]);
+    assert_eq!(import(&mut library, &[made(NOW, list(by_cable, "Nights", songs)), night(web, songs)]), (1, 0));
+    assert_eq!(lists(&library)[1].0, "Nights");
 }
 
 #[test]
