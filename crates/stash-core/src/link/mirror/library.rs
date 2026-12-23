@@ -671,6 +671,17 @@ impl Library {
         Ok(pid)
     }
 
+    /// Renames playlist `id`, the second of two with one name in the account ("Night drive (computer)"). To the other devices that is a
+    /// change, but not one of the listener's: one that is as the phone's file brought it (`source_checked_ms`) still is.
+    pub fn mirror_rename_playlist(&mut self, id: i64, name: &str, now_ms: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE playlists SET name = ?2, updated_at_ms = ?3,
+                                  source_checked_ms = IIF(source_checked_ms = updated_at_ms, ?3, source_checked_ms) WHERE id = ?1",
+            params![id, name, now_ms],
+        )?;
+        Ok(())
+    }
+
     /// A page of other devices' plays, newest first: what History merges with this computer's own. Each with the library's
     /// row for its song when it has one (played as that row), else as it was described.
     pub fn mirrored_plays_at(&self, offset: usize, limit: usize) -> Result<Vec<MirroredPlay>> {

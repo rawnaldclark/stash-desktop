@@ -731,7 +731,7 @@ impl<'a, H: Host> Run<'a, H> {
                     }
                     let now = self.h.now();
                     for (pid, name) in after_names {
-                        self.lib(|l| l.rename_playlist(pid, &name, now))?;
+                        self.lib(|l| l.mirror_rename_playlist(pid, &name, now))?;
                         self.h.wrote();
                     }
                     for id in &change.remove {
@@ -1507,7 +1507,7 @@ impl<'a, H: Host> Run<'a, H> {
             playlists.iter().filter(|x| x.id != mine.id && mid_of(x).is_some_and(|m| ids.contains(&m))).map(|x| x.name.clone()).collect();
         let renamed = combined_name(&mine.name, &taken, WORD);
         let (id, now) = (mine.id, self.h.now());
-        self.lib(|l| l.rename_playlist(id, &renamed, now))?;
+        self.lib(|l| l.mirror_rename_playlist(id, &renamed, now))?;
         self.h.wrote();
         Ok(())
     }

@@ -820,6 +820,43 @@ fn a_list_another_app_left_as_it_was_is_the_phone_s() {
 }
 
 #[test]
+fn a_service_s_list_renamed_here_is_the_listener_s() {
+    let (kept, next): (&[&str], &[&str]) = (&["Alpha", "Beta", "Gamma"], &["Delta", "Epsilon"]);
+    let brought = [made(NOW, list("app-5", "Discover Weekly", kept))];
+    for mut library in [computer(&brought), beta_3_computer("renamed", &brought)] {
+        let mine = only(&library);
+        library.rename_playlist(mine, "Best of December", NOW + 100).unwrap();
+        // The cable while the songs are the same, then with the next week's.
+        for (songs, made_now) in [(kept, 1), (next, 0)] {
+            assert_eq!(cable(&mut library, &[made(NOW, list(ROAD, "Discover Weekly", songs))], &[ROAD]), (made_now, 2));
+        }
+        assert_eq!(lists(&library)[0], ("Best of December".to_string(), strings(kept)));
+    }
+}
+
+#[test]
+fn a_name_the_account_gave_a_list_is_no_change_of_the_listener_s() {
+    let (songs, others): (&[&str], &[&str]) = (&["Alpha", "Beta"], &["Gamma"]);
+    let renamed = |by_account: bool, name: &str, now: &[&str]| {
+        let mut library = computer(&[made(NOW, list("app-5", "Weekly", songs))]);
+        let weekly = only(&library);
+        if by_account {
+            library.mirror_rename_playlist(weekly, name, NOW + 100).unwrap();
+        } else {
+            library.rename_playlist(weekly, name, NOW + 100).unwrap();
+        }
+        cable(&mut library, &[made(NOW, list(ROAD, "Weekly", now))], &[ROAD])
+    };
+    // The second of two with one name, whatever its songs are by now.
+    assert_eq!(renamed(true, "Weekly (computer)", others), (0, 1));
+    // One that an earlier version renamed, which doesn't say who did: by the account's words for it, and the same songs.
+    for (name, made_now) in [("Weekly (computer)", 0), ("Weekly (web 2)", 0), ("Weekly computer", 1), ("Weekly (old)", 1)] {
+        assert_eq!(renamed(false, name, songs).0, made_now, "{name}");
+    }
+    assert_eq!(renamed(false, "Weekly (computer)", others), (1, 2));
+}
+
+#[test]
 fn the_phone_s_next_file_is_no_change_of_the_listener_s() {
     let mut library = computer(&[made(NOW, list("app-5", "Weekly", &["Alpha"]))]);
     assert_eq!(import(&mut library, &[at(NOW, NOW + 9, list("app-5", "Weekly", &["Alpha", "Beta"]))]), (0, 1));
