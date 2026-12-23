@@ -560,6 +560,15 @@ pub struct Saved {
     map: BTreeMap<String, i64>,
 }
 
+/// The copies the account's computers made of lists a phone keeps, by mirror id, each with the phone's id for its list: what the
+/// newest settings kept here say (sync-v1 §5.2 `from`). None with no account.
+pub(crate) fn copies_of_lists(conn: &rusqlite::Connection) -> Result<BTreeMap<String, String>> {
+    let config: Option<String> =
+        conn.query_row("SELECT value FROM mirror_state WHERE key = 'config'", [], |r| r.get(0)).optional()?;
+    let config = config.and_then(|c| serde_json::from_str::<Value>(&c).ok()).and_then(|c| read_config(&c).ok());
+    Ok(config.map(|c| c.from).unwrap_or_default())
+}
+
 impl Library {
     /// The mirror's record as kept, or None (none kept, or one this build doesn't read). `saved` now holds what was read.
     pub fn mirror_load(&self, saved: &mut Saved) -> Result<Option<Record>> {

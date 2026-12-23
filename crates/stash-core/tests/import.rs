@@ -251,7 +251,7 @@ fn a_playlist_that_is_here_gains_only_what_it_lacks() {
     let newer = serde_json::json!({
         "kind": "stash-web-library", "v": 1,
         "playlists": [
-            { "id": "app-2", "name": "Night drive (renamed)", "items": [
+            { "id": "app-2", "name": "Night drive (renamed)", "createdAt": 1_759_838_400_002i64, "items": [
                 { "title": "Nights", "artist": "Frank Ocean" },
                 { "title": "Ivy", "artist": "Frank Ocean" },
                 { "title": "Brand New", "artist": "Someone" } ] },
@@ -298,7 +298,7 @@ fn a_playlist_mirrored_is_what_the_file_says_it_is_now() {
     let incoming = read(newer.as_bytes(), NOW_MS).unwrap();
     let mirrored: std::collections::HashSet<String> =
         ["app-2", "spotify-37i9dQZF1E39vTG3GurFPW", "app-6"].map(String::from).into();
-    let summary = library.import_mirroring(&incoming, &mirrored).unwrap();
+    let summary = library.import_mirroring(&incoming, &mirrored, &incoming.playlists).unwrap();
     assert_eq!(
         (summary.playlists_added, summary.playlists_merged, summary.playlist_songs_added),
         (1, 1, 1),

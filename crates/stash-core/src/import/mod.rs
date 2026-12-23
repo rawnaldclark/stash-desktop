@@ -9,6 +9,7 @@
 //! after an older one.
 
 pub mod android;
+mod same_playlist;
 pub mod web_library;
 
 use std::collections::{HashMap, HashSet};
@@ -19,7 +20,7 @@ use serde::Serialize;
 use crate::identity::{isrcs_agree, words_key};
 use crate::library::{Library, NewTrack, Origin, Writer};
 use crate::liked_on::{Origins, counts_as};
-use crate::link::mirror::library::{ThroughAccount, drop_own_mirrored_plays};
+use crate::link::mirror::library::drop_own_mirrored_plays;
 
 /// A song as an import describes it. Already cleaned by the reader that made it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -40,7 +41,7 @@ pub struct Song {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Playlist {
-    /// The writer's own id for the playlist, the same in every file it writes: importing again merges into it.
+    /// The writer's own id for the playlist: importing again merges into it (`same_playlist` says which one here it is).
     pub external_id: String,
     pub name: String,
     pub items: Vec<Song>,
@@ -196,7 +197,7 @@ pub(crate) fn adopt_in(tx: &rusqlite::Transaction<'_>, songs: &[Song]) -> crate:
         met: HashMap::new(),
         new_rows: HashSet::new(),
         played: HashSet::new(),
-        through_account: ThroughAccount::default(),
+        here: HashMap::new(),
         now_s,
         summary: Summary::default(),
     };
@@ -212,28 +213,10 @@ struct Merger<'t> {
     new_rows: HashSet<i64>,
     /// Rows whose plays changed.
     played: HashSet<i64>,
-    /// The playlists the account brought here, for those no id of the file's finds.
-    through_account: ThroughAccount,
+    /// The playlists here that the file's are, by the file's ids ([`same_playlist::playlists`]).
+    here: HashMap<String, i64>,
     now_s: i64,
     summary: Summary,
-}
-
-/// The playlist the library has under one of the ids `playlist` comes with: its own, or the shared mix's it follows.
-fn known_by_id(conn: &rusqlite::Connection, playlist: &Playlist) -> crate::Result<Option<i64>> {
-    Ok(match &playlist.follow_id {
-        Some(follow) => conn
-            .prepare_cached("SELECT id FROM playlists WHERE follow_id = ?1 OR external_id = ?2 LIMIT 1")?
-            .query_row(params![follow, playlist.external_id], |r| r.get(0))
-            .optional()?,
-        None => conn
-            .prepare_cached("SELECT id FROM playlists WHERE external_id = ?1")?
-            .query_row([&playlist.external_id], |r| r.get(0))
-            .optional()?,
-    })
-}
-
-fn ids_of(playlists: &[Playlist]) -> HashSet<&str> {
-    playlists.iter().map(|p| p.external_id.as_str()).collect()
 }
 
 impl Merger<'_> {
@@ -352,26 +335,50 @@ impl Merger<'_> {
             .unwrap_or(false))
     }
 
+    /// Playlist `id` is the one a file calls `theirs`: it goes by that from now on, when it is the same playlist's id in every
+    /// file and the playlist has none like it yet (one made here, or a phone's number).
+    fn goes_by(&self, id: i64, theirs: &str) -> crate::Result<()> {
+        if same_playlist::is_number(theirs) || theirs.starts_with("desk-") {
+            return Ok(());
+        }
+        let has: Option<String> = self
+            .tx
+            .prepare_cached("SELECT external_id FROM playlists WHERE id = ?1")?
+            .query_row([id], |r| r.get(0))?;
+        if has.is_none_or(|has| has.starts_with("desk-") || same_playlist::is_number(&has)) {
+            self.tx
+                .prepare_cached("UPDATE OR IGNORE playlists SET external_id = ?2 WHERE id = ?1")?
+                .execute(params![id, theirs])?;
+        }
+        Ok(())
+    }
+
     /// `mirror`: one that is here already takes the file's songs in place of its own (see [`Library::import_mirroring`]).
     fn playlist(&mut self, playlist: &Playlist, mirror: bool) -> crate::Result<()> {
-        let here = match known_by_id(self.tx, playlist)? {
-            Some(id) => Some(id),
-            // One the account brought here before this file did: it goes by the file's id from now on.
-            None => {
-                let id = self.through_account.take(self.tx, playlist)?;
-                if let Some(id) = id {
-                    self.tx
-                        .prepare_cached("UPDATE playlists SET external_id = ?2 WHERE id = ?1")?
-                        .execute(params![id, playlist.external_id])?;
-                }
-                id
-            }
-        };
+        let here = self.here.get(&playlist.external_id).copied();
+        if let Some(id) = here {
+            self.goes_by(id, &playlist.external_id)?;
+        }
         let add_item =
             "INSERT INTO playlist_items(playlist_id, position, track_id) VALUES (?1, ?2, ?3)";
         match here {
             // A new one is added whole, in its order.
             None => {
+                // A phone's number that another playlist here has (another phone's) stays with that one: this one goes by its
+                // number and when it was made, the same at every import.
+                let taken: bool = self
+                    .tx
+                    .prepare_cached("SELECT EXISTS(SELECT 1 FROM playlists WHERE external_id = ?1)")?
+                    .query_row([&playlist.external_id], |r| r.get(0))?;
+                let external_id = match same_playlist::number_and_time(playlist).filter(|_| taken) {
+                    Some(id) => id,
+                    None if taken => {
+                        let next: i64 =
+                            self.tx.query_row("SELECT IFNULL(MAX(id), 0) + 1 FROM playlists", [], |r| r.get(0))?;
+                        format!("desk-{}-{next}", now_ms())
+                    }
+                    None => playlist.external_id.clone(),
+                };
                 self.tx
                     .prepare_cached(
                         "INSERT INTO playlists(external_id, name, created_at_ms, updated_at_ms, follow_id, follow_version,
@@ -379,7 +386,7 @@ impl Merger<'_> {
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT IFNULL(MAX(position), 0) + 1 FROM playlists))",
                     )?
                     .execute(params![
-                        playlist.external_id,
+                        external_id,
                         playlist.name,
                         playlist.created_at_ms,
                         playlist.updated_at_ms,
@@ -466,6 +473,12 @@ impl Merger<'_> {
     }
 
     fn play(&mut self, song: &Song, played_at_ms: i64) -> crate::Result<()> {
+        // One this computer kept as heard (the song was not in its library) that the phone got through the account.
+        let words = words_key(&song.title, &song.artist);
+        if heard_then(self.tx, played_at_ms)?.iter().any(|(_, heard)| *heard == words) {
+            self.summary.plays_already += 1;
+            return Ok(());
+        }
         let id = self.track(song)?;
         let added = self
             .tx
@@ -479,6 +492,38 @@ impl Merger<'_> {
         }
         Ok(())
     }
+}
+
+/// The plays kept as heard that started at `at_ms`: each one's source and that source's id for the song, and the song's words.
+#[allow(clippy::type_complexity)]
+fn heard_then(conn: &rusqlite::Connection, at_ms: i64) -> crate::Result<Vec<((String, String), String)>> {
+    let mut stmt = conn.prepare_cached("SELECT source, ref, title, artist FROM heard WHERE played_at_ms = ?1")?;
+    let rows = stmt.query_map([at_ms], |r| {
+        Ok(((r.get(0)?, r.get(1)?), words_key(&r.get::<_, String>(2)?, &r.get::<_, String>(3)?)))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Drops the plays kept as heard that `plays` has too (same words and start): earlier imports brought them back from the phone,
+/// and each counted twice.
+fn drop_heard_twice(conn: &rusqlite::Connection) -> crate::Result<()> {
+    let twice: Vec<(i64, String, String)> = conn
+        .prepare(
+            "SELECT p.played_at_ms, t.title, a.name FROM plays p JOIN tracks t ON t.id = p.track_id JOIN artists a ON a.id = t.artist_id
+             WHERE EXISTS (SELECT 1 FROM heard h WHERE h.played_at_ms = p.played_at_ms)",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut drop = conn.prepare("DELETE FROM heard WHERE source = ?1 AND ref = ?2 AND played_at_ms = ?3")?;
+    for (at_ms, title, artist) in twice {
+        let words = words_key(&title, &artist);
+        for ((source, theirs), heard) in heard_then(conn, at_ms)? {
+            if heard == words {
+                drop.execute(params![source, theirs, at_ms])?;
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Library {
@@ -510,19 +555,20 @@ impl Library {
         Ok(ids)
     }
 
-    /// For each of `playlists`, whether the library has it already: an import would add to that one, not make another. Changes
-    /// nothing.
-    pub fn playlists_here(&self, playlists: &[Playlist]) -> crate::Result<Vec<bool>> {
-        let mut through = ThroughAccount::of(&self.conn, &ids_of(playlists))?;
-        playlists
-            .iter()
-            .map(|p| Ok(known_by_id(&self.conn, p)?.is_some() || through.take(&self.conn, p)?.is_some()))
-            .collect()
+    /// The library's playlists that a file's (`playlists`, all of them) are, by the file's ids: those an import adds to, where it
+    /// makes the others. `kept_there`: those of the file's that a service or the phone keeps ([`Self::import_mirroring`]).
+    /// Changes nothing.
+    pub fn playlists_here(
+        &self,
+        playlists: &[Playlist],
+        kept_there: &HashSet<String>,
+    ) -> crate::Result<HashMap<String, i64>> {
+        same_playlist::playlists(&self.conn, playlists, kept_there)
     }
 
     /// Merges `incoming` into the library, all of it or (on an error) none of it.
     pub fn import(&mut self, incoming: &Incoming) -> crate::Result<Summary> {
-        self.import_mirroring(incoming, &HashSet::new())
+        self.import_mirroring(incoming, &HashSet::new(), &incoming.playlists)
     }
 
     /// Merges `incoming` as [`Self::import`] does, but for the playlists `mirrored` names (by their `external_id`):
@@ -530,10 +576,14 @@ impl Library {
     /// of gaining what it lacks. For a list a streaming service keeps (a Daily Mix changes its songs), which the file
     /// has as it is now. A shared mix someone else owns and a smart playlist are left as the import leaves them. All of
     /// it or none of it.
+    ///
+    /// `all`: every playlist of the file with every song, of which `incoming` may have only some. Which ones here they are is
+    /// told from these: one left out is still the one it is, and one with fewer songs coming in is still the same playlist.
     pub fn import_mirroring(
         &mut self,
         incoming: &Incoming,
         mirrored: &HashSet<String>,
+        all: &[Playlist],
     ) -> crate::Result<Summary> {
         let now_s = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -547,7 +597,7 @@ impl Library {
                 met: HashMap::new(),
                 new_rows: HashSet::new(),
                 played: HashSet::new(),
-                through_account: ThroughAccount::of(&tx, &ids_of(&incoming.playlists))?,
+                here: same_playlist::playlists(&tx, all, mirrored)?,
                 now_s,
                 summary: Summary::default(),
             };
@@ -584,8 +634,9 @@ impl Library {
                 recount.execute([id])?;
             }
             // A play the account had brought from the phone is the library's own now: counted once, as when the file came first.
-            if merger.summary.plays_added > 0 {
+            if !incoming.plays.is_empty() {
                 drop_own_mirrored_plays(&tx)?;
+                drop_heard_twice(&tx)?;
             }
             merger.summary
         };

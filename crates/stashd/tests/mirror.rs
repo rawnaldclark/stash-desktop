@@ -989,6 +989,27 @@ fn brought_in(dir: &Path, lists: &[(&str, &str, &[&str])]) {
     lib(dir).import(&Incoming { source: "web-library", playlists, ..Incoming::default() }).unwrap();
 }
 
+#[test]
+fn a_second_computer_that_takes_the_same_phone_s_lists_in_makes_no_second_copies() {
+    let standin = Standin::new();
+    let mix = "spotify-37i9dQZF1E35w5OSqpLQLs";
+    let lists: &[(&str, &str, &[&str])] = &[(mix, "Daily Mix 1", &["Beta", "Gamma"]), ("custom_1760000000000", "Gym", &["Zeta"])];
+    let (_, a, _) = made("second-a", &standin, "mirror_second", |d| brought_in(d, lists));
+    synced(&a);
+    // A new computer: it signs in, has the first one's lists from the account, and then takes the phone's in too.
+    let (b_dir, b) = signed_in("second-b", &standin, "mirror_second", |_| {});
+    synced(&b);
+    assert_eq!(playlist_names(&b), vec!["Daily Mix 1", "Gym"]);
+    let (status, summary) = post(&b, "/api/import", library_file(lists, &[]));
+    assert_eq!((status, &summary["summary"]["playlists_added"]), (200, &json!(0)), "{summary}");
+    synced(&b);
+    synced(&a);
+    for base in [&a, &b] {
+        assert_eq!(playlist_names(base), vec!["Daily Mix 1", "Gym"]);
+    }
+    assert_eq!(playlist_named(&b_dir, "Daily Mix 1"), songs(&["Beta", "Gamma"]));
+}
+
 /// The space's settings as the other devices read them.
 fn settings(standin: &Standin, sid: &str, k: &[u8]) -> MirrorConfig {
     let env: Envelope = serde_json::from_value(standin.space(sid).config.expect("settings").0).unwrap();
