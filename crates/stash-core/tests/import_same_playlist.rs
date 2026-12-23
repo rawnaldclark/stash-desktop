@@ -797,6 +797,51 @@ fn a_number_and_a_name_need_half_of_the_songs() {
 // ------------------------------------------------------------------------------------------------ the phone's time and ids here
 
 #[test]
+fn whatever_its_id_a_playlist_of_the_phone_s_is_found_by_when_it_was_made() {
+    // Saved from Qobuz, from a service the computer doesn't know, and made in the web player.
+    for id in ["qobuz-playlist-77", "list-h0123456789abcdef0123456789abcdef", "u1Zk3vQ9xYb1Lm"] {
+        let mut library = Library::open_in_memory().unwrap();
+        from_account(&mut library, None, M1, "Jazz", &["Alpha", "Beta"]);
+        assert_eq!(cable(&mut library, &[made(NOW, list(id, "Jazz", &["Alpha", "Beta"]))], &[]), (0, 1));
+        library.mirror_clear(&mut Saved::default()).unwrap();
+        assert_eq!(cable(&mut library, &[made(NOW, list(id, "Jazz", &["One", "Two"]))], &[]), (0, 1), "{id}");
+    }
+}
+
+#[test]
+fn a_second_phone_s_time_never_takes_the_first_s_place() {
+    let songs: &[&str] = &["Alpha", "Beta", "Gamma"];
+    for account in [false, true] {
+        let mut library = Library::open_in_memory().unwrap();
+        if account {
+            from_account(&mut library, None, M1, "Gym", songs);
+        }
+        import(&mut library, &[made(NOW + 50, list("app-1", "Gym", songs))]);
+        // The second phone's is older, and most of its songs are in the first's.
+        assert_eq!(import(&mut library, &[made(NOW, list("app-9", "Gym", &["Alpha", "Beta", "Delta"]))]), (0, 1));
+        // The first's, with every song another by now.
+        assert_eq!(import(&mut library, &[made(NOW + 50, list("app-1", "Gym", &["One", "Two"]))]), (0, 2));
+    }
+}
+
+#[test]
+fn the_web_player_s_time_is_not_the_phone_s() {
+    let songs: &[&str] = &["Alpha", "Beta"];
+    // The web player's file has it before the phone's does: from the account by a time and an id of its own, or made there, as the end
+    // of its id says.
+    for (account, web_id, web_time) in [(true, "u1Zk3vQ9xYb1Lm", NOW - 5_000), (false, "u1zk3vq9loywpao7", NOW + 1_000_000)] {
+        let mut library = Library::open_in_memory().unwrap();
+        if account {
+            from_account(&mut library, None, M1, "Gym", songs);
+        }
+        import_web(&mut library, &[made(web_time, list(web_id, "Gym", songs))]);
+        assert_eq!(import(&mut library, &[made(NOW, list("app-1", "Gym", songs))]), (0, 0));
+        library.mirror_clear(&mut Saved::default()).unwrap();
+        assert_eq!(cable(&mut library, &[made(NOW, list("custom_1", "Gym", &["One", "Two"]))], &[]), (0, 1), "{web_id}");
+    }
+}
+
+#[test]
 fn the_account_s_id_is_never_a_playlist_s_own() {
     let mut library = computer(&[made(NOW, list("app-1", "Gym", &["Alpha"]))]);
     let gym = only(&library);
