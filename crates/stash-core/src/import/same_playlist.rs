@@ -95,6 +95,8 @@ struct Here {
 /// What says that a playlist of a file is one here, the surest last.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum By {
+    /// Its name and just its songs: a list the phone keeps, which is in the account already.
+    Same,
     /// When it was made, and its songs: renamed since.
     Time,
     /// Its name and its songs, or when it was made, with its number or alone then.
@@ -226,7 +228,7 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
     let mut taken: HashMap<i64, &Playlist> = HashMap::new();
     let mut held = Held { conn, songs: HashMap::new() };
     // By what they are called first; the songs only of those that leaves.
-    for (from, to) in [(By::Copy, By::Account), (By::Songs, By::Date), (By::Time, By::Time)] {
+    for (from, to) in [(By::Copy, By::Account), (By::Songs, By::Date), (By::Same, By::Time)] {
         let mut pairs: Vec<Pair<'_>> = Vec::new();
         for p in theirs.iter().filter(|p| !found.here.contains_key(&p.external_id)) {
             let (id, name, its_number) = (p.external_id.as_str(), name_key(&p.name), number(&p.external_id));
@@ -251,7 +253,7 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                     };
                 let may_be = plain
                     && if kept {
-                        number_here.is_some() && made_then
+                        made_then && here.copy_of.is_none() && (number_here.is_some() || (precise && called))
                     } else {
                         here.copy_of.is_none() || !id.starts_with("custom_")
                     };
@@ -269,6 +271,8 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                     By::Songs
                 } else if may_be && !kept && made_then && !taken.contains_key(&here.id) {
                     By::Time
+                } else if plain && kept && named && here.mirror_id.is_some() && here.copy_of.is_none() {
+                    By::Same
                 } else {
                     continue;
                 };
@@ -282,7 +286,9 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                     let half = both > 0 && both * 2 >= either;
                     let (all_here, all_there) = (both > 0 && both == p.items.len(), both == here.size);
                     let account_s = here.mirror_id.is_some() && here.copy_of.is_none();
-                    let is_it = if kept {
+                    let is_it = if by == By::Same {
+                        both == either && both > 0
+                    } else if kept {
                         match here.changed {
                             Some(false) => dated || half || all_there,
                             Some(true) => both == either && called,
@@ -343,7 +349,8 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                 first.items.iter().all(|song| has.has(song))
             };
             let (twice, copy) = if pair.kept {
-                (first.external_id.starts_with("custom_sync_"), &first.external_id)
+                let back = first.external_id.starts_with("custom_sync_");
+                (back && (pair.by > By::Same || brings_none(held.songs(pair.here.id)?)), &first.external_id)
             } else {
                 let same = pair.named && pair.same && brings_none(held.songs(pair.here.id)?);
                 (same || pair.by == By::Account, &pair.theirs.external_id)
