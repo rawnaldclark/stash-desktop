@@ -792,6 +792,24 @@ fn a_number_and_a_name_need_half_of_the_songs() {
     }
 }
 
+#[test]
+fn many_old_playlists_with_other_names_are_looked_through_as_fast_as_before() {
+    let all = |id: &str, name: &str| -> Vec<Playlist> {
+        let titles = |n: usize| (0..30).map(|song| format!("Song {song} of playlist {n}")).collect::<Vec<_>>();
+        let of = |n: usize| list(&format!("{id}{n}"), &format!("{name} {n}"), &titles(n).iter().map(String::as_str).collect::<Vec<_>>());
+        (0..50).map(|n| made(OLD, of(n))).collect()
+    };
+    let library = computer(&all("app-", "Playlist"));
+    let took = ["Playlist", "Renamed"].map(|name| {
+        let sent = all("custom_", name);
+        let began = std::time::Instant::now();
+        assert_eq!(library.playlists_here(&sent, &HashSet::new()).unwrap().len(), 50);
+        began.elapsed()
+    });
+    // The songs of every one matched with those of every other took fifty times as long.
+    assert!(took[1] < took[0] * 10, "{took:?}");
+}
+
 // ------------------------------------------------------------------------------------------------ the phone's time and ids here
 
 #[test]

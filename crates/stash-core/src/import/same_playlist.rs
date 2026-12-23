@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::Playlist;
 use crate::Result;
-use crate::identity::{SongIndex, clean_text, fold, match_occurrences};
+use crate::identity::{SongIndex, SongLike, clean_text, fold, key_of, match_occurrences, text_key};
 use crate::link::mirror::engine::WORD;
 use crate::link::mirror::library::{phone_list, playlist_songs};
 use crate::link::mirror::record::copies_of_lists;
@@ -67,6 +67,11 @@ fn first_of_two(name: &str) -> Option<&str> {
     let (first, word) = name.strip_suffix(')')?.rsplit_once(" (")?;
     let (word, n) = word.split_once(' ').unwrap_or((word, "2"));
     (matches!(word, WORD | "web") && n.bytes().all(|b| b.is_ascii_digit())).then_some(first)
+}
+
+/// All that these songs go by: two playlists with none of it in both have no song in both.
+fn keys(songs: &[impl SongLike]) -> HashSet<String> {
+    songs.iter().flat_map(|s| [key_of(s), text_key(s.title(), s.artist())]).collect()
 }
 
 /// A playlist here.
@@ -133,10 +138,11 @@ impl Songs {
     }
 }
 
-/// The songs of the playlists here, each read when first asked for.
+/// The songs of the playlists here, each read and its keys made when first asked for.
 struct Held<'c> {
     conn: &'c Connection,
     songs: HashMap<i64, Vec<MSong>>,
+    keys: HashMap<i64, HashSet<String>>,
 }
 
 impl Held<'_> {
@@ -145,6 +151,13 @@ impl Held<'_> {
             Entry::Occupied(read) => read.into_mut(),
             Entry::Vacant(unread) => unread.insert(playlist_songs(self.conn, here)?),
         })
+    }
+    fn keys(&mut self, here: i64) -> Result<&HashSet<String>> {
+        if !self.keys.contains_key(&here) {
+            let made = keys(self.songs(here)?);
+            self.keys.insert(here, made);
+        }
+        Ok(&self.keys[&here])
     }
 }
 
@@ -226,13 +239,14 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
 
     let mut found = Found::default();
     let mut taken: HashMap<i64, &Playlist> = HashMap::new();
-    let mut held = Held { conn, songs: HashMap::new() };
+    let mut held = Held { conn, songs: HashMap::new(), keys: HashMap::new() };
     // By what they are called first; the songs only of those that leaves.
     for (from, to) in [(By::Copy, By::Account), (By::Songs, By::Date), (By::Same, By::Time)] {
         let mut pairs: Vec<Pair<'_>> = Vec::new();
         for p in theirs.iter().filter(|p| !found.here.contains_key(&p.external_id)) {
             let (id, name, its_number) = (p.external_id.as_str(), name_key(&p.name), number(&p.external_id));
             let kept = phone_list(id) || kept_there.contains(id);
+            let mut its_keys: Option<HashSet<String>> = None;
             for here in &all {
                 let named = here.name == name;
                 // A list of the phone's still has its name when the account made it the second of two.
@@ -281,13 +295,17 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                 }
                 let mut pair = Pair { by, alike: 0.0, same: false, named, kept, theirs: p, here };
                 if by <= By::Date {
+                    // One with no song in common isn't it, which is seen fast: a phone has many of the one old time.
+                    if by <= By::Time && its_keys.get_or_insert_with(|| keys(&p.items)).is_disjoint(held.keys(here.id)?) {
+                        continue;
+                    }
                     let songs = Songs::of(held.songs(here.id)?, here, p);
                     let Songs { both, either, .. } = songs;
                     let half = both > 0 && both * 2 >= either;
                     let (all_here, all_there) = (both > 0 && both == p.items.len(), both == here.size);
                     let account_s = here.mirror_id.is_some() && here.copy_of.is_none();
                     let is_it = if by == By::Same {
-                        both == either && both > 0
+                        both == either
                     } else if kept {
                         match here.changed {
                             Some(false) => dated || half || all_there,
