@@ -233,7 +233,7 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                     let account_s = here.mirror_id.is_some() && here.copy_of.is_none();
                     let is_it = if kept {
                         match here.changed {
-                            Some(false) => dated || both > 0 || all_there,
+                            Some(false) => dated || half || all_there,
                             Some(true) => both == either && called,
                             None => (all_there && called) || (dated && here.updated_at_ms == p.updated_at_ms),
                         }
