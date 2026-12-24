@@ -414,6 +414,13 @@ impl Merger<'_> {
         Ok(songs.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The ids that song `track` has at the services.
+    fn refs_of(&self, track: i64) -> crate::Result<Vec<(String, String)>> {
+        let mut refs = self.tx.prepare_cached("SELECT source, ref FROM track_refs WHERE track_id = ?1")?;
+        let refs = refs.query_map([track], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(refs.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The songs that the last cable brought into playlist `id`, the phone's list `theirs`: any other is one the listener put in, and
     /// stays. None when every song is the phone's, to be replaced: the list changes by itself, or a cable made it here before that was
     /// kept, or nobody has changed it since the phone had it so (it is as the phone's file brought it, or was last changed when the
@@ -546,11 +553,16 @@ impl Merger<'_> {
             Some(id) if mirror => {
                 let (here, last) = (self.songs_in(id)?, self.last_brought(id, playlist)?);
                 let had: HashSet<i64> = here.iter().map(|(track, _)| *track).collect();
+                // The phone's songs that weren't in the library, by their ids at the services.
+                let mut new: HashSet<(String, String)> = HashSet::new();
                 self.tx
                     .prepare_cached("DELETE FROM playlist_items WHERE playlist_id = ?1")?
                     .execute([id])?;
                 for (position, song) in playlist.items.iter().enumerate() {
                     let track = self.track(song)?;
+                    if self.new_rows.contains(&track) {
+                        new.extend(song.refs.iter().cloned());
+                    }
                     self.tx
                         .prepare_cached(add_item)?
                         .execute(params![id, position as i64, track])?;
@@ -559,20 +571,29 @@ impl Merger<'_> {
                     }
                 }
                 self.keep_brought(id, whole)?;
+                let mut changed_at = playlist.updated_at_ms;
                 if let Some(last) = last {
                     // The whole list's: a song that isn't downloaded, and so doesn't come in, is still the phone's.
                     let last = last.into_iter().map(|(title, artist, isrc)| SongWords { title, artist, isrc, key: None });
                     let phone_s = index_of(whole.items.iter().map(words_of).chain(last));
-                    let own = here.iter().filter(|(_, song)| !phone_s.has(song));
-                    for (position, (track, _)) in (playlist.items.len()..).zip(own) {
-                        self.tx.prepare_cached(add_item)?.execute(params![id, position as i64, track])?;
+                    let mut position = playlist.items.len() as i64;
+                    for (track, _) in here.iter().filter(|(_, song)| !phone_s.has(song)) {
+                        // One with the id of a song that wasn't in the library is that song, under a title the listener corrected.
+                        if !new.is_empty() && self.refs_of(*track)?.iter().any(|id| new.contains(id)) {
+                            continue;
+                        }
+                        self.tx.prepare_cached(add_item)?.execute(params![id, position, track])?;
+                        position += 1;
+                        // It was last changed when the listener put the song in, and says so in this library's file: on another
+                        // computer, one last changed when the phone's was is the phone's (`last_brought`).
+                        changed_at = None;
                     }
                 }
                 self.tx
                     .prepare_cached(
                         "UPDATE playlists SET name = ?2, updated_at_ms = COALESCE(?3, updated_at_ms) WHERE id = ?1",
                     )?
-                    .execute(params![id, playlist.name, playlist.updated_at_ms])?;
+                    .execute(params![id, playlist.name, changed_at])?;
                 self.summary.playlists_merged += 1;
             }
             // One that is here gains the songs it does not have, at the end.
@@ -733,7 +754,8 @@ impl Library {
     ///
     /// The songs the listener put into such a list stay, after the file's: those here that are neither in the list now nor were in it when
     /// the last cable to this computer brought it. In one that changes by itself (a Daily Mix) none do. When two computers take turns with
-    /// the cable, or a file comes between, a song that the service added and dropped again between two cables here can stay with them.
+    /// the cable, or a file or the account's older version comes between, a song that the service dropped can stay with them, and one that
+    /// the listener put back after another computer's cable took it out goes once more.
     ///
     /// `all`: every playlist of the file with every song, of which `incoming` may have only some. Which ones here they are is
     /// told from these: one left out is still the one it is, and one with fewer songs coming in is still the same playlist. So is which of

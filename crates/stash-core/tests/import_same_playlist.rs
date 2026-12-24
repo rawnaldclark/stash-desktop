@@ -1454,6 +1454,44 @@ fn a_song_put_in_here_stays_cable_after_cable() {
 }
 
 #[test]
+fn a_song_put_in_stays_on_a_new_computer_that_gets_this_one_s_file() {
+    let sent = |songs: &[&str]| [at(NOW, NOW + 9, list(ROAD, "Road trip", songs))];
+    let mut old = Library::open_in_memory().unwrap();
+    cable(&mut old, &sent(&["Alpha", "Beta"]), &[ROAD]);
+    let id = only(&old);
+    put_in(&mut old, id, "Mine");
+    // Neither the next cable nor the one after it finds anything new on the phone.
+    for _ in 0..2 {
+        cable(&mut old, &sent(&["Alpha", "Beta"]), &[ROAD]);
+    }
+    let file = old.export(NOW + 200, "Stash for desktop").unwrap();
+    let mut new = Library::open_in_memory().unwrap();
+    new.import(&web_library::read(file.to_string().as_bytes(), NOW + 200).unwrap()).unwrap();
+    cable(&mut new, &sent(&["Alpha", "Beta"]), &[ROAD]);
+    assert_eq!(lists(&new), [("Road trip".to_string(), strings(&["Alpha", "Beta", "Mine"]))]);
+}
+
+#[test]
+fn a_song_whose_title_was_corrected_here_is_there_once() {
+    let tube = |titles: &[&str]| {
+        let songs = titles.iter().map(|t| Song { refs: vec![("youtube".into(), format!("yt-{t}"))], ..song(t) });
+        Playlist { items: songs.collect(), ..list(TUBE, "Chill", &[]) }
+    };
+    let (mut library, path) = on_disk("corrected");
+    cable(&mut library, &[tube(&["Alpha", "Beta"])], &[TUBE]);
+    let id = only(&library);
+    put_in(&mut library, id, "Mine");
+    // As the tag editor leaves it: the same song, with other words.
+    let correct = "UPDATE tracks SET title = 'Beta, corrected', words_key = 'beta corrected' WHERE title = 'Beta'";
+    assert_eq!(rusqlite::Connection::open(path).unwrap().execute(correct, []).unwrap(), 1);
+    assert_eq!(titles_of(&library, id), ["Alpha", "Beta, corrected", "Mine"]);
+    for _ in 0..2 {
+        cable(&mut library, &[tube(&["Alpha", "Beta"])], &[TUBE]);
+        assert_eq!(titles_of(&library, id), ["Alpha", "Beta", "Mine"]);
+    }
+}
+
+#[test]
 fn songs_put_in_come_last_in_the_order_they_have_here() {
     let (mut library, id) = road_with_mine();
     put_in(&mut library, id, "Mine too");
@@ -1486,13 +1524,18 @@ fn with_only_the_downloaded_songs_the_listener_s_stay() {
 
 #[test]
 fn a_song_that_was_not_downloaded_is_the_service_s_too() {
-    let mut library = Library::open_in_memory().unwrap();
-    road_downloaded(&mut library, &["Alpha", "Beta"], &["Beta"]);
-    let id = only(&library);
-    // Another computer has all of them. Then the service drops one.
-    from_account(&mut library, Some(id), M1, "Road trip", &["Alpha", "Beta"]);
-    road(&mut library, &["Beta"]);
-    assert_eq!(titles_of(&library, id), ["Beta"]);
+    // So the cable that makes the list says, and so does each one after it.
+    for cables in [1, 2] {
+        let mut library = Library::open_in_memory().unwrap();
+        for _ in 0..cables {
+            road_downloaded(&mut library, &["Alpha", "Beta"], &["Beta"]);
+        }
+        let id = only(&library);
+        // Another computer has all of them. Then the service drops one.
+        from_account(&mut library, Some(id), M1, "Road trip", &["Alpha", "Beta"]);
+        road(&mut library, &["Beta"]);
+        assert_eq!(titles_of(&library, id), ["Beta"], "{cables}");
+    }
 }
 
 #[test]
