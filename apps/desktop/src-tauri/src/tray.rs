@@ -83,7 +83,7 @@ fn build(app: &AppHandle, port: u16) -> tauri::Result<()> {
     )?;
     let base = format!("http://127.0.0.1:{port}");
     let mut builder = TrayIconBuilder::with_id(ID)
-        .tooltip("Stash")
+        .tooltip("Stash Test")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event({
@@ -158,7 +158,7 @@ fn build(app: &AppHandle, port: u16) -> tauri::Result<()> {
                         Some(format!("{title} · {artist}"))
                     })
                     .map(|now| fit_tip(&now))
-                    .unwrap_or_else(|| "Stash".into());
+                    .unwrap_or_else(|| "Stash Test".into());
                 if tip != said {
                     let _ = tray.set_tooltip(Some(&tip));
                     said = tip;
