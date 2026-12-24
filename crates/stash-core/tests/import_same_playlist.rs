@@ -222,7 +222,12 @@ fn add_file(library: &mut Library, title: &str, artist: &str, isrc: Option<&str>
         file_mtime: Some(1),
     };
     library.add_tracks([file]).unwrap();
-    let row = library.tracks_at(0, 100).unwrap().into_iter().find(|t| t.title == title).unwrap().id;
+    library.tracks_at(0, 100).unwrap().into_iter().map(|t| t.id).max().unwrap()
+}
+
+/// The listener puts a file with no tags into playlist `id` here.
+fn put_in_untagged(library: &mut Library, id: i64, title: &str) {
+    let row = add_file(library, title, UNKNOWN_ARTIST, None);
     library.add_to_playlist(id, &[row], NOW + 100).unwrap();
 }
 
@@ -1424,6 +1429,132 @@ fn a_song_in_common_says_it_only_of_the_account_s_own() {
     let mut library = Library::open_in_memory().unwrap();
     from_account(&mut library, None, M1, "Gym", all);
     assert_eq!(import(&mut library, &phone_s("app-3", &["Alpha"])), (0, 0));
+}
+
+// ------------------------------------------------------------------------------------------------ the listener's songs in such a list
+
+#[test]
+fn a_song_put_into_the_account_s_playlist_stays_when_the_cable_comes_again() {
+    // It is a list of Spotify's by its name and its songs. The song is put in on the web.
+    let mut library = Library::open_in_memory().unwrap();
+    let id = from_account(&mut library, None, M1, "Road trip", &["Alpha", "Beta"]);
+    road(&mut library, &["Alpha", "Beta"]);
+    from_account(&mut library, Some(id), M1, "Road trip", &["Alpha", "Beta", "Mine"]);
+    road(&mut library, &["Alpha", "Beta"]);
+    assert_eq!(lists(&library), [("Road trip".to_string(), strings(&["Alpha", "Beta", "Mine"]))]);
+}
+
+#[test]
+fn a_song_put_in_here_stays_cable_after_cable() {
+    let (mut library, id) = road_with_mine();
+    for songs in [&["Alpha", "Beta", "Gamma"][..], &["Alpha", "Beta"], &["Delta"]] {
+        road(&mut library, songs);
+        assert_eq!(titles_of(&library, id), [songs, &["Mine"]].concat());
+    }
+}
+
+#[test]
+fn songs_put_in_come_last_in_the_order_they_have_here() {
+    let (mut library, id) = road_with_mine();
+    put_in(&mut library, id, "Mine too");
+    library.move_in_playlist(id, 3, 0, NOW + 200).unwrap();
+    road(&mut library, &["Beta", "Alpha"]);
+    assert_eq!(titles_of(&library, id), ["Beta", "Alpha", "Mine too", "Mine"]);
+}
+
+#[test]
+fn a_song_put_in_that_the_service_has_too_by_now_is_there_once() {
+    let (mut library, id) = road_with_mine();
+    road(&mut library, &["Mine", "Alpha"]);
+    assert_eq!(titles_of(&library, id), ["Mine", "Alpha"]);
+}
+
+#[test]
+fn a_song_taken_out_of_a_service_s_list_comes_back() {
+    let (mut library, id) = road_with_mine();
+    library.remove_from_playlist(id, 0, NOW + 200).unwrap();
+    road(&mut library, &["Alpha", "Beta"]);
+    assert_eq!(titles_of(&library, id), ["Alpha", "Beta", "Mine"]);
+}
+
+#[test]
+fn with_only_the_downloaded_songs_the_listener_s_stay() {
+    let (mut library, id) = road_with_mine();
+    road_downloaded(&mut library, &["Alpha", "Beta"], &["Beta"]);
+    assert_eq!(titles_of(&library, id), ["Beta", "Mine"]);
+}
+
+#[test]
+fn a_song_that_was_not_downloaded_is_the_service_s_too() {
+    let mut library = Library::open_in_memory().unwrap();
+    road_downloaded(&mut library, &["Alpha", "Beta"], &["Beta"]);
+    let id = only(&library);
+    // Another computer has all of them. Then the service drops one.
+    from_account(&mut library, Some(id), M1, "Road trip", &["Alpha", "Beta"]);
+    road(&mut library, &["Beta"]);
+    assert_eq!(titles_of(&library, id), ["Beta"]);
+}
+
+#[test]
+fn a_file_that_took_a_song_s_place_is_the_service_s_song() {
+    // It has the song's name, or another one and its ISRC, which the library had from elsewhere.
+    for (title, isrc) in [("Alpha", None), ("Alpha (Remastered)", Some("USRC17607839"))] {
+        let mut library = Library::open_in_memory().unwrap();
+        library.adopt_songs(&[Song { isrc: isrc.map(String::from), ..song("Alpha") }]).unwrap();
+        road(&mut library, &["Alpha", "Beta"]);
+        let id = only(&library);
+        add_file(&mut library, title, "The Band", isrc);
+        // The account's version is written with the library's songs, of which the file is the first now.
+        let back = library.mirror_playlist(id).unwrap().unwrap();
+        library.mirror_put_playlist(Some(id), M1, &back).unwrap();
+        assert_eq!(titles_of(&library, id), [title, "Beta"]);
+        road(&mut library, &["Beta"]);
+        assert_eq!(titles_of(&library, id), ["Beta"]);
+    }
+}
+
+#[test]
+fn nothing_put_into_a_mix_stays() {
+    for id in MIXES {
+        let mut library = Library::open_in_memory().unwrap();
+        cable(&mut library, &[list(id, "Mix", &["Alpha"])], &[id]);
+        let mix = only(&library);
+        put_in(&mut library, mix, "Mine");
+        cable(&mut library, &[list(id, "Mix", &["Beta"])], &[id]);
+        assert_eq!(titles_of(&library, mix), ["Beta"], "{id}");
+    }
+}
+
+#[test]
+fn what_only_another_computer_s_copy_has_stays() {
+    // Nothing says whether the listener put it in there.
+    let mut library = Library::open_in_memory().unwrap();
+    let id = from_account(&mut library, None, M1, "Road trip", &["Mine", "Alpha"]);
+    copies(&mut library, &[(M1, ROAD)]);
+    road(&mut library, &["Alpha", "Beta"]);
+    assert_eq!(titles_of(&library, id), ["Alpha", "Beta", "Mine"]);
+}
+
+#[test]
+fn a_list_that_beta_3_got_by_cable_is_replaced_once_more() {
+    let (mut library, path) = on_disk("by-cable");
+    road(&mut library, &["Alpha", "Beta"]);
+    let id = only(&library);
+    // It didn't keep what the cable brought.
+    rusqlite::Connection::open(path).unwrap().execute_batch("DELETE FROM settings").unwrap();
+    road(&mut library, &["Beta"]);
+    assert_eq!(titles_of(&library, id), ["Beta"]);
+}
+
+#[test]
+fn a_deleted_list_says_nothing_of_the_one_after_it() {
+    let (mut library, id) = road_with_mine();
+    library.delete_playlist(id).unwrap();
+    // Another computer's, where the listener put in a song that the deleted one had from the service.
+    let id = from_account(&mut library, None, M1, "Road trip", &["Beta", "Alpha"]);
+    copies(&mut library, &[(M1, ROAD)]);
+    road(&mut library, &["Beta"]);
+    assert_eq!(titles_of(&library, id), ["Beta", "Alpha"]);
 }
 
 // ------------------------------------------------------------------------------------------------ while a folder is scanned

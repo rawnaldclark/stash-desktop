@@ -10,9 +10,9 @@
 //! chosen by where they were made (in Stash, on Spotify, YouTube Music or SoundCloud). What was left out is kept for
 //! the phone (by its name: a playlist's id is that phone's), and each later send of its with a library brings in all
 //! the rest by itself, so it stays live: likes and lists the phone gains come in, likes and the phone's own playlists
-//! gain, and a playlist synced from a service (or a Stash Mix) is made what the phone has it as now. With some likes
-//! left out, the songs taken do not bring the likes their list marks either (the list does not say where they were
-//! made).
+//! gain, and a playlist synced from a service (or a Stash Mix) is made what the phone has it as now, with the songs the
+//! listener put into it here ([`Library::import_mirroring`]). With some likes left out, the songs taken do not bring the
+//! likes their list marks either (the list does not say where they were made).
 //!
 //! A library file missing, unreadable, too big or of another send changes nothing: the send is its songs, as before.
 
@@ -453,10 +453,11 @@ pub(super) fn for_take(
 /// (`songs`) are taken, in one import: its likes made where they were not left out, its plays when they come in, and
 /// every playlist not left out (one the phone gained since comes in). Likes and its own playlists only gain; a
 /// playlist synced from a service, or a Stash Mix, is made what the phone has it as now (their songs change), here
-/// already or not. With `only_here`, of each only the songs coming in now as files or files here already, but for a list
-/// that comes whole ([`come_whole`]); a playlist left with none of its songs is not made (but one made what the phone has,
-/// here already, is emptied). Then the send is marked as brought in, so another try at it does not bring it in again.
-/// Trouble in the library here as [`in_library`] says it.
+/// already or not, and keeps the songs the listener put into it here ([`Library::import_mirroring`]). With `only_here`, of
+/// each only the songs coming in now as files or files here already, but for a list that comes whole ([`come_whole`]); a
+/// playlist left with none of its songs is not made (but one made what the phone has, here already, is emptied). Then the
+/// send is marked as brought in, so another try at it does not bring it in again. Trouble in the library here as
+/// [`in_library`] says it.
 pub(super) fn bring_in(
     ctx: &Ctx,
     phone: &str,
