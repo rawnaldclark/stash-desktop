@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 use stash_core::blocks::BlockKind;
 use stash_core::identity::{same_song, words_key};
-use stash_core::import::{Incoming, Playlist, Song};
+use stash_core::import::Song;
 use stash_core::link::mirror::clock::Hlc;
 use stash_core::link::mirror::library::LocalVersion;
 use stash_core::link::mirror::merge::{Follow, LikeRec, Origins, PlayRec};
@@ -451,73 +451,6 @@ fn only_plain_playlists_and_shared_mixes_are_offered_and_a_mirrored_one_is_writt
     // Found by its mirror id when its id is gone; the playlists count stays.
     assert_eq!(library.mirror_put_playlist(Some(999), mid, &edited).unwrap(), id);
     assert_eq!(library.mirror_playlists().unwrap().len(), 2);
-}
-
-#[test]
-fn a_file_s_playlist_the_account_brought_here_first_is_that_one_and_only_that_one() {
-    let mut library = Library::open_in_memory().unwrap();
-    let from_the_phone = |name: &str, titles: &[&str]| LocalVersion {
-        name: name.into(),
-        items: titles.iter().map(|t| wire(t, "A", None)).collect(),
-        ..LocalVersion::default()
-    };
-    // The account's, and one made here that no account has.
-    let gym = library.mirror_put_playlist(None, "m_AAAAAAAAAAAAAAAA", &from_the_phone("Gym", &["One", "Two"])).unwrap();
-    let focus = library.mirror_put_playlist(None, "m_BBBBBBBBBBBBBBBB", &from_the_phone("Focus", &["One", "Two"])).unwrap();
-    let own = library.create_playlist("Chill", NOW).unwrap();
-    let one = id_of(&library, "One");
-    library.add_to_playlist(own, &[one], NOW).unwrap();
-
-    let list = |id: &str, name: &str, titles: &[&str]| Playlist {
-        external_id: id.into(),
-        name: name.into(),
-        items: titles.iter().map(|t| Song { title: t.to_string(), artist: "A".into(), ..Song::default() }).collect(),
-        ..Playlist::default()
-    };
-    let playlists = vec![
-        list("spotify-37i9dQZF1E39vTG3GurFPW", "Gym", &["One", "Two"]), // the phone keeps this one from the account
-        list("custom_1", "gym", &["Two", "One"]),                       // the account's, in another order
-        list("custom_2", "Gym", &["One", "Two"]),                       // a second one like it on the phone
-        list("custom_3", "Focus", &["One", "Three"]),                   // each has a song the other hasn't: another playlist
-        list("custom_4", "Chill", &["One"]),                            // the one here never came through an account
-    ];
-    assert_eq!(library.playlists_here(&playlists).unwrap(), [false, true, false, false, false]);
-    let file = Incoming { source: "web-library", playlists, ..Incoming::default() };
-    let summary = library.import(&file).unwrap();
-    assert_eq!((summary.playlists_added, summary.playlists_merged, summary.playlist_songs_added), (4, 1, 0));
-    // It is still the account's, with its name and its songs as they were, and goes by the file's id too from now on.
-    let rows = library.playlists().unwrap();
-    let id = |id: i64| rows.iter().find(|p| p.id == id).unwrap().external_id.clone().unwrap();
-    assert_eq!(id(gym), "custom_1");
-    assert!(id(focus).starts_with("desk-") && id(own).starts_with("desk-"));
-    let v = library.mirror_playlist(gym).unwrap().unwrap();
-    assert_eq!((v.name.as_str(), v.items.iter().map(|s| s.title.as_str()).collect::<Vec<_>>()), ("Gym", vec!["One", "Two"]));
-    assert_eq!(library.mirror_ids().unwrap().get("m_AAAAAAAAAAAAAAAA"), Some(&gym));
-    // The same file again adds nothing.
-    assert_eq!(library.playlists_here(&file.playlists).unwrap(), [true; 5]);
-    let summary = library.import(&file).unwrap();
-    assert_eq!((summary.playlists_added, summary.playlists_merged, summary.playlist_songs_added), (0, 5, 0));
-}
-
-#[test]
-fn a_playlist_the_file_names_itself_is_never_given_to_another_of_the_file_s() {
-    let mut library = Library::open_in_memory().unwrap();
-    let version = LocalVersion { name: "Gym".into(), items: vec![wire("One", "A", None)], ..LocalVersion::default() };
-    let gym = library.mirror_put_playlist(None, "m_AAAAAAAAAAAAAAAA", &version).unwrap();
-    let id = library.playlists().unwrap()[0].external_id.clone().unwrap();
-    let list = |id: &str| Playlist {
-        external_id: id.into(),
-        name: "Gym".into(),
-        items: vec![Song { title: "One".into(), artist: "A".into(), ..Song::default() }],
-        ..Playlist::default()
-    };
-    // Another computer's file: a playlist of that name of its own first, then the one here by its id.
-    let file = Incoming { source: "web-library", playlists: vec![list("desk-1-1"), list(&id)], ..Incoming::default() };
-    assert_eq!(library.playlists_here(&file.playlists).unwrap(), [false, true]);
-    let summary = library.import(&file).unwrap();
-    assert_eq!((summary.playlists_added, summary.playlists_merged), (1, 1));
-    let rows = library.playlists().unwrap();
-    assert_eq!(rows.iter().find(|p| p.id == gym).unwrap().external_id.as_deref(), Some(id.as_str()));
 }
 
 // ------------------------------------------------------------------------------------------------ the record

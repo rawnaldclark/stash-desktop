@@ -989,17 +989,38 @@ fn brought_in(dir: &Path, lists: &[(&str, &str, &[&str])]) {
     lib(dir).import(&Incoming { source: "web-library", playlists, ..Incoming::default() }).unwrap();
 }
 
+#[test]
+fn a_second_computer_that_takes_the_same_phone_s_lists_in_makes_no_second_copies() {
+    let standin = Standin::new();
+    let mix = "spotify-37i9dQZF1E35w5OSqpLQLs";
+    let lists: &[(&str, &str, &[&str])] = &[(mix, "Daily Mix 1", &["Beta", "Gamma"]), ("custom_1760000000000", "Gym", &["Zeta"])];
+    let (_, a, _) = made("second-a", &standin, "mirror_second", |d| brought_in(d, lists));
+    synced(&a);
+    // A new computer: it signs in, has the first one's lists from the account, and then takes the phone's in too.
+    let (b_dir, b) = signed_in("second-b", &standin, "mirror_second", |_| {});
+    synced(&b);
+    assert_eq!(playlist_names(&b), vec!["Daily Mix 1", "Gym"]);
+    let (status, summary) = post(&b, "/api/import", library_file(lists, &[]));
+    assert_eq!((status, &summary["summary"]["playlists_added"]), (200, &json!(0)), "{summary}");
+    synced(&b);
+    synced(&a);
+    for base in [&a, &b] {
+        assert_eq!(playlist_names(base), vec!["Daily Mix 1", "Gym"]);
+    }
+    assert_eq!(playlist_named(&b_dir, "Daily Mix 1"), songs(&["Beta", "Gamma"]));
+}
+
 /// The space's settings as the other devices read them.
 fn settings(standin: &Standin, sid: &str, k: &[u8]) -> MirrorConfig {
     let env: Envelope = serde_json::from_value(standin.space(sid).config.expect("settings").0).unwrap();
     read_config(&open(&data_key(k, sid), sid, place::CONFIG, &env).unwrap()).unwrap()
 }
 
-/// The space's settings as an app writes them that doesn't know the names of the lists.
-fn leave_out_the_names(standin: &Standin, sid: &str, (k, epoch): &(Vec<u8>, i64)) {
+/// The space's settings as another app writes them, with these names of lists (none: it doesn't know them).
+fn write_the_names(standin: &Standin, sid: &str, (k, epoch): &(Vec<u8>, i64), from: BTreeMap<String, String>) {
     let old = settings(standin, sid, k);
-    let left_out = MirrorConfig { at: Hlc(old.at.0 + 1, 0, old.at.2.clone()), from: BTreeMap::new(), ..old };
-    let env = seal(&data_key(k, sid), sid, *epoch, place::CONFIG, &config_doc(&left_out)).unwrap();
+    let next = MirrorConfig { at: Hlc(old.at.0 + 1, 0, old.at.2.clone()), from, ..old };
+    let env = seal(&data_key(k, sid), sid, *epoch, place::CONFIG, &config_doc(&next)).unwrap();
     let mut world = standin.world();
     let slot = &mut world.spaces.get_mut(sid).unwrap().config;
     let at = slot.as_ref().unwrap().1;
@@ -1052,7 +1073,7 @@ fn the_settings_say_which_list_of_a_phone_s_each_copy_was_taken_from() {
     assert_eq!(named(), copies);
 
     // Settings written since by an app that leaves it out: said again, once.
-    leave_out_the_names(&standin, &sid, &(k.clone(), epoch));
+    write_the_names(&standin, &sid, &(k.clone(), epoch), BTreeMap::new());
     let writes = || standin.calls("PUT", &format!("/spaces/{sid}/slots/config")).len();
     let before = writes();
     synced(&a);
@@ -1060,6 +1081,90 @@ fn the_settings_say_which_list_of_a_phone_s_each_copy_was_taken_from() {
     synced(&b);
     synced(&a);
     assert_eq!(writes(), before + 1);
+}
+
+/// A listener's playlist on Spotify: one that Spotify changes by itself is never found by its name and its songs.
+const WEEKLY: &str = "spotify-0wpFuhNdMabcDEF0000003";
+
+/// The phone's Weekly with these songs, made at a time no other was, as it calls it: by its number in a file, [`WEEKLY`] by cable.
+fn weekly(id: &str, titles: &[&str]) -> Incoming {
+    let song = |t: &&str| Song { title: t.to_string(), artist: "The Band".into(), duration_ms: Some(200_000), ..Song::default() };
+    let weekly = Playlist {
+        external_id: id.into(),
+        name: "Weekly".into(),
+        items: titles.iter().map(song).collect(),
+        created_at_ms: Some(1_700_000_000_007),
+        updated_at_ms: Some(1_700_000_000_007),
+        ..Playlist::default()
+    };
+    Incoming { source: "web-library", generator: Some("Stash for Android 0.9.128".into()), playlists: vec![weekly], ..Incoming::default() }
+}
+
+/// It comes into the library in `dir` by cable. The playlists that made.
+fn weekly_by_cable(dir: &Path, titles: &[&str]) -> usize {
+    let sent = weekly(WEEKLY, titles);
+    lib(dir).import_mirroring(&sent, &[WEEKLY.to_string()].into(), &sent.playlists).unwrap().playlists_added
+}
+
+#[test]
+fn a_list_found_in_the_account_by_cable_is_named_for_the_computers_after_it() {
+    let standin = Standin::new();
+    // The first computer has it from the phone's file, which doesn't say what it is.
+    let (a_dir, a, sid) = made("named-a", &standin, "mirror_named", |d| {
+        lib(d).import(&weekly("app-5", &["Alpha", "Beta"])).unwrap();
+    });
+    synced(&a);
+    let key = space_key(&standin, "mirror_named");
+    let named = || settings(&standin, &sid, &key.0).from.into_values().collect::<Vec<_>>();
+    assert!(named().is_empty());
+    let (b_dir, b) = signed_in("named-b", &standin, "mirror_named", |_| {});
+    synced(&b);
+    assert_eq!(weekly_by_cable(&b_dir, &["Alpha", "Beta"]), 0);
+    synced(&b);
+    assert_eq!(named(), [WEEKLY]);
+    // The third gets it by cable a week later, with other songs. Those it had may be the listener's.
+    let (c_dir, c) = signed_in("named-c", &standin, "mirror_named", |_| {});
+    synced(&c);
+    assert_eq!(weekly_by_cable(&c_dir, &["Gamma"]), 0);
+    synced(&c);
+    synced(&a);
+    assert_eq!((playlist_names(&a), playlist_named(&a_dir, "Weekly")), (vec!["Weekly".to_string()], songs(&["Gamma", "Alpha", "Beta"])));
+    // Another device that says it is the copy of another list is left to say so: two that both know better would write forever.
+    let other = "youtube-PLabcdefghijklmnopqrstu0000005";
+    let mine = settings(&standin, &sid, &key.0).from;
+    write_the_names(&standin, &sid, &key, mine.into_keys().map(|mid| (mid, other.to_string())).collect());
+    synced(&b);
+    assert_eq!(named(), [other]);
+}
+
+#[test]
+fn a_list_the_account_made_the_second_of_two_still_follows_the_phone() {
+    let standin = Standin::new();
+    let from_the_file = |dir: &Path| {
+        lib(dir).import(&weekly("app-5", &["Beta", "Gamma"])).unwrap();
+    };
+    let other = |dir: &Path| seeded(dir, &[], &[("Weekly", &["Alpha"])], &[]);
+    // The other of its name is in the account when this computer signs in.
+    let (_, a, _) = made("one-name-a", &standin, "mirror_one_name", other);
+    synced(&a);
+    let after = signed_in("one-name-b", &standin, "mirror_one_name", from_the_file);
+    synced(&after.1);
+    // Both come into the account at once: the other computer adds its own before this one's songs are there.
+    let (a_dir, a, sid) = made("one-moment-a", &standin, "mirror_one_moment", |_| {});
+    synced(&a);
+    let at_once = signed_in("one-moment-b", &standin, "mirror_one_moment", |_| {});
+    synced(&at_once.1);
+    from_the_file(&at_once.0);
+    standin.queue("POST", &format!("/spaces/{sid}/log"), 503, "unavailable", json!({}));
+    assert_eq!(sync(&at_once.1)["outcome"], "retry");
+    other(&a_dir);
+    synced(&a);
+    synced(&at_once.1);
+    for (dir, base) in [after, at_once] {
+        assert_eq!(playlist_named(&dir, "Weekly (computer)"), songs(&["Beta", "Gamma"]));
+        assert_eq!(weekly_by_cable(&dir, &["Delta"]), 0);
+        assert_eq!(playlist_names(&base).len(), 2);
+    }
 }
 
 /// `len` letters and digits as random as a service's ids, the same for the same `seed`.
@@ -1173,7 +1278,7 @@ fn settings_that_refuse_the_names_keep_nothing_back_that_was_made_here() {
     });
     synced(&a);
     let key = space_key(&standin, "mirror_from_refused");
-    leave_out_the_names(&standin, &sid, &key);
+    write_the_names(&standin, &sid, &key, BTreeMap::new());
     let slot = format!("/spaces/{sid}/slots/config");
     for _ in 0..1_000 {
         standin.queue("PUT", &slot, 400, "bad_request", json!({}));

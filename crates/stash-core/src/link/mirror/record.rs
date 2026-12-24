@@ -131,6 +131,10 @@ pub struct Record {
     pub map: BTreeMap<String, i64>,
     /// The mirror ids this computer minted (its own playlists): a clash of names on a first merge renames these.
     pub mine: BTreeSet<String>,
+    /// The mirror ids of other devices' playlists that are copies of a list the phone keeps, as its library that came in here says:
+    /// the settings get it said (sync-v1 §5.2 `from`). An import writes them ([`are_copies`]), also while a run is on: its save leaves
+    /// alone what it didn't read.
+    pub copies: BTreeSet<String>,
     /// This computer's own history clear mark (raised only by a "Clear on all your devices" from another device).
     pub clear_mark: i64,
     /// Log positions (or a snapshot's `uptoSeq`) sealed under a key this computer never held: no snapshot while any is open.
@@ -279,6 +283,9 @@ fn liked_on_kept(v: &Value, on: bool) -> Option<Origins> {
     if on { Origins::read(v.get("likedOn")) } else { None }
 }
 
+/// The key of [`Record::copies`] in `mirror_state`.
+const COPIES: &str = "copies";
+
 // Parts of `mirror_rows`.
 const VIEW_LIKES: &str = "view.likes";
 /// Oldest first (the view's order reversed), so a new play is one more row.
@@ -340,6 +347,9 @@ fn rows_of(r: &Record) -> (BTreeMap<String, String>, HashMap<&'static str, Vec<S
     small.insert("letGo".into(), json!(r.let_go));
     small.insert("map".into(), Value::Object(r.map.iter().map(|(m, id)| (m.clone(), json!(id))).collect()));
     small.insert("mine".into(), json!(r.mine));
+    if !r.copies.is_empty() {
+        small.insert(COPIES.into(), json!(r.copies));
+    }
     small.insert("ownSeqs".into(), json!(r.own_seqs));
     small.insert("heldRemovals".into(), json!(r.held_removals));
     small.insert("covers".into(), r.covers.keep());
@@ -533,6 +543,7 @@ fn record_of(small: &BTreeMap<String, String>, parts: &HashMap<String, Vec<Strin
             kept
         },
         mine: get("mine").as_array().map(|xs| xs.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+        copies: serde_json::from_value(get(COPIES)).unwrap_or_default(),
         clear_mark: i("clearMark"),
         gaps: get("gaps").as_array().map(|xs| xs.iter().filter_map(Value::as_i64).collect()).unwrap_or_default(),
         last_run_at: i("lastRunAt"),
@@ -558,6 +569,41 @@ pub struct Saved {
     small: BTreeMap<String, String>,
     parts: HashMap<String, Vec<String>>,
     map: BTreeMap<String, i64>,
+}
+
+/// The copies the account's computers made of lists a phone keeps, by mirror id, each with the phone's id for its list: what the
+/// newest settings kept here say (sync-v1 §5.2 `from`). None with no account.
+pub(crate) fn copies_of_lists(conn: &rusqlite::Connection) -> Result<BTreeMap<String, String>> {
+    let config: Option<String> =
+        conn.query_row("SELECT value FROM mirror_state WHERE key = 'config'", [], |r| r.get(0)).optional()?;
+    let config = config.and_then(|c| serde_json::from_str::<Value>(&c).ok()).and_then(|c| read_config(&c).ok());
+    Ok(config.map(|c| c.from).unwrap_or_default())
+}
+
+/// The mirror ids kept under `key` in `mirror_state`.
+fn ids_kept(conn: &rusqlite::Connection, key: &str) -> Result<BTreeSet<String>> {
+    let text: Option<String> = conn.query_row("SELECT value FROM mirror_state WHERE key = ?1", [key], |r| r.get(0)).optional()?;
+    Ok(text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
+}
+
+/// The mirror ids of the playlists that this computer put in the account ([`Record::mine`]).
+pub(crate) fn put_there_here(conn: &rusqlite::Connection) -> Result<BTreeSet<String>> {
+    ids_kept(conn, "mine")
+}
+
+/// The playlists `ids` here are copies of lists the phone keeps: of those another device put in the account, its settings get it said
+/// ([`Record::copies`]).
+pub(crate) fn are_copies(conn: &rusqlite::Connection, ids: impl Iterator<Item = i64>) -> Result<()> {
+    let (mine, before) = (put_there_here(conn)?, ids_kept(conn, COPIES)?);
+    let mut copies = before.clone();
+    let mut mirror_id = conn.prepare("SELECT mirror_id FROM playlists WHERE id = ?1")?;
+    for id in ids {
+        copies.extend(mirror_id.query_row([id], |r| r.get::<_, Option<String>>(0))?.filter(|mid| !mine.contains(mid)));
+    }
+    if copies != before {
+        conn.execute("INSERT OR REPLACE INTO mirror_state(key, value) VALUES (?1, ?2)", params![COPIES, json!(copies).to_string()])?;
+    }
+    Ok(())
 }
 
 impl Library {
@@ -623,6 +669,13 @@ impl Library {
         let mut stmt = self.conn.prepare("SELECT mirror_id, id FROM playlists WHERE mirror_id IS NOT NULL")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether playlist `id` came here through the account: another device put it there.
+    pub fn mirrored_from_another(&self, id: i64) -> Result<bool> {
+        let sql = "SELECT mirror_id FROM playlists p WHERE id = ?1 AND mirror_id IS NOT NULL AND NOT EXISTS
+                   (SELECT 1 FROM mirror_state s, json_each(s.value) given WHERE s.key = 'mine' AND given.value = p.mirror_id)";
+        Ok(self.conn.prepare_cached(sql)?.exists([id])?)
     }
 
     /// Writes `r` in one transaction: only the rows that differ from `saved`, and the playlists' mirror ids as `r.map` says.

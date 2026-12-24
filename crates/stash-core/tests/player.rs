@@ -452,8 +452,9 @@ fn a_queue_starts_at_a_place_in_its_track_or_is_cued_there_paused() {
     let queued = player
         .play_from_at(vec![item(2, "Long", &long)], 0, None, 1.5, false)
         .unwrap();
+    // (On a slow machine it is open a moment before it is at its place.)
     let cued = until(&player, "the track open, paused at its place", |s| {
-        s.status == "paused" && s.duration_ms > 0
+        s.status == "paused" && s.duration_ms > 0 && s.position_ms > 0
     });
     assert_eq!(
         (cued.track.as_ref().map(|t| t.qid), cued.queue_id),

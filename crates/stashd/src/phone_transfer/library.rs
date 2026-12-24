@@ -10,9 +10,9 @@
 //! chosen by where they were made (in Stash, on Spotify, YouTube Music or SoundCloud). What was left out is kept for
 //! the phone (by its name: a playlist's id is that phone's), and each later send of its with a library brings in all
 //! the rest by itself, so it stays live: likes and lists the phone gains come in, likes and the phone's own playlists
-//! gain, and a playlist synced from a service (or a Stash Mix) is made what the phone has it as now. With some likes
-//! left out, the songs taken do not bring the likes their list marks either (the list does not say where they were
-//! made).
+//! gain, and a playlist synced from a service (or a Stash Mix) is made what the phone has it as now, with the songs the
+//! listener put into it here ([`Library::import_mirroring`]). With some likes left out, the songs taken do not bring the
+//! likes their list marks either (the list does not say where they were made).
 //!
 //! A library file missing, unreadable, too big or of another send changes nothing: the send is its songs, as before.
 
@@ -168,7 +168,7 @@ pub(super) struct Asked {
     /// The playlists chosen, by their ids in the phone's file.
     pub playlists: Vec<String>,
     /// Of each part, only the songs that are files here (sent as files with the send, or files here already): nothing
-    /// comes in that only streams.
+    /// comes in that only streams, but in a list that comes whole ([`come_whole`]).
     pub only_here: bool,
     /// Whether every song the send offered was asked for (All your downloads), or not left out of it: the window sends it
     /// with the library; true when it does not say.
@@ -453,9 +453,10 @@ pub(super) fn for_take(
 /// (`songs`) are taken, in one import: its likes made where they were not left out, its plays when they come in, and
 /// every playlist not left out (one the phone gained since comes in). Likes and its own playlists only gain; a
 /// playlist synced from a service, or a Stash Mix, is made what the phone has it as now (their songs change), here
-/// already or not. With `only_here`, of each only the songs coming in now as files or files here already; a playlist
-/// left with none of its songs is not made (but one made what the phone has, here already, is emptied). Then the send
-/// is marked as brought in, so another try at it does not bring it in again. Trouble in the library here as
+/// already or not, and keeps the songs the listener put into it here ([`Library::import_mirroring`]). With `only_here`, of
+/// each only the songs coming in now as files or files here already, but for a list that comes whole ([`come_whole`]); a
+/// playlist left with none of its songs is not made (but one made what the phone has, here already, is emptied). Then the
+/// send is marked as brought in, so another try at it does not bring it in again. Trouble in the library here as
 /// [`in_library`] says it.
 pub(super) fn bring_in(
     ctx: &Ctx,
@@ -466,14 +467,7 @@ pub(super) fn bring_in(
     from: &FromPhone,
 ) -> Result<Brought, String> {
     let mut incoming = chosen_parts(from, left_out);
-    let mirrored: HashSet<String> = incoming
-        .playlists
-        .iter()
-        .filter(|p| {
-            from.from.contains_key(&p.external_id) || from.kind.get(&p.external_id) == Some(&"stash_mix")
-        })
-        .map(|p| p.external_id.clone())
-        .collect();
+    let mirrored = kept_there(from);
     if left_out.only_here {
         let coming: Vec<Song> = list
             .songs
@@ -482,16 +476,13 @@ pub(super) fn bring_in(
             .map(as_song)
             .collect();
         let downloaded = Downloaded::of(ctx.library, &Coming::of(&coming), songs_in(&incoming));
-        let here: HashSet<String> = ctx
-            .library
-            .lock()
-            .unwrap()
-            .playlists()
-            .map(|rows| rows.into_iter().filter_map(|p| p.external_id).collect())
-            .unwrap_or_default();
-        only_downloaded(&mut incoming, &downloaded, |id| mirrored.contains(id) && here.contains(id));
+        let library = ctx.library.lock().unwrap();
+        let here = library.playlists_here(&from.library.playlists, &mirrored).unwrap_or_default();
+        let whole = come_whole(&library, &here, &mirrored);
+        only_downloaded(&mut incoming, &downloaded, &whole, |id| mirrored.contains(id) && here.contains_key(id));
     }
-    let summary = in_library(ctx.library, |library| library.import_mirroring(&incoming, &mirrored))?;
+    let summary =
+        in_library(ctx.library, |library| library.import_mirroring(&incoming, &mirrored, &from.library.playlists))?;
     in_library(ctx.library, |library| mark_brought(library, phone, list.sent_at_ms))?;
     (ctx.log)(&format!(
         "the phone's library came in: {} likes new here, {} playlists new and {} added to, {} plays new here, {} songs new here",
@@ -520,6 +511,30 @@ pub(crate) struct Brought {
     pub playlists_updated: usize,
     pub plays: usize,
     pub songs: usize,
+}
+
+/// The phone's playlists whose songs aren't the listener's to choose, by id: one synced from a service, and a Stash Mix.
+fn kept_there(from: &FromPhone) -> HashSet<String> {
+    from.library
+        .playlists
+        .iter()
+        .map(|p| &p.external_id)
+        .filter(|id| from.from.contains_key(*id) || from.kind.get(*id) == Some(&"stash_mix"))
+        .cloned()
+        .collect()
+}
+
+/// Of the lists the phone keeps (`mirrored`), by its ids, those that are here (`here`) as another computer's copy, through the
+/// account, or were before a cable brought them. They have every song, so they come with every song, downloaded or not: made
+/// what is downloaded here, they would lose the others, on every device.
+fn come_whole(library: &Library, here: &HashMap<String, i64>, mirrored: &HashSet<String>) -> HashSet<String> {
+    here.iter()
+        .filter(|(theirs, id)| {
+            mirrored.contains(*theirs)
+                && (library.mirrored_from_another(**id).unwrap_or(false) || library.was_here_whole(**id, theirs).unwrap_or(false))
+        })
+        .map(|(theirs, _)| theirs.clone())
+        .collect()
 }
 
 /// What comes in of `from` but for what was left out: its likes made where they were not left out, its plays when
@@ -552,12 +567,15 @@ fn songs_in(incoming: &Incoming) -> impl Iterator<Item = &Song> {
         .chain(incoming.plays.iter().map(|(song, _)| song))
 }
 
-/// `incoming` with only its songs that are downloaded; a playlist left with none of its songs goes, unless it is to be
-/// emptied (`emptied`, by its id).
-fn only_downloaded(incoming: &mut Incoming, downloaded: &Downloaded, emptied: impl Fn(&str) -> bool) {
+/// `incoming` with only its songs that are downloaded, but for the playlists that come `whole`; one left with none of its songs
+/// goes, unless it is to be emptied (`emptied`, by its id).
+fn only_downloaded(incoming: &mut Incoming, downloaded: &Downloaded, whole: &HashSet<String>, emptied: impl Fn(&str) -> bool) {
     incoming.likes.retain(|(song, ..)| downloaded.is(song));
     incoming.plays.retain(|(song, _)| downloaded.is(song));
     incoming.playlists.retain_mut(|p| {
+        if whole.contains(&p.external_id) {
+            return true;
+        }
         let had = p.items.len();
         p.items.retain(|song| downloaded.is(song));
         had == 0 || !p.items.is_empty() || emptied(&p.external_id)
@@ -694,9 +712,9 @@ fn place(from: Option<&str>, kind: Option<&str>) -> (usize, usize) {
 /// What the window's first-run screen draws of the send offered and the library it came with
 /// (`GET /api/phone/library`): the send's songs to come in (those not here already), the library's likes (with those
 /// made in Stash and on each service: `by`, empty for an older file) and playlists (in [`place`]'s order, each with
-/// where it came from, what kind it is and whether it is on the computer already) with how many of their songs are
-/// downloaded (sent as files now, or files
-/// here already), its plays, the albums the send's songs are from, the services each liked file of the send is
+/// where it came from, what kind it is, whether it is on the computer already, and whether it comes `whole` with only
+/// the songs downloaded too, as [`come_whole`] says) with how many of their songs are downloaded (sent as files now, or
+/// files here already), its plays, the albums the send's songs are from, the services each liked file of the send is
 /// liked on (`liked_files`: null for an older file), and what was left out before for this phone (`choice`: null the
 /// first time).
 pub(super) fn summary(library: &Mutex<Library>, offer: &Offer, from: &FromPhone) -> Value {
@@ -751,9 +769,12 @@ pub(super) fn summary(library: &Mutex<Library>, offer: &Offer, from: &FromPhone)
         )
     });
     // The lists on the computer already: a send's list that is one of them updates it, not another copy.
-    let here = library.lock().unwrap().playlists_here(&incoming.playlists).unwrap_or_default();
-    let here_ids: HashSet<&str> =
-        incoming.playlists.iter().zip(here).filter(|(_, here)| *here).map(|(p, _)| p.external_id.as_str()).collect();
+    let (here, whole) = {
+        let (library, mirrored) = (library.lock().unwrap(), kept_there(from));
+        let here = library.playlists_here(&incoming.playlists, &mirrored).unwrap_or_default();
+        let whole = come_whole(&library, &here, &mirrored);
+        (here, whole)
+    };
     let playlists: Vec<Value> = ordered
         .into_iter()
         .map(|p| {
@@ -774,7 +795,8 @@ pub(super) fn summary(library: &Mutex<Library>, offer: &Offer, from: &FromPhone)
                 "songs": p.items.len(),
                 "downloaded": p.items.iter().filter(|s| downloaded.is(s)).count(),
                 "covers": covers,
-                "here": here_ids.contains(p.external_id.as_str()),
+                "here": here.contains_key(&p.external_id),
+                "whole": whole.contains(&p.external_id),
             })
         })
         .collect();

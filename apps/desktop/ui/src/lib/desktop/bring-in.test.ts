@@ -185,6 +185,17 @@ describe('the bar', () => {
 		const p = { ...firstPicks(offer, lib), onlyHere: true };
 		expect(lines(tally(offer, lib, p), p).sub).toBe('3 play offline (120 MB). Nothing streams.');
 	});
+	it('says so of a playlist that comes with every song all the same', () => {
+		const mix = lib.playlists[1];
+		const sub = (list: SentList, picks = {}) => {
+			const sent = { ...lib, playlists: [lib.playlists[0], list] };
+			const p = { ...firstPicks(offer, sent), onlyHere: true, ...picks };
+			return lines(tally(offer, sent, p), p).sub;
+		};
+		expect(sub({ ...mix, whole: true })).toBe('3 play offline (120 MB). 1 playlist already on your computer comes with every song.');
+		expect(sub({ ...mix, whole: true, downloaded: 50 })).toBe('3 play offline (120 MB). Nothing streams.');
+		expect(sub({ ...mix, whole: true }, { lists: ['app-1'] })).toBe('3 play offline (120 MB). Nothing streams.');
+	});
 	it('says so when nothing is ticked', () => {
 		const p = { downloads: false, likes: [], plays: false, lists: [], onlyHere: false };
 		const t = tally(offer, lib, p);
@@ -208,5 +219,6 @@ describe('a playlist’s line', () => {
 		expect(listLine(list({ songs: 2, downloaded: 2 }), false)).toBe('2 songs · all downloaded');
 		expect(listLine(list({ downloaded: 0 }), false)).toBe('108 songs · none downloaded');
 		expect(listLine(list({}), true)).toBe('19 songs · all downloaded');
+		expect(listLine(list({ whole: true }), true)).toBe('108 songs · 19 downloaded');
 	});
 });

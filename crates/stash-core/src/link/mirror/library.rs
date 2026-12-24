@@ -24,8 +24,8 @@ use super::merge::{Follow, Origins, PlayRec, counts_as, newest_first};
 use super::record::song_keep;
 use super::song::{MSong, song_in};
 use super::wire::{MAX_PL_ITEMS, is_list_id};
-use crate::identity::{SongLike, fold, isrc_of, match_occurrences, text_key, words_key};
-use crate::import::{Playlist, Song};
+use crate::identity::{SongLike, clean_text, isrc_of, text_key, words_key};
+use crate::import::Song;
 use crate::{Library, Result};
 
 /// One of this computer's playlists as the mirror sees it.
@@ -44,52 +44,9 @@ pub struct LocalPlaylist {
 /// a service keeps, a mix, a saved album or a Stash Mix. Such a playlist is a copy here, which that phone must not take for
 /// another playlist (sync-v1 §5.2 `from`). Not one made in Stash on the phone (`custom_…`), here (`desk-…`) or on the web, and
 /// not an id the settings can't carry: said on every run, it would be read on none.
-fn phone_list(external_id: &str) -> bool {
+pub(crate) fn phone_list(external_id: &str) -> bool {
     let kept_there = ["spotify-", "youtube-", "soundcloud-", "stash-mix-", "qobuz-album-", "album-h"];
     kept_there.iter().any(|p| external_id.starts_with(p)) && is_list_id(external_id)
-}
-
-/// The playlists here that the account mirrors and no file brought (they came through the account, or were made here), by their
-/// folded name: what an import looks through for a playlist none of its ids find. Someone who signs in first and then brings
-/// the phone's library in has the phone's playlists here already, under ids no file knows.
-#[derive(Default)]
-pub(crate) struct ThroughAccount(HashMap<String, Vec<i64>>);
-
-impl ThroughAccount {
-    /// Those here now, in the library's order. `known`: the ids the file names, whose playlists it finds itself.
-    pub(crate) fn of(conn: &rusqlite::Connection, known: &HashSet<&str>) -> Result<Self> {
-        let mut stmt = conn.prepare(
-            "SELECT id, name, external_id FROM playlists
-             WHERE mirror_id IS NOT NULL AND follow_id IS NULL AND rules IS NULL AND source_list IS NULL
-               AND (external_id IS NULL OR external_id LIKE 'desk-%') ORDER BY position, id",
-        )?;
-        let mut by_name: HashMap<String, Vec<i64>> = HashMap::new();
-        let mut rows = stmt.query([])?;
-        while let Some(r) = rows.next()? {
-            if !r.get::<_, Option<String>>(2)?.is_some_and(|id| known.contains(id.as_str())) {
-                by_name.entry(fold(&r.get::<_, String>(1)?)).or_default().push(r.get(0)?);
-            }
-        }
-        Ok(Self(by_name))
-    }
-
-    /// The one that is the file's `playlist`, given once: the first with its name of which one holds all the other's songs, in
-    /// any order (sync-v1 §7.4's "same songs = one", either way round: the file or the account may be the newer). None for a
-    /// shared mix, a smart playlist, and a list the phone keeps from an account ([`phone_list`]), which is never one of these.
-    pub(crate) fn take(&mut self, conn: &rusqlite::Connection, playlist: &Playlist) -> Result<Option<i64>> {
-        if playlist.follow_id.is_some() || playlist.rules.is_some() || phone_list(&playlist.external_id) {
-            return Ok(None);
-        }
-        let Some(ids) = self.0.get_mut(&fold(&playlist.name)) else { return Ok(None) };
-        for at in 0..ids.len() {
-            let here: Vec<MSong> = playlist_rows(conn, ids[at])?.0.into_iter().filter_map(|(_, song)| song).collect();
-            let all = |pairs: Vec<Option<usize>>| pairs.iter().all(Option::is_some);
-            if all(match_occurrences(&here, &playlist.items)) || all(match_occurrences(&playlist.items, &here)) {
-                return Ok(Some(ids.remove(at)));
-            }
-        }
-        Ok(None)
-    }
 }
 
 /// A playlist's content now.
@@ -183,6 +140,11 @@ fn playlist_rows(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<(Vec<
         out.push((track, song));
     }
     Ok((out, over_cap))
+}
+
+/// The songs of playlist `id` in order, as the mirror carries them: without any it can't.
+pub(crate) fn playlist_songs(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<Vec<MSong>> {
+    Ok(playlist_rows(conn, id)?.0.into_iter().filter_map(|(_, song)| song).collect())
 }
 
 /// This computer's own plays that started at `?1` (in `plays`, with the song's stored words key, or in `heard`): its words key
@@ -683,10 +645,12 @@ impl Library {
             Some(f) => (Some(f.id.as_str()), Some(f.version)),
             None => (None, None),
         };
+        // Being in the account is no change of the playlist's own.
+        tx.execute("UPDATE playlists SET mirror_id = ?2 WHERE id = ?1 AND mirror_id IS NOT ?2", params![pid, mirror_id])?;
         let changed = tx.execute(
-            "UPDATE playlists SET name = ?2, follow_id = ?3, follow_version = ?4, mirror_id = ?5
-             WHERE id = ?1 AND (name <> ?2 OR follow_id IS NOT ?3 OR follow_version IS NOT ?4 OR mirror_id IS NOT ?5)",
-            params![pid, name, follow_id, follow_version, mirror_id],
+            "UPDATE playlists SET name = ?2, follow_id = ?3, follow_version = ?4
+             WHERE id = ?1 AND (name <> ?2 OR follow_id IS NOT ?3 OR follow_version IS NOT ?4)",
+            params![pid, name, follow_id, follow_version],
         )?;
         // The rows the mirror doesn't carry stay where they were (a file with no tags is never another device's to remove).
         let (rows, _) = playlist_rows(&tx, pid)?;
@@ -705,6 +669,17 @@ impl Library {
         }
         tx.commit()?;
         Ok(pid)
+    }
+
+    /// Renames playlist `id`, the second of two with one name in the account ("Night drive (computer)"). To the other devices that is a
+    /// change, but not one of the listener's: one that is as the phone's file brought it (`source_checked_ms`) still is.
+    pub fn mirror_rename_playlist(&mut self, id: i64, name: &str, now_ms: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE playlists SET name = ?2, updated_at_ms = ?3,
+                                  source_checked_ms = IIF(source_checked_ms = updated_at_ms, ?3, source_checked_ms) WHERE id = ?1",
+            params![id, clean_text(name, 100), now_ms],
+        )?;
+        Ok(())
     }
 
     /// A page of other devices' plays, newest first: what History merges with this computer's own. Each with the library's

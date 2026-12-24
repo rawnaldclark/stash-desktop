@@ -8,6 +8,8 @@ import type { Offer, Offered } from './phone-songs';
 export type SentList = {
 	/** On the computer already (brought in before): taking it again updates it. */
 	here?: boolean;
+	/** On the computer with every song (from a file, or another computer): it comes with every song with [Picks.onlyHere] too. */
+	whole?: boolean;
 	id: string;
 	name: string;
 	from: 'spotify' | 'youtube' | 'soundcloud' | null;
@@ -174,8 +176,11 @@ export function takeBody(offer: Offer, lib: PhoneLibrary | null, picks: Picks): 
 	};
 }
 
-/** `likes`: what of the likes comes, said in a few words (null: none). `albums`: of the lists ticked, saved albums. */
-export type Tally = { files: number; bytes: number; away: number; lists: number; albums: number; likes: string | null; nothing: boolean };
+/**
+ * `likes`: what of the likes comes, said in a few words (null: none). `albums`: of the lists ticked, saved albums. `whole`: with only
+ * songs downloaded, the lists ticked that bring others all the same ([SentList.whole]).
+ */
+export type Tally = { files: number; bytes: number; away: number; lists: number; albums: number; whole: number; likes: string | null; nothing: boolean };
 
 /**
  * How much comes in: songs as files (and their size), and at most how many more stream (a song in two lists ticked
@@ -193,6 +198,7 @@ export function tally(offer: Offer, lib: PhoneLibrary | null, picks: Picks): Tal
 	}
 	const ticked = (lib?.playlists ?? []).filter((p) => picks.lists.includes(p.id));
 	const albums = ticked.filter((p) => p.kind === 'album').length;
+	const more = picks.onlyHere ? ticked.filter((p) => p.whole && p.downloaded < p.songs).length : 0;
 	const likes = !liked.length
 		? null
 		: liked.length === parts.length && parts.length > 1
@@ -201,7 +207,7 @@ export function tally(offer: Offer, lib: PhoneLibrary | null, picks: Picks): Tal
 				? LIKE_NAME[liked[0].service] ?? 'Liked songs'
 				: `${joinAnd(liked.map((l) => SERVICE[l.service] ?? l.service))} likes`;
 	const nothing = !taken.length && !(lib && (liked.length || picks.plays || picks.lists.length));
-	return { files: taken.length, bytes: taken.reduce((sum, s) => sum + s.bytes, 0), away, lists: ticked.length - albums, albums, likes, nothing };
+	return { files: taken.length, bytes: taken.reduce((sum, s) => sum + s.bytes, 0), away, lists: ticked.length - albums, albums, whole: more, likes, nothing };
 }
 
 const joinAnd = (a: string[]) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
@@ -220,14 +226,17 @@ export function lines(t: Tally, picks: Picks): { top: string; sub: string } {
 	if (t.nothing || !parts.length) return { top: 'Nothing picked yet', sub: 'Pick something to bring it in.' };
 	const offline = t.files ? `${n(t.files)} play offline (${gb(t.bytes)})` : '';
 	let sub: string;
-	if (picks.onlyHere) sub = t.files ? `${offline}. Nothing streams.` : 'Only songs you downloaded come in. Nothing streams.';
-	else if (t.away) sub = `${offline ? `${offline} · ` : ''}up to ${n(t.away)} more stream when you’re online`;
+	if (picks.onlyHere) {
+		const more = `${t.whole === 1 ? '1 playlist' : `${n(t.whole)} playlists`} already on your computer ${t.whole === 1 ? 'comes' : 'come'} with every song.`;
+		sub = `${offline || 'Only songs you downloaded come in'}. ${t.whole ? more : 'Nothing streams.'}`;
+	} else if (t.away) sub = `${offline ? `${offline} · ` : ''}up to ${n(t.away)} more stream when you’re online`;
 	else sub = offline || 'Nothing to copy.';
 	return { top: parts.join(' · '), sub };
 }
 
 /** A playlist's line under its cover. */
-export function listLine(p: SentList, onlyHere: boolean): string {
+export function listLine(p: SentList, onlyDownloaded: boolean): string {
+	const onlyHere = onlyDownloaded && !p.whole;
 	const songs = (x: number) => (x === 1 ? '1 song' : `${n(x)} songs`);
 	if (!p.downloaded) return onlyHere ? 'None downloaded' : `${songs(p.songs)} · none downloaded`;
 	if (onlyHere || p.downloaded >= p.songs) return `${songs(p.downloaded)} · all downloaded`;
