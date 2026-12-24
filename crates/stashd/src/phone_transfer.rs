@@ -4236,9 +4236,10 @@ mod tests {
                 { "item": had, "likedAt": 102 }, { "item": far, "likedAt": 103 },
             ],
             "playlists": [
-                { "id": "app-9", "name": "Daily Mix 1", "from": "spotify", "items": [far, by_isrc, far, by_video, had, three] },
-                { "id": "app-2", "name": "Gym", "items": [three, far] },
-                { "id": "app-12", "name": "Supermix", "from": "youtube", "items": [] },
+                { "id": "app-9", "name": "Daily Mix 1", "createdAt": 9, "from": "spotify",
+                  "items": [far, by_isrc, far, by_video, had, three] },
+                { "id": "app-2", "name": "Gym", "createdAt": 2, "items": [three, far] },
+                { "id": "app-12", "name": "Supermix", "createdAt": 12, "from": "youtube", "items": [] },
             ],
             "history": [{ "item": far, "playedAt": 300 }, { "item": by_isrc, "playedAt": 301 }],
         })
@@ -4293,7 +4294,11 @@ mod tests {
 
     /// A library that offers each send, with "Song 0.wav" and "Song 3.wav" taken into it as files (from an earlier send).
     fn had_two(name: &str) -> Here {
-        let here = Here::asking(name);
+        with_two(Here::asking(name))
+    }
+
+    /// [`had_two`] in this library.
+    fn with_two(here: Here) -> Here {
         here.take_all(true);
         let entries = vec![
             json!({ "file": "0.wav", "title": "Song 0.wav", "artist": "Someone" }),
@@ -4411,11 +4416,11 @@ mod tests {
                 // songs first, four at most. An older phone's file says no kind. None is here yet.
                 "playlists": [
                     { "id": "app-2", "name": "Gym", "from": null, "kind": null, "songs": 2, "downloaded": 1,
-                      "covers": ["https://art/far"], "here": false },
+                      "covers": ["https://art/far"], "here": false, "whole": false },
                     { "id": "app-9", "name": "Daily Mix 1", "from": "spotify", "kind": null, "songs": 6, "downloaded": 4,
-                      "covers": ["https://art/far", "https://art/1", "https://art/2", "https://art/0"], "here": false },
+                      "covers": ["https://art/far", "https://art/1", "https://art/2", "https://art/0"], "here": false, "whole": false },
                     { "id": "app-12", "name": "Supermix", "from": "youtube", "kind": null, "songs": 0, "downloaded": 0,
-                      "covers": [], "here": false },
+                      "covers": [], "here": false, "whole": false },
                 ],
                 // From the send's songs, most songs first.
                 "albums": [
@@ -4850,6 +4855,16 @@ mod tests {
             .collect();
         said.sort();
         assert_eq!(said, ["custom_7", "spotify-6"]);
+
+        // An older phone's Daily Mix, by its number: a playlist of the listener's own with that name and half of its songs isn't it.
+        let here = had_two("library-lists-here-own");
+        made_here(&here, "Daily Mix 1", &[("Far Away", "Nobody"), ("Song 0.wav", "Someone"), ("Song 3.wav", "Other")]);
+        let phone = sending_library("Test phone");
+        here.take(&phone, &mut tries);
+        assert!(summed_up(&here).unwrap()["playlists"].as_array().unwrap().iter().all(|p| p["here"] == false));
+        assert_eq!(choose_with(&here, 8, Choice::All, parts(false, false, &["app-9"], false)), Ok(3));
+        here.take(&phone, &mut tries);
+        assert_eq!(playlists(&here), [("Daily Mix 1".to_string(), 3), ("Daily Mix 1".to_string(), 6)]);
     }
 
     #[test]
@@ -4910,6 +4925,15 @@ mod tests {
         assert_eq!(liked(&here), [("Song 4".to_string(), true)]);
         assert!(playlists(&here).is_empty() && plays(&here).is_empty());
         assert_eq!(phone.library_reads.load(Ordering::Relaxed), 1, "read once, to offer it");
+    }
+
+    /// A playlist the listener made here, with these songs.
+    fn made_here(here: &Here, name: &str, songs: &[(&str, &str)]) {
+        let song = |(title, artist): &(&str, &str)| import::Song { title: title.to_string(), artist: artist.to_string(), ..Default::default() };
+        let mut library = here.library.lock().unwrap();
+        let rows = library.adopt_songs(&songs.iter().map(song).collect::<Vec<_>>()).unwrap();
+        let id = library.create_playlist(name, 5).unwrap();
+        library.add_to_playlist(id, &rows, 5).unwrap();
     }
 
     /// The songs of the playlist here named `name`, in its order.
@@ -5086,8 +5110,8 @@ mod tests {
         let here = Here::asking("library-mirror-first");
         // Here already from another file (or the other Stash on the phone): the Daily Mix and Gym, by the same ids.
         let before = json!({ "kind": "stash-web-library", "v": 1, "playlists": [
-            { "id": "app-9", "name": "Daily Mix 1", "items": [{ "title": "Old Song", "artist": "Someone" }] },
-            { "id": "app-2", "name": "Gym", "items": [{ "title": "Old Song", "artist": "Someone" }] } ] });
+            { "id": "app-9", "name": "Daily Mix 1", "createdAt": 9, "items": [{ "title": "Old Song", "artist": "Someone" }] },
+            { "id": "app-2", "name": "Gym", "createdAt": 2, "items": [{ "title": "Old Song", "artist": "Someone" }] } ] });
         let incoming = import::web_library::read(before.to_string().as_bytes(), 1).unwrap();
         here.library.lock().unwrap().import(&incoming).unwrap();
         let phone = sending_library("Test phone");
@@ -5100,6 +5124,155 @@ mod tests {
             ["Far Away", "First of all", "Far Away", "Song 2 (Official Video)", "Song 0.wav", "Song 3.wav"]
         );
         assert_eq!(playlist_songs(&here, "Gym"), ["Old Song", "Song 3.wav", "Far Away"]);
+    }
+
+    /// The playlist `name` (one here already, when there is) is the account's, where another computer put it, with these songs. It is
+    /// a copy of the list `from` when the settings name one.
+    fn from_the_account(here: &Here, name: &str, songs: &[(&str, &str)], from: Option<&str>) {
+        use stash_core::link::mirror::{clock::Hlc, library::LocalVersion, record::Record, song::song_in, wire::MirrorConfig};
+        let mid = "m_AAAAAAAAAAAAAAAA".to_string();
+        let song = |(title, artist): &(&str, &str)| song_in(&json!({ "title": title, "artist": artist, "durationMs": 200_000 }), 8);
+        let version = LocalVersion { name: name.into(), items: songs.iter().filter_map(song).collect(), ..LocalVersion::default() };
+        let mut library = here.library.lock().unwrap();
+        let already = library.playlists().unwrap().into_iter().find(|p| p.name == name).map(|p| p.id);
+        library.mirror_put_playlist(already, &mid, &version).unwrap();
+        let mut config = MirrorConfig::off(Hlc(9, 0, "d_computercompute".into()));
+        config.from = from.map(|list| (mid.clone(), list.to_string())).into_iter().collect();
+        config.ids = vec![mid];
+        let record = Record { config: Some(config), map: library.mirror_ids().unwrap(), ..Record::new("s_space") };
+        library.mirror_save(&mut Default::default(), &record).unwrap();
+    }
+
+    /// `library` with a Road synced from Spotify that has these songs, by Other, and was made at `made_at`.
+    fn with_road(mut library: serde_json::Value, made_at: i64, songs: &[&str]) -> serde_json::Value {
+        let lists = library["playlists"].as_array_mut().unwrap();
+        let road = lists.iter_mut().find(|p| p["id"] == "spotify-6").unwrap();
+        road["createdAt"] = json!(made_at);
+        road["items"] = songs.iter().map(|title| item(title, "Other", json!({}))).collect();
+        library
+    }
+
+    /// The phone's Road is here once and goes on following it, send after send, with every song it has there, also with only the songs
+    /// here asked for (of these that is Song 3.wav alone). So the window says.
+    fn road_follows_the_phone(here: &Here, made_at: i64) {
+        for (sent_at_ms, only_here, songs) in [
+            (9, true, ["Far Away", "Further"]),
+            (10, false, ["Further", "Song 3.wav"]),
+            (11, true, ["New", "Song 3.wav"]),
+            (12, true, ["Newer", "Newest"]),
+        ] {
+            let phone = one_more("Test phone", sent_at_ms, false, &with_road(live_at(sent_at_ms), made_at, &songs));
+            let mut tries = Tries::default();
+            here.take(&phone, &mut tries);
+            let said = summed_up(here).unwrap();
+            let road = said["playlists"].as_array().unwrap().iter().find(|p| p["id"] == "spotify-6").unwrap();
+            assert_eq!([&road["here"], &road["whole"]], [true, true]);
+            assert_eq!(choose_with(here, sent_at_ms, Choice::All, parts(false, false, &["spotify-6"], only_here)), Ok(1));
+            assert_eq!(here.take(&phone, &mut tries).unwrap().state, "done");
+            assert_eq!((playlists(here).len(), playlist_songs(here, "Road")), (1, songs.map(String::from).to_vec()));
+        }
+    }
+
+    #[test]
+    fn only_the_songs_here_cut_no_list_another_computer_put_in_the_account() {
+        let here = had_two("library-only-here-another-s");
+        from_the_account(&here, "Road", &[("Far Away", "Other"), ("Further", "Other")], Some("spotify-6"));
+        road_follows_the_phone(&here, 1_700_000_000_007);
+    }
+
+    /// The phone's file brings its Road in whole, under its number there.
+    fn road_from_a_file(here: &Here, made_at: i64) {
+        let items = json!([item("Far Away", "Other", json!({})), item("Further", "Other", json!({}))]);
+        let file = json!({ "kind": "stash-web-library", "v": 1, "generator": "Stash for Android 0.9.128", "playlists": [
+            { "id": "app-6", "name": "Road", "createdAt": made_at, "items": items } ] });
+        let incoming = import::web_library::read(file.to_string().as_bytes(), 1).unwrap();
+        here.library.lock().unwrap().import(&incoming).unwrap();
+    }
+
+    #[test]
+    fn only_the_songs_here_cut_no_list_a_file_brought() {
+        let here = had_two("library-only-here-a-file-s");
+        let made_at = 1_700_000_000_007;
+        road_from_a_file(&here, made_at);
+        road_follows_the_phone(&here, made_at);
+    }
+
+    #[test]
+    fn only_the_songs_here_cut_no_list_a_file_brought_to_beta_3() {
+        let here = with_two(Here::on_disk("library-only-here-beta-3"));
+        let made_at = 1_700_000_000_007;
+        road_from_a_file(&here, made_at);
+        // It didn't keep what brought a playlist: the phone's number says so.
+        rusqlite::Connection::open(here.db()).unwrap().execute_batch("UPDATE playlists SET source_checked_ms = NULL").unwrap();
+        road_follows_the_phone(&here, made_at);
+    }
+
+    #[test]
+    fn with_only_the_songs_here_one_the_listener_put_in_stays() {
+        let here = had_two("library-only-here-put-in");
+        // Song 0.wav is here as a file, and in no list of the phone's.
+        for (sent_at_ms, songs) in [(8, &["Song 3.wav"][..]), (9, &["Song 3.wav", "Song 0.wav"])] {
+            let phone = one_more("Test phone", sent_at_ms, false, &with_road(live_at(sent_at_ms), 7, &["Far Away", "Song 3.wav"]));
+            let mut tries = Tries::default();
+            here.take(&phone, &mut tries);
+            assert_eq!(choose_with(&here, sent_at_ms, Choice::All, parts(false, false, &["spotify-6"], true)), Ok(1));
+            here.take(&phone, &mut tries);
+            assert_eq!(playlist_songs(&here, "Road"), songs);
+            let mut library = here.library.lock().unwrap();
+            let own = library.tracks_at(0, 100).unwrap().into_iter().find(|t| t.title == "Song 0.wav").unwrap().id;
+            let road = library.playlists().unwrap()[0].id;
+            library.add_to_playlist(road, &[own], 9).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_the_songs_here_cut_no_list_that_is_the_account_s_after_signing_in_again() {
+        let here = had_two("library-only-here-signed-in-again");
+        // By cable first, whole. In the account, which doesn't say now that this computer put it there, other devices have it too.
+        let (made_at, songs) = (1_700_000_000_007, ["Far Away", "Further"]);
+        let phone = one_more("Test phone", 8, false, &with_road(live_at(8), made_at, &songs));
+        let mut tries = Tries::default();
+        here.take(&phone, &mut tries);
+        assert_eq!(choose_with(&here, 8, Choice::All, parts(false, false, &["spotify-6"], false)), Ok(1));
+        here.take(&phone, &mut tries);
+        from_the_account(&here, "Road", &songs.map(|title| (title, "Other")), Some("spotify-6"));
+        road_follows_the_phone(&here, made_at);
+    }
+
+    #[test]
+    fn with_only_the_songs_here_the_listener_s_own_playlists_gain_those() {
+        let here = had_two("library-only-here-own");
+        from_the_account(&here, "Gym", &[("Far Away", "Nobody")], None);
+        made_here(&here, "Mine", &[("Far Away", "Nobody")]);
+        // The phone's Gym has Song 3.wav too, which is here as a file: alone, that wouldn't say which playlist it is. Its Mine has no
+        // song that is here, so nothing of it comes in.
+        let phone = one_more("Test phone", 9, false, &live_at(9));
+        let mut tries = Tries::default();
+        here.take(&phone, &mut tries);
+        assert_eq!(choose_with(&here, 9, Choice::All, parts(false, false, &["app-2", "custom_7"], true)), Ok(1));
+        assert_eq!(here.take(&phone, &mut tries).unwrap().state, "done");
+        assert_eq!(playlist_songs(&here, "Gym"), ["Far Away", "Song 3.wav"]);
+        assert_eq!(playlists(&here), [("Gym".to_string(), 2), ("Mine".to_string(), 1)]);
+        assert_eq!(here.told()["brought"]["playlists_updated"], 1);
+    }
+
+    #[test]
+    fn with_only_the_songs_here_a_list_that_is_new_has_no_others() {
+        let here = had_two("library-only-here-new");
+        let songs = ["Far Away", "Song 3.wav"];
+        from_the_account(&here, "Road", &songs.map(|title| (title, "Other")), None);
+        // The phone has a Road of the listener's own with just these songs, left out of what comes in, and one of Spotify's: the
+        // account's is the own one.
+        let mut library = with_road(live_at(9), 1_700_000_000_007, &songs);
+        let lists = library["playlists"].as_array_mut().unwrap();
+        let road = lists.iter().find(|p| p["id"] == "spotify-6").unwrap()["items"].clone();
+        lists.push(json!({ "id": "custom_8", "name": "Road", "from": null, "kind": "playlist", "items": road }));
+        let phone = one_more("Test phone", 9, false, &library);
+        let mut tries = Tries::default();
+        here.take(&phone, &mut tries);
+        assert_eq!(choose_with(&here, 9, Choice::All, parts(false, false, &["spotify-6"], true)), Ok(1));
+        assert_eq!(here.take(&phone, &mut tries).unwrap().state, "done");
+        assert_eq!(playlists(&here), [("Road".to_string(), 2), ("Road".to_string(), 1)]);
     }
 
     #[test]

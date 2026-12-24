@@ -131,6 +131,19 @@ impl SongLike for SongWords {
     }
 }
 
+/// A song as an import describes it: its words and its ISRC.
+impl SongLike for crate::import::Song {
+    fn title(&self) -> &str {
+        &self.title
+    }
+    fn artist(&self) -> &str {
+        &self.artist
+    }
+    fn isrc(&self) -> Option<&str> {
+        self.isrc.as_deref()
+    }
+}
+
 /// A song's words alone, whatever its ISRC: folded "title|artist" (the web's `textKey`; the same as [`words_key`]).
 pub fn text_key(title: &str, artist: &str) -> String {
     words_key(title, artist)

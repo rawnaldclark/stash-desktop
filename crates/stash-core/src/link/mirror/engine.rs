@@ -731,7 +731,7 @@ impl<'a, H: Host> Run<'a, H> {
                     }
                     let now = self.h.now();
                     for (pid, name) in after_names {
-                        self.lib(|l| l.rename_playlist(pid, &name, now))?;
+                        self.lib(|l| l.mirror_rename_playlist(pid, &name, now))?;
                         self.h.wrote();
                     }
                     for id in &change.remove {
@@ -791,9 +791,11 @@ impl<'a, H: Host> Run<'a, H> {
     }
 
     /// The lists of a phone's that this computer's copies were taken from, by the mirror id this computer gave each (sync-v1
-    /// §5.2 `from`). Not one that became another device's playlist as the same songs: that is theirs to say.
+    /// §5.2 `from`), and those that another device's playlists turned out to be here ([`Record::copies`]), while the settings say
+    /// nothing of them. Not one that became another device's playlist as the same songs: that is theirs to say.
     fn taken_from(&self, playlists: &[LocalPlaylist]) -> BTreeMap<String, String> {
-        let given: BTreeMap<i64, &String> = self.r.map.iter().filter(|(mid, _)| self.r.mine.contains(*mid)).map(|(mid, pid)| (*pid, mid)).collect();
+        let ours = |mid: &String| self.r.mine.contains(mid) || (self.r.copies.contains(mid) && !self.cfg.from.contains_key(mid));
+        let given: BTreeMap<i64, &String> = self.r.map.iter().filter(|(mid, _)| ours(mid)).map(|(mid, pid)| (*pid, mid)).collect();
         playlists.iter().filter_map(|p| Some((given.get(&p.id)?.to_string(), p.from.clone()?))).collect()
     }
 
@@ -1507,7 +1509,7 @@ impl<'a, H: Host> Run<'a, H> {
             playlists.iter().filter(|x| x.id != mine.id && mid_of(x).is_some_and(|m| ids.contains(&m))).map(|x| x.name.clone()).collect();
         let renamed = combined_name(&mine.name, &taken, WORD);
         let (id, now) = (mine.id, self.h.now());
-        self.lib(|l| l.rename_playlist(id, &renamed, now))?;
+        self.lib(|l| l.mirror_rename_playlist(id, &renamed, now))?;
         self.h.wrote();
         Ok(())
     }

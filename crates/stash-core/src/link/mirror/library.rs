@@ -24,7 +24,7 @@ use super::merge::{Follow, Origins, PlayRec, counts_as, newest_first};
 use super::record::song_keep;
 use super::song::{MSong, song_in};
 use super::wire::{MAX_PL_ITEMS, is_list_id};
-use crate::identity::{SongLike, isrc_of, text_key, words_key};
+use crate::identity::{SongLike, clean_text, isrc_of, text_key, words_key};
 use crate::import::Song;
 use crate::{Library, Result};
 
@@ -44,7 +44,7 @@ pub struct LocalPlaylist {
 /// a service keeps, a mix, a saved album or a Stash Mix. Such a playlist is a copy here, which that phone must not take for
 /// another playlist (sync-v1 §5.2 `from`). Not one made in Stash on the phone (`custom_…`), here (`desk-…`) or on the web, and
 /// not an id the settings can't carry: said on every run, it would be read on none.
-fn phone_list(external_id: &str) -> bool {
+pub(crate) fn phone_list(external_id: &str) -> bool {
     let kept_there = ["spotify-", "youtube-", "soundcloud-", "stash-mix-", "qobuz-album-", "album-h"];
     kept_there.iter().any(|p| external_id.starts_with(p)) && is_list_id(external_id)
 }
@@ -142,6 +142,11 @@ fn playlist_rows(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<(Vec<
     Ok((out, over_cap))
 }
 
+/// The songs of playlist `id` in order, as the mirror carries them: without any it can't.
+pub(crate) fn playlist_songs(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<Vec<MSong>> {
+    Ok(playlist_rows(conn, id)?.0.into_iter().filter_map(|(_, song)| song).collect())
+}
+
 /// This computer's own plays that started at `?1` (in `plays`, with the song's stored words key, or in `heard`): its words key
 /// when stored, title, artist.
 const OWN_PLAYS_AT: &str = "SELECT t.words_key, t.title, a.name FROM plays p JOIN tracks t ON t.id = p.track_id JOIN artists a ON a.id = t.artist_id
@@ -155,8 +160,8 @@ fn own_play_is(words: &str, key: Option<&str>, title: &str, artist: &str) -> boo
 }
 
 /// Drops the other devices' plays that are this computer's own (same words and start as a play in `plays` or `heard`): what
-/// a build before [`Library::mirror_add_plays`] skipped them took in when the library mirrored under a new device id (V30).
-/// How many went.
+/// a build before [`Library::mirror_add_plays`] skipped them took in when the library mirrored under a new device id (V30),
+/// and what an import brought after the account did. How many went.
 pub(crate) fn drop_own_mirrored_plays(conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
     let mirrored: Vec<(i64, String, i64)> = conn
         .prepare(
@@ -640,10 +645,12 @@ impl Library {
             Some(f) => (Some(f.id.as_str()), Some(f.version)),
             None => (None, None),
         };
+        // Being in the account is no change of the playlist's own.
+        tx.execute("UPDATE playlists SET mirror_id = ?2 WHERE id = ?1 AND mirror_id IS NOT ?2", params![pid, mirror_id])?;
         let changed = tx.execute(
-            "UPDATE playlists SET name = ?2, follow_id = ?3, follow_version = ?4, mirror_id = ?5
-             WHERE id = ?1 AND (name <> ?2 OR follow_id IS NOT ?3 OR follow_version IS NOT ?4 OR mirror_id IS NOT ?5)",
-            params![pid, name, follow_id, follow_version, mirror_id],
+            "UPDATE playlists SET name = ?2, follow_id = ?3, follow_version = ?4
+             WHERE id = ?1 AND (name <> ?2 OR follow_id IS NOT ?3 OR follow_version IS NOT ?4)",
+            params![pid, name, follow_id, follow_version],
         )?;
         // The rows the mirror doesn't carry stay where they were (a file with no tags is never another device's to remove).
         let (rows, _) = playlist_rows(&tx, pid)?;
@@ -662,6 +669,17 @@ impl Library {
         }
         tx.commit()?;
         Ok(pid)
+    }
+
+    /// Renames playlist `id`, the second of two with one name in the account ("Night drive (computer)"). To the other devices that is a
+    /// change, but not one of the listener's: one that is as the phone's file brought it (`source_checked_ms`) still is.
+    pub fn mirror_rename_playlist(&mut self, id: i64, name: &str, now_ms: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE playlists SET name = ?2, updated_at_ms = ?3,
+                                  source_checked_ms = IIF(source_checked_ms = updated_at_ms, ?3, source_checked_ms) WHERE id = ?1",
+            params![id, clean_text(name, 100), now_ms],
+        )?;
+        Ok(())
     }
 
     /// A page of other devices' plays, newest first: what History merges with this computer's own. Each with the library's
