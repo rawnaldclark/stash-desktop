@@ -1,4 +1,4 @@
-<!-- Settings › Appearance: the theme, pure black, and whether Stash keeps playing in the tray when its window is closed. -->
+<!-- Settings › Appearance: the theme, pure black, Home's layout, and whether Stash keeps playing in the tray when its window is closed. -->
 <script lang="ts">
 	import * as core from '../../lib/core';
 	import { ui } from '../../lib/ui/state.svelte';
@@ -40,6 +40,10 @@
 	<div class="set-row">
 		<div class="set-lab"><span class="set-name" id="bk-l">Pure black</span><span class="set-sub">For OLED screens</span></div>
 		<button type="button" class="sw" role="switch" aria-checked={look.black} aria-labelledby="bk-l" onclick={() => setLook({ ...look, black: !look.black })}><i></i></button>
+	</div>
+	<div class="set-row">
+		<div class="set-lab"><span class="set-name" id="hl-l">Home layout</span><span class="set-sub">Put Home’s sections in the order you like, or hide the ones you don’t use</span></div>
+		<button type="button" class="btn ghost" aria-label="Edit Home layout" aria-haspopup="dialog" onclick={() => (ui.layout = true)}>Edit</button>
 	</div>
 	{#if !core.measuring}
 		<div class="set-row">
