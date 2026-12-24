@@ -45,6 +45,10 @@
 
 /* Home's quick grid (lib/home/HomePins.svelte): four across, two down; a tile is a square cover and a name; play and pin show on hover or focus */
 .hp-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 12px; margin: 0 0 4px; padding: 0; list-style: none; } /* (the next heading brings its own 32 px) */
+/* Home in another order (Home layout): what brings no space of its own keeps a heading's distance under a shelf, and the first thing on
+   Home has nothing above it. (Every section's elements are straight in the view.) */
+.view > :is(.shelf-w, .cm-home, .lh-genres, .s-hint) + .hp-grid, .view > .lh-h:not(:first-child) { margin-top: 32px; }
+.view > .cm-home:first-child { margin-top: 0; }
 @container main (max-width: 699.98px) { .hp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .hp-t { position: relative; display: flex; align-items: center; gap: 12px; min-width: 0; height: 64px; padding-right: 8px; border-radius: 8px; overflow: clip; background: color-mix(in srgb, var(--wp-text) 7%, transparent); transition: background-color 150ms var(--ease-standard); }
 @media (hover: hover) and (pointer: fine) { .hp-t:hover { background: color-mix(in srgb, var(--wp-text) 12%, transparent); } }

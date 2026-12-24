@@ -72,6 +72,7 @@
 		list.push({ id: 'smart', group: 'Commands', icon: 'add', label: 'New smart playlist', run: () => (ui.smart = { id: null }) });
 		list.push({ id: 'offline', group: 'Commands', icon: 'download', label: ui.offline ? 'Go back online' : 'Go offline (only what is on this computer)', run: () => void goOffline(!ui.offline) });
 		list.push({ id: 'lyrics', group: 'Commands', icon: 'lyrics', label: 'Lyrics', run: () => ui.setTab('lyrics') });
+		list.push({ id: 'home-layout', group: 'Commands', icon: 'tune', label: 'Edit Home layout…', run: () => (ui.layout = true) });
 		list.push({ id: 'keys', group: 'Commands', icon: 'keyboard', label: 'Keyboard shortcuts', keys: K.keys, run: () => (ui.keys = true) });
 		// The library's own tools: bring music in, read it again, fill in what its tags leave out.
 		list.push({ id: 'add-folder', group: 'Library', icon: 'create_new_folder', label: 'Add a music folder…', run: () => void folders.add() });

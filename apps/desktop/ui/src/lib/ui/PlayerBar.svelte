@@ -1,7 +1,6 @@
 <!-- The frosted player bar (L, M). Song (with its format and signal path), transport + progress, panel toggles, speed, the equalizer,
      volume, Now playing. -->
 <script lang="ts">
-	import ArtistJump from './ArtistJump.svelte';
 	import Cover from './Cover.svelte';
 	import Icon from './Icon.svelte';
 	import LikeButton from './LikeButton.svelte';
@@ -10,6 +9,7 @@
 	import EqButton from './eq/EqButton.svelte';
 	import ProgressBar from './ProgressBar.svelte';
 	import SignalBadge from './SignalBadge.svelte';
+	import SongByline from './SongByline.svelte';
 	import Transport from './Transport.svelte';
 	import Volume from './Volume.svelte';
 	import { S, ui } from './state.svelte';
@@ -31,7 +31,7 @@
 	<div class="bar" role="group" aria-label="Player">
 		<div class="bar-l">
 			<a class="bar-cv" href="/now" aria-label="Open Now playing"><Cover artwork={s.current.artwork} seed={s.current.title} min={104} class="cv" eager /></a>
-			<span class="bar-t"><span class="bar-ti"><b dir="auto">{s.current.title}</b><i dir="auto">{#if s.listening}<ArtistJump name={s.current.artist} />{:else}{s.current.artist}{/if}</i></span>{#if ui.hosting && !s.listening}<a class="ss-bar-live" href="/community?tab=sessions" title="You're live on {ui.hosting}">LIVE · You’re on {ui.hosting}</a>{:else if s.listening && s.listenHeld && !s.playing}<a class="ss-bar-live held" href="/community?tab=sessions" title="Tuned in to {s.listening.station}">PAUSED · Play to go back to live</a>{:else if s.listening}<a class="ss-bar-live" href="/community?tab=sessions" title="Tuned in to {s.listening.station}, with {s.listening.host}">LIVE · {s.listening.station}</a>{:else}<SignalBadge kind="bar" />{/if}</span>
+			<span class="bar-t"><span class="bar-ti"><b dir="auto">{s.current.title}</b><i dir="auto"><SongByline item={s.current} /></i></span>{#if ui.hosting && !s.listening}<a class="ss-bar-live" href="/community?tab=sessions" title="You're live on {ui.hosting}">LIVE · You’re on {ui.hosting}</a>{:else if s.listening && s.listenHeld && !s.playing}<a class="ss-bar-live held" href="/community?tab=sessions" title="Tuned in to {s.listening.station}">PAUSED · Play to go back to live</a>{:else if s.listening}<a class="ss-bar-live" href="/community?tab=sessions" title="Tuned in to {s.listening.station}, with {s.listening.host}">LIVE · {s.listening.station}</a>{:else}<SignalBadge kind="bar" />{/if}</span>
 			<LikeButton item={s.current} class="bar-ib bar-like" />
 			<SaveButton item={s.current} class="bar-ib" />
 		</div>

@@ -157,6 +157,7 @@ export function reorder(node: HTMLElement, initial: ReorderOptions) {
 		const onCancel = () => finish(false);
 		const onKey = (ev: KeyboardEvent) => {
 			if (ev.key === 'Escape') {
+				ev.preventDefault(); // a list in a dialog: the drag ends, the dialog stays
 				ev.stopPropagation();
 				finish(false);
 			}
