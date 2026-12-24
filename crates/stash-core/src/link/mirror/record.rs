@@ -580,15 +580,21 @@ pub(crate) fn copies_of_lists(conn: &rusqlite::Connection) -> Result<BTreeMap<St
     Ok(config.map(|c| c.from).unwrap_or_default())
 }
 
+/// The mirror ids kept under `key` in `mirror_state`.
+fn ids_kept(conn: &rusqlite::Connection, key: &str) -> Result<BTreeSet<String>> {
+    let text: Option<String> = conn.query_row("SELECT value FROM mirror_state WHERE key = ?1", [key], |r| r.get(0)).optional()?;
+    Ok(text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
+}
+
+/// The mirror ids of the playlists that this computer put in the account ([`Record::mine`]).
+pub(crate) fn put_there_here(conn: &rusqlite::Connection) -> Result<BTreeSet<String>> {
+    ids_kept(conn, "mine")
+}
+
 /// The playlists `ids` here are copies of lists the phone keeps: of those another device put in the account, its settings get it said
 /// ([`Record::copies`]).
 pub(crate) fn are_copies(conn: &rusqlite::Connection, ids: impl Iterator<Item = i64>) -> Result<()> {
-    let kept = |key: &str| -> Result<BTreeSet<String>> {
-        let text: Option<String> =
-            conn.query_row("SELECT value FROM mirror_state WHERE key = ?1", [key], |r| r.get(0)).optional()?;
-        Ok(text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
-    };
-    let (mine, before) = (kept("mine")?, kept(COPIES)?);
+    let (mine, before) = (put_there_here(conn)?, ids_kept(conn, COPIES)?);
     let mut copies = before.clone();
     let mut mirror_id = conn.prepare("SELECT mirror_id FROM playlists WHERE id = ?1")?;
     for id in ids {
