@@ -1083,7 +1083,8 @@ fn the_settings_say_which_list_of_a_phone_s_each_copy_was_taken_from() {
     assert_eq!(writes(), before + 1);
 }
 
-const WEEKLY: &str = "spotify-37i9dQZEVXcJZyENOWUFo7";
+/// A listener's playlist on Spotify: one that Spotify changes by itself is never found by its name and its songs.
+const WEEKLY: &str = "spotify-0wpFuhNdMabcDEF0000003";
 
 /// The phone's Weekly with these songs, made at a time no other was, as it calls it: by its number in a file, [`WEEKLY`] by cable.
 fn weekly(id: &str, titles: &[&str]) -> Incoming {
@@ -1121,13 +1122,13 @@ fn a_list_found_in_the_account_by_cable_is_named_for_the_computers_after_it() {
     assert_eq!(weekly_by_cable(&b_dir, &["Alpha", "Beta"]), 0);
     synced(&b);
     assert_eq!(named(), [WEEKLY]);
-    // The third gets it by cable a week later, with other songs.
+    // The third gets it by cable a week later, with other songs. Those it had may be the listener's.
     let (c_dir, c) = signed_in("named-c", &standin, "mirror_named", |_| {});
     synced(&c);
     assert_eq!(weekly_by_cable(&c_dir, &["Gamma"]), 0);
     synced(&c);
     synced(&a);
-    assert_eq!((playlist_names(&a), playlist_named(&a_dir, "Weekly")), (vec!["Weekly".to_string()], songs(&["Gamma"])));
+    assert_eq!((playlist_names(&a), playlist_named(&a_dir, "Weekly")), (vec!["Weekly".to_string()], songs(&["Gamma", "Alpha", "Beta"])));
     // Another device that says it is the copy of another list is left to say so: two that both know better would write forever.
     let other = "youtube-PLabcdefghijklmnopqrstu0000005";
     let mine = settings(&standin, &sid, &key.0).from;
