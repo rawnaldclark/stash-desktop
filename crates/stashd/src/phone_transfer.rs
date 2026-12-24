@@ -4294,7 +4294,11 @@ mod tests {
 
     /// A library that offers each send, with "Song 0.wav" and "Song 3.wav" taken into it as files (from an earlier send).
     fn had_two(name: &str) -> Here {
-        let here = Here::asking(name);
+        with_two(Here::asking(name))
+    }
+
+    /// [`had_two`] in this library.
+    fn with_two(here: Here) -> Here {
         here.take_all(true);
         let entries = vec![
             json!({ "file": "0.wav", "title": "Song 0.wav", "artist": "Someone" }),
@@ -5176,17 +5180,49 @@ mod tests {
         road_follows_the_phone(&here, 1_700_000_000_007);
     }
 
-    #[test]
-    fn only_the_songs_here_cut_no_list_a_file_brought() {
-        let here = had_two("library-only-here-a-file-s");
-        // The phone's file brought its Road in whole, under its number there.
-        let made_at = 1_700_000_000_007;
+    /// The phone's file brings its Road in whole, under its number there.
+    fn road_from_a_file(here: &Here, made_at: i64) {
         let items = json!([item("Far Away", "Other", json!({})), item("Further", "Other", json!({}))]);
         let file = json!({ "kind": "stash-web-library", "v": 1, "generator": "Stash for Android 0.9.128", "playlists": [
             { "id": "app-6", "name": "Road", "createdAt": made_at, "items": items } ] });
         let incoming = import::web_library::read(file.to_string().as_bytes(), 1).unwrap();
         here.library.lock().unwrap().import(&incoming).unwrap();
+    }
+
+    #[test]
+    fn only_the_songs_here_cut_no_list_a_file_brought() {
+        let here = had_two("library-only-here-a-file-s");
+        let made_at = 1_700_000_000_007;
+        road_from_a_file(&here, made_at);
         road_follows_the_phone(&here, made_at);
+    }
+
+    #[test]
+    fn only_the_songs_here_cut_no_list_a_file_brought_to_beta_3() {
+        let here = with_two(Here::on_disk("library-only-here-beta-3"));
+        let made_at = 1_700_000_000_007;
+        road_from_a_file(&here, made_at);
+        // It didn't keep what brought a playlist: the phone's number says so.
+        rusqlite::Connection::open(here.db()).unwrap().execute_batch("UPDATE playlists SET source_checked_ms = NULL").unwrap();
+        road_follows_the_phone(&here, made_at);
+    }
+
+    #[test]
+    fn with_only_the_songs_here_one_the_listener_put_in_stays() {
+        let here = had_two("library-only-here-put-in");
+        // Song 0.wav is here as a file, and in no list of the phone's.
+        for (sent_at_ms, songs) in [(8, &["Song 3.wav"][..]), (9, &["Song 3.wav", "Song 0.wav"])] {
+            let phone = one_more("Test phone", sent_at_ms, false, &with_road(live_at(sent_at_ms), 7, &["Far Away", "Song 3.wav"]));
+            let mut tries = Tries::default();
+            here.take(&phone, &mut tries);
+            assert_eq!(choose_with(&here, sent_at_ms, Choice::All, parts(false, false, &["spotify-6"], true)), Ok(1));
+            here.take(&phone, &mut tries);
+            assert_eq!(playlist_songs(&here, "Road"), songs);
+            let mut library = here.library.lock().unwrap();
+            let own = library.tracks_at(0, 100).unwrap().into_iter().find(|t| t.title == "Song 0.wav").unwrap().id;
+            let road = library.playlists().unwrap()[0].id;
+            library.add_to_playlist(road, &[own], 9).unwrap();
+        }
     }
 
     #[test]
