@@ -12,12 +12,12 @@ pub mod android;
 mod same_playlist;
 pub mod web_library;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
-use crate::identity::{isrcs_agree, words_key};
+use crate::identity::{SongIndex, SongWords, isrcs_agree, words_key};
 use crate::library::{Library, NewTrack, Origin, Writer};
 use crate::liked_on::{Origins, counts_as};
 use crate::link::mirror::library::{drop_own_mirrored_plays, phone_list};
@@ -199,11 +199,30 @@ pub(crate) fn adopt_in(tx: &rusqlite::Transaction<'_>, songs: &[Song]) -> crate:
         new_rows: HashSet::new(),
         played: HashSet::new(),
         found: same_playlist::Found::default(),
+        all: &[],
         phone_s: false,
         now_s,
         summary: Summary::default(),
     };
     songs.iter().map(|song| merger.track(song)).collect()
+}
+
+/// Where `settings` has the songs that the last cable brought into a playlist: under this and the playlist's own id. Kept on this computer
+/// only, and for the next cable, which tells by them the songs the listener put in ([`Merger::last_brought`]).
+const BROUGHT: &str = "cable.songs:";
+
+/// Songs as [`BROUGHT`] has them: title, artist and ISRC. By these a song is known in another row, too, when a file has taken its place.
+type Brought = BTreeSet<(String, String, Option<String>)>;
+
+/// These songs, to look one up in.
+fn index_of(songs: impl Iterator<Item = SongWords>) -> SongIndex<()> {
+    let mut index = SongIndex::new();
+    songs.for_each(|song| index.add(&song, ()));
+    index
+}
+
+fn words_of(song: &Song) -> SongWords {
+    SongWords { title: song.title.clone(), artist: song.artist.clone(), isrc: song.isrc.clone(), key: None }
 }
 
 struct Merger<'t> {
@@ -217,6 +236,8 @@ struct Merger<'t> {
     played: HashSet<i64>,
     /// The playlists here that the file's are.
     found: same_playlist::Found,
+    /// All of the file's playlists with all their songs, of which only some may come in.
+    all: &'t [Playlist],
     /// The phone's app wrote it, so its playlists are as the phone has them. In one that the web player or a computer wrote, the
     /// listener may have changed them since.
     phone_s: bool,
@@ -383,12 +404,64 @@ impl Merger<'_> {
         Ok(())
     }
 
+    /// The songs of playlist `id`, in order: each one's row, and what it is.
+    fn songs_in(&self, id: i64) -> crate::Result<Vec<(i64, SongWords)>> {
+        let mut songs = self.tx.prepare_cached(
+            "SELECT t.id, t.title, a.name, t.isrc FROM playlist_items i JOIN tracks t ON t.id = i.track_id JOIN artists a ON a.id = t.artist_id
+             WHERE i.playlist_id = ?1 ORDER BY i.position",
+        )?;
+        let songs = songs.query_map([id], |r| Ok((r.get(0)?, SongWords { title: r.get(1)?, artist: r.get(2)?, isrc: r.get(3)?, key: None })))?;
+        Ok(songs.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The songs that the last cable brought into playlist `id`, the phone's list `theirs`: any other is one the listener put in, and
+    /// stays. None when every song is the phone's, to be replaced: the list changes by itself, or a cable made it here before that was
+    /// kept, or nobody has changed it since the phone had it so (it is as the phone's file brought it, or was last changed when the
+    /// phone's was). Of one that came in any other way nothing says whose its songs are, so all are taken for the listener's.
+    fn last_brought(&self, id: i64, theirs: &Playlist) -> crate::Result<Option<Brought>> {
+        if same_playlist::changes_by_itself(&theirs.external_id) {
+            return Ok(None);
+        }
+        let kept: Option<String> = self
+            .tx
+            .prepare_cached("SELECT value FROM settings WHERE key = ?2 || (SELECT external_id FROM playlists WHERE id = ?1)")?
+            .query_row(params![id, BROUGHT], |r| r.get(0))
+            .optional()?;
+        if let Some(kept) = kept.and_then(|kept| serde_json::from_str(&kept).ok()) {
+            return Ok(Some(kept));
+        }
+        let as_the_phone_had_it: bool = self
+            .tx
+            .prepare_cached("SELECT IFNULL(updated_at_ms IN (NULLIF(source_checked_ms, 0), ?2), 0) FROM playlists WHERE id = ?1")?
+            .query_row(params![id, theirs.updated_at_ms], |r| r.get(0))?;
+        Ok((!as_the_phone_had_it && was_here_whole(self.tx, id, &theirs.external_id)?).then(Brought::new))
+    }
+
+    /// Keeps what the cable has just brought into playlist `id`, the phone's `list`, for [`Self::last_brought`]: every song the list has
+    /// there, downloaded or not, and those here as they are called here, which a file's tags may say otherwise.
+    fn keep_brought(&self, id: i64, list: &Playlist) -> crate::Result<()> {
+        if same_playlist::changes_by_itself(&list.external_id) {
+            return Ok(());
+        }
+        let songs = list.items.iter().map(words_of).chain(self.songs_in(id)?.into_iter().map(|(_, song)| song));
+        let songs: Brought = songs.map(|song| (song.title, song.artist, song.isrc)).collect();
+        self.tx
+            .prepare_cached(
+                "INSERT INTO settings(key, value) SELECT ?2 || external_id, ?3 FROM playlists WHERE id = ?1 AND external_id IS NOT NULL
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )?
+            .execute(params![id, BROUGHT, serde_json::json!(songs).to_string()])?;
+        Ok(())
+    }
+
     /// `mirror`: one that is here already takes the file's songs in place of its own (see [`Library::import_mirroring`]).
     fn playlist(&mut self, playlist: &Playlist, mirror: bool) -> crate::Result<()> {
         if self.found.copies.contains(&playlist.external_id) {
             return Ok(());
         }
         let here = self.found.here.get(&playlist.external_id).copied();
+        // Before it goes by the phone's id: what it goes by here says what brought it.
+        let last = here.filter(|_| mirror).map(|id| self.last_brought(id, playlist)).transpose()?.flatten();
         if let Some(id) = here {
             self.is_theirs(id, playlist, mirror || phone_list(&playlist.external_id))?;
         } else if let Some(mix) = &playlist.follow_id
@@ -400,6 +473,7 @@ impl Merger<'_> {
         let add_item =
             "INSERT INTO playlist_items(playlist_id, position, track_id) VALUES (?1, ?2, ?3)";
         let (smart, followed) = here.map(|id| self.smart_or_followed(id)).transpose()?.unwrap_or_default();
+        let whole = self.all.iter().find(|p| p.external_id == playlist.external_id).unwrap_or(playlist);
         match here {
             // A new one is added whole, in its order.
             None => {
@@ -457,6 +531,9 @@ impl Merger<'_> {
                         ])?;
                     }
                 }
+                if mirror {
+                    self.keep_brought(id, whole)?;
+                }
                 self.summary.playlists_added += 1;
             }
             // A shared mix someone else owns that is here already is left as it is, also when the phone has it as a playlist of its own
@@ -469,13 +546,12 @@ impl Merger<'_> {
                     self.track(song)?;
                 }
             }
-            // One mirrored is what the file says it is now: its songs, in their order, and its name.
+            // One mirrored is what the file says it is now: its songs, in their order, and its name. After them come those that the
+            // listener put in here, in the order they have here.
             Some(id) if mirror => {
-                let had: HashSet<i64> = self
-                    .tx
-                    .prepare_cached("SELECT track_id FROM playlist_items WHERE playlist_id = ?1")?
-                    .query_map([id], |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?;
+                let here = self.songs_in(id)?;
+                let had: HashSet<i64> = here.iter().map(|(track, _)| *track).collect();
+                let mut now: HashSet<i64> = HashSet::new();
                 self.tx
                     .prepare_cached("DELETE FROM playlist_items WHERE playlist_id = ?1")?
                     .execute([id])?;
@@ -484,8 +560,19 @@ impl Merger<'_> {
                     self.tx
                         .prepare_cached(add_item)?
                         .execute(params![id, position as i64, track])?;
+                    now.insert(track);
                     if !had.contains(&track) {
                         self.summary.playlist_songs_added += 1;
+                    }
+                }
+                self.keep_brought(id, whole)?;
+                if let Some(last) = last {
+                    // The whole list's: a song that isn't downloaded, and so doesn't come in, is still the phone's.
+                    let last = last.into_iter().map(|(title, artist, isrc)| SongWords { title, artist, isrc, key: None });
+                    let phone_s = index_of(whole.items.iter().map(words_of).chain(last));
+                    let own = here.iter().filter(|(track, song)| !now.contains(track) && !phone_s.has(song));
+                    for (position, (track, _)) in (playlist.items.len()..).zip(own) {
+                        self.tx.prepare_cached(add_item)?.execute(params![id, position as i64, track])?;
                     }
                 }
                 self.tx
@@ -584,6 +671,16 @@ fn drop_heard_twice(conn: &rusqlite::Connection) -> crate::Result<()> {
     Ok(())
 }
 
+/// [`Library::was_here_whole`].
+fn was_here_whole(conn: &rusqlite::Connection, id: i64, theirs: &str) -> crate::Result<bool> {
+    let sql = "SELECT external_id, source_checked_ms IS NOT NULL FROM playlists WHERE id = ?1";
+    let (has, stamped): (Option<String>, bool) = conn.prepare_cached(sql)?.query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    // One that a cable made has the phone's id for it, or the number with when it was made where another here has that number.
+    let number = same_playlist::number;
+    let by_cable = has.is_some_and(|has| has == theirs || (number(&has).is_some() && number(&has) == number(theirs)));
+    Ok(stamped || !by_cable)
+}
+
 impl Library {
     /// For each of `songs`, whether the library has it as a file already: the row [`Self::adopt_songs`] would find
     /// for it (by ISRC, then by its words), when that row is a file or saved as one. Changes nothing.
@@ -627,13 +724,7 @@ impl Library {
     /// Whether playlist `id`, which is the list a phone calls `theirs` by cable, was here before a cable brought it: a file did, or the
     /// account. It came with every song, downloaded or not.
     pub fn was_here_whole(&self, id: i64, theirs: &str) -> crate::Result<bool> {
-        let sql = "SELECT external_id, source_checked_ms IS NOT NULL FROM playlists WHERE id = ?1";
-        let (has, stamped): (Option<String>, bool) =
-            self.conn.prepare_cached(sql)?.query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        // One that a cable made has the phone's id for it, or the number with when it was made where another here has that number.
-        let number = same_playlist::number;
-        let by_cable = has.is_some_and(|has| has == theirs || (number(&has).is_some() && number(&has) == number(theirs)));
-        Ok(stamped || !by_cable)
+        was_here_whole(&self.conn, id, theirs)
     }
 
     /// Merges `incoming` into the library, all of it or (on an error) none of it.
@@ -647,8 +738,13 @@ impl Library {
     /// has as it is now. A shared mix someone else owns and a smart playlist are left as the import leaves them. All of
     /// it or none of it.
     ///
+    /// The songs the listener put into such a list stay, after the file's: those here that are neither in the list now nor were in it when
+    /// the last cable to this computer brought it. In one that changes by itself (a Daily Mix) none do. When two computers take turns with
+    /// the cable, or a file comes between, a song that the service added and dropped again between two cables here can stay with them.
+    ///
     /// `all`: every playlist of the file with every song, of which `incoming` may have only some. Which ones here they are is
-    /// told from these: one left out is still the one it is, and one with fewer songs coming in is still the same playlist.
+    /// told from these: one left out is still the one it is, and one with fewer songs coming in is still the same playlist. So is which of
+    /// their songs are the listener's.
     pub fn import_mirroring(
         &mut self,
         incoming: &Incoming,
@@ -661,6 +757,12 @@ impl Library {
             .unwrap_or(0);
         // Writing from the start, as in [`Self::adopt_songs`].
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // What a cable brought into a playlist that has been deleted says nothing of one that comes in its place.
+        tx.execute(
+            "DELETE FROM settings WHERE substr(key, 1, length(?1)) = ?1
+             AND NOT EXISTS (SELECT 1 FROM playlists WHERE external_id = substr(key, length(?1) + 1))",
+            [BROUGHT],
+        )?;
         let summary = {
             let mut merger = Merger {
                 tx: &tx,
@@ -669,6 +771,7 @@ impl Library {
                 new_rows: HashSet::new(),
                 played: HashSet::new(),
                 found: same_playlist::playlists(&tx, all, mirrored)?,
+                all,
                 phone_s: incoming.source == "android-library"
                     || incoming.generator.as_deref().is_some_and(|who| who.starts_with("Stash for Android")),
                 now_s,
