@@ -44,7 +44,7 @@ fn library_path() -> Result<PathBuf> {
                 std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
             })
     };
-    let folder = base.context("this user has no data folder")?.join("Stash");
+    let folder = base.context("this user has no data folder")?.join("Stash Test");
     std::fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
     Ok(folder.join("library.db"))
 }
@@ -186,7 +186,7 @@ fn main() -> Result<()> {
                 "window.__STASH_CORE__ = 'http://127.0.0.1:{port}'; window.__STASH_KEY__ = '{key}'; window.__STASH_BENCH__ = {measuring}; window.__STASH_NATIVE_FRAME__ = {native_frame};"
             );
             let builder = WebviewWindowBuilder::new(app, windows::MAIN, WebviewUrl::App("index.html".into()))
-                .title("Stash")
+                .title("Stash Test")
                 .inner_size(1400.0, 900.0)
                 .min_inner_size(640.0, 400.0)
                 // Without a system frame the edges still resize the window, and Windows still gives it its shadow.

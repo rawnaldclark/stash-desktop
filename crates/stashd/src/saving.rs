@@ -346,7 +346,7 @@ pub(crate) fn folder(library: &Library) -> PathBuf {
             dirs::audio_dir()
                 .or_else(|| dirs::home_dir().map(|h| h.join("Music")))
                 .unwrap_or_else(std::env::temp_dir)
-                .join("Stash")
+                .join("Stash Test")
         })
 }
 

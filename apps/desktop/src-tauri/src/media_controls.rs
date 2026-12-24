@@ -39,7 +39,7 @@ pub fn start(app: AppHandle, window: &WebviewWindow, port: u16) {
         None
     };
     let config = PlatformConfig {
-        display_name: "Stash",
+        display_name: "Stash Test",
         dbus_name: "stash_desktop",
         hwnd,
     };

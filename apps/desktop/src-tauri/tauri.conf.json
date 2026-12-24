@@ -1,8 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Stash",
+  "productName": "Stash Test",
+  "mainBinaryName": "stash-test",
   "version": "0.1.3",
-  "identifier": "app.stashfm.desktop",
+  "identifier": "app.stashfm.desktop.test",
   "build": {
     "frontendDist": "../ui/dist"
   },
