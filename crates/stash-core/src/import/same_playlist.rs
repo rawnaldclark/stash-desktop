@@ -17,7 +17,7 @@ use crate::Result;
 use crate::identity::{SongIndex, SongLike, clean_text, fold, key_of, match_occurrences, text_key};
 use crate::link::mirror::engine::WORD;
 use crate::link::mirror::library::{phone_list, playlist_songs};
-use crate::link::mirror::record::copies_of_lists;
+use crate::link::mirror::record::{copies_of_lists, put_there_here};
 use crate::link::mirror::song::MSong;
 
 /// The phone's number (`app-12`) in an id that is one, with when the playlist was made ([`number_and_time`]) or without. Any
@@ -43,6 +43,17 @@ pub(super) fn made_with_its_id(id: &str, made_at_ms: i64) -> bool {
         None => id.len().checked_sub(8).and_then(|at| i64::from_str_radix(id.get(at..)?, 36).ok()),
     };
     said.is_some_and(|said: i64| said.abs_diff(made_at_ms) < 1_000)
+}
+
+/// Whether a list the phone keeps is one that nobody puts together: a service, or Stash on the phone, makes it and changes it by itself,
+/// as its id says. All of Spotify's own lists begin with `37i9dQ` (Daily Mix, Discover Weekly, a chart, an artist's radio), which no
+/// listener's playlist does; YouTube Music's mixes and radios with `RD`; SoundCloud's mixes with `mix_`, or with `h` when the phone had
+/// to shorten it, which it never has to for a playlist; and there are the Stash Mixes.
+///
+/// A playlist with its name and its songs is what the listener kept of it, which it must not take for itself: next week all of its
+/// songs are others. Of a phone's number nothing can be said.
+pub(super) fn changes_by_itself(id: &str) -> bool {
+    ["spotify-37i9dQ", "youtube-RD", "soundcloud-mix_", "soundcloud-h", "stash-mix-"].iter().any(|begins| id.starts_with(begins))
 }
 
 /// Whether the two are one playlist's id, which a number never is. By cable a phone puts `custom_web_` before the id of a playlist
@@ -84,6 +95,8 @@ struct Here {
     external_id: Option<String>,
     /// The account's id for it.
     mirror_id: Option<String>,
+    /// It is in the account because another device put it there.
+    from_another: bool,
     follow_id: Option<String>,
     created_at_ms: Option<i64>,
     updated_at_ms: Option<i64>,
@@ -100,7 +113,7 @@ struct Here {
 /// What says that a playlist of a file is one here, the surest last.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum By {
-    /// Its name and just its songs: a list the phone keeps, which is in the account already.
+    /// Its name and just its songs: a list the phone keeps, which another device had put in the account already.
     Same,
     /// When it was made, and its songs: renamed since.
     Time,
@@ -202,8 +215,11 @@ pub(super) struct Found {
 /// - A shared mix is the one that follows its link. When only one of the two is a mix (its owner stopped sharing), its id says so, or its
 ///   number with when it was made, and nothing else.
 ///
-/// A list the phone keeps for a service (`kept_there`, [`phone_list`]) comes by cable, and its songs take the place of those here. So
-/// it is told otherwise:
+/// A phone's time for a playlist that is later than the one it has here is left out (the phone got it from the account), where the web
+/// player writes that one down, too.
+///
+/// A list the phone keeps for a service (`kept_there`, [`phone_list`]) comes by cable, and its songs take the place of those here, but
+/// for the listener's own ([`Library::import_mirroring`](crate::Library::import_mirroring)). So it is told otherwise:
 ///
 /// - By its id, or as the account's settings say: another computer's copy of it.
 /// - By when it was made, among the playlists that files brought, which don't say what the phone keeps: with its name, or alone when
@@ -211,13 +227,14 @@ pub(super) struct Found {
 ///   its name were changed here since, unless it has just the list's songs and its name. (A new order is no change, nor is the
 ///   account's "Gym (computer)".) When nothing says whether it was changed, since another app's file or an earlier version brought
 ///   it: only when the list has all its songs, or was last changed when it was.
-/// - Last, by its name and just its songs, among the account's: the listener signed in first.
+/// - Last, by its name and just its songs, among those that another device put in the account: the listener signed in first. Not when
+///   it is a list that changes by itself ([`changes_by_itself`]).
 ///
 /// Nor is a playlist of the listener's own the copy of such a list, but a file doesn't say which are the listener's own. One in the
 /// phone's file is the copy of its name when half of the songs are in both, so an own one goes into it and is replaced with it by the
 /// next cable; one in another player's file only when it has just the copy's songs.
 pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &HashSet<String>) -> Result<Found> {
-    let copies = copies_of_lists(conn)?;
+    let (copies, mine) = (copies_of_lists(conn)?, put_there_here(conn)?);
     let all: Vec<Here> = conn
         .prepare(
             "SELECT id, name, external_id, mirror_id, follow_id, created_at_ms, updated_at_ms, rules IS NULL AND source_list IS NULL,
@@ -233,6 +250,7 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                 first_name: first_of_two(&name).map(name_key),
                 copy_of: external_id.as_ref().filter(|id| phone_list(id)).or(another_s).cloned(),
                 external_id,
+                from_another: mirror_id.as_ref().is_some_and(|mid| !mine.contains(mid)),
                 mirror_id,
                 follow_id: r.get(4)?,
                 created_at_ms: r.get(5)?,
@@ -296,7 +314,7 @@ pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &Has
                     By::Songs
                 } else if may_be && !kept && made_then && !taken.contains_key(&here.id) {
                     By::Time
-                } else if plain && kept && named && here.mirror_id.is_some() && here.copy_of.is_none() {
+                } else if plain && kept && named && here.from_another && here.copy_of.is_none() && !changes_by_itself(id) {
                     By::Same
                 } else {
                     continue;

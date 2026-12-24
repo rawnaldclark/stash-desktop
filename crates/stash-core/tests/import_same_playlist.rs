@@ -26,6 +26,17 @@ const M2: &str = "m_BBBBBBBBBBBBBBBB";
 /// A playlist of Spotify's and one of YouTube's, as the phone calls them by cable.
 const ROAD: &str = "spotify-5abcDEFghijKLMnopQRSt1";
 const TUBE: &str = "youtube-PLabcdefghijklmnopqrstu0000005";
+/// Lists that change by themselves, as the phone calls them by cable: Discover Weekly, a Daily Mix, a chart, a mix of YouTube Music's, one
+/// of SoundCloud's by its id and one whose id is too long, a Stash Mix.
+const MIXES: [&str; 7] = [
+    "spotify-37i9dQZEVXcJZyENOWUFo7",
+    "spotify-37i9dQZF1E39vTG3GurFPW",
+    "spotify-37i9dQZF1DXcBWIGoYBM5M",
+    "youtube-RDTMAK5uy_kset8DisdE7LSD4TNjEVvrKRTmG7a56sY",
+    "soundcloud-mix_42_weekly",
+    "soundcloud-h0123456789abcdef0123456789abcdef",
+    "stash-mix-daily-discover",
+];
 
 fn wire(title: &str) -> MSong {
     song_in(&json!({ "title": title, "artist": "The Band", "durationMs": 200_000 }), NOW).unwrap()
@@ -95,6 +106,13 @@ fn to_account(library: &mut Library, id: i64, mirror_id: &str) {
     library.mirror_save(&mut Saved::default(), &record).unwrap();
 }
 
+/// [`to_account`], and it was this computer that put it there.
+fn to_account_from_here(library: &mut Library, id: i64, mirror_id: &str) {
+    let mut record = Record::new("s_space");
+    (record.map, record.mine) = (BTreeMap::from([(mirror_id.to_string(), id)]), BTreeSet::from([mirror_id.to_string()]));
+    library.mirror_save(&mut Saved::default(), &record).unwrap();
+}
+
 /// The account's settings say that these playlists of it are copies another computer made of these lists of the phone's.
 fn copies(library: &mut Library, of: &[(&str, &str)]) {
     let mut record = Record::new("s_space");
@@ -155,24 +173,44 @@ fn beta_3_computer(what: &str, sent: &[Playlist]) -> Library {
     library
 }
 
+/// Takes one list of a service's by cable: Road trip, with these songs on the phone.
+fn road(library: &mut Library, songs: &[&str]) {
+    cable(library, &[list(ROAD, "Road trip", songs)], &[ROAD]);
+}
+
+/// [`road`] when only `come` of its songs are downloaded, and so come in.
+fn road_downloaded(library: &mut Library, songs: &[&str], come: &[&str]) {
+    let [all, some] = [songs, come].map(|songs| [list(ROAD, "Road trip", songs)]);
+    library.import_mirroring(&file(&some), &HashSet::from([ROAD.to_string()]), &all).unwrap();
+}
+
+/// A computer that a cable brought [`road`] to with Alpha and Beta, and the listener's Mine in it.
+fn road_with_mine() -> (Library, i64) {
+    let mut library = Library::open_in_memory().unwrap();
+    road(&mut library, &["Alpha", "Beta"]);
+    let id = only(&library);
+    put_in(&mut library, id, "Mine");
+    (library, id)
+}
+
 /// The listener puts a song into playlist `id` here.
 fn put_in(library: &mut Library, id: i64, title: &str) {
     let rows = library.adopt_songs(&[song(title)]).unwrap();
     library.add_to_playlist(id, &rows, NOW + 100).unwrap();
 }
 
-/// The listener puts a file with no tags into playlist `id` here.
-fn put_in_untagged(library: &mut Library, id: i64, title: &str) {
+/// A file of the listener's here, with this ISRC in its tags. Its row.
+fn add_file(library: &mut Library, title: &str, artist: &str, isrc: Option<&str>) -> i64 {
     let file = NewTrack {
         title: title.into(),
-        artist: UNKNOWN_ARTIST.into(),
+        artist: artist.into(),
         album_artist: None,
         album: None,
         year: None,
         disc_no: 1,
         track_no: 0,
         duration_ms: 200_000,
-        isrc: None,
+        isrc: isrc.map(String::from),
         origin: Origin::File,
         addon_id: None,
         locator: format!("C:/m/{title}.flac"),
@@ -1274,6 +1312,29 @@ fn the_account_s_playlist_is_a_service_s_list_only_with_its_name_and_just_its_so
     let mut library = Library::open_in_memory().unwrap();
     library.mirror_put_playlist(None, M1, &mix).unwrap();
     assert_eq!(cable(&mut library, &sent, &[ROAD]), (1, 2));
+}
+
+#[test]
+fn a_playlist_that_this_computer_put_in_the_account_is_no_service_s_list() {
+    let mut library = Library::open_in_memory().unwrap();
+    let mine = library.create_playlist("Road trip", NOW).unwrap();
+    put_in(&mut library, mine, "Alpha");
+    to_account_from_here(&mut library, mine, M1);
+    road(&mut library, &["Alpha"]);
+    road(&mut library, &["Beta"]);
+    assert_eq!(lists(&library), [["Alpha"], ["Beta"]].map(|songs| ("Road trip".to_string(), strings(&songs))));
+}
+
+#[test]
+fn what_was_kept_of_a_mix_is_never_taken_for_the_mix() {
+    for id in MIXES {
+        let mut library = Library::open_in_memory().unwrap();
+        let kept = from_account(&mut library, None, M1, "Mix", &["Alpha"]);
+        for songs in [["Alpha"], ["Beta"]] {
+            cable(&mut library, &[list(id, "Mix", &songs)], &[id]);
+        }
+        assert_eq!((lists(&library).len(), titles_of(&library, kept)), (2, strings(&["Alpha"])), "{id}");
+    }
 }
 
 #[test]
