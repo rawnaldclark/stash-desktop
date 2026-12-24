@@ -1,0 +1,118 @@
+# A Windows build to try, of the pull requests merged on this branch, as an app of its own ("Stash Test"): it installs beside
+# Stash and never opens its library. Only for test/** branches; it isn't meant for main.
+# Like every test build it carries no private value: no Last.fm key, no service addresses (platforms.yml says the same).
+name: Test build (Windows)
+
+on:
+  push:
+    branches: ['test/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # No phone transfer while the tests run.
+      STASH_NO_PHONE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/ui/package-lock.json
+      - name: libmpv
+        shell: powershell
+        run: ./scripts/fetch-mpv.ps1
+      - name: UI tests
+        working-directory: apps/desktop/ui
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+      - name: Rust tests
+        run: cargo test -p stash-core -p stashd --no-fail-fast
+
+  installer:
+    name: Installer (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/ui/package-lock.json
+      - name: libmpv
+        shell: powershell
+        run: ./scripts/fetch-mpv.ps1
+      - name: Build the window
+        working-directory: apps/desktop/ui
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Build the installer
+        working-directory: apps/desktop/src-tauri
+        shell: bash
+        env:
+          # A switch, not a secret: Stash accounts are on, as in the shipped build.
+          STASH_ACCOUNTS: "1"
+        run: npx --yes @tauri-apps/cli@2 build
+      - name: Report
+        shell: bash
+        run: |
+          cd target/release/bundle/nsis
+          ls -l *.exe | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256sum *.exe | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stash-Test-windows
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  # On a machine that has the released Stash, as a listener's does: the test build must leave the app and its library alone.
+  beside:
+    name: Beside the released Stash
+    needs: installer
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Stash-Test-windows
+          path: test-build
+      - name: The released app
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v0.1.3-beta.4 --pattern 'Stash_*_x64-setup.exe' --dir released
+      - name: Both, side by side
+        shell: pwsh
+        run: ./scripts/test-build-beside.ps1
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: beside-pictures
+          path: beside-*.png
+          retention-days: 14
