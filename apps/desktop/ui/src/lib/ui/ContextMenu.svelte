@@ -11,10 +11,11 @@
 	import { LIB_REF, LIBRARY_SOURCE } from '../identity';
 	import { P } from './pick.svelte';
 	import { said } from '../core';
-	import { albumHref, albumLink, artistHref, artistLink } from '../identity';
+	import { albumLink, artistHref } from '../identity';
 	import Icon from './Icon.svelte';
 	import { canPost, composer } from '../community/posting.svelte';
 	import type { IconName } from './icons';
+	import { goToAlbum, goToArtist } from './jump';
 	import { L, S, ui } from './state.svelte';
 	import { requestSong } from './request';
 	import { canMoveDown, canMoveUp } from './up-next';
@@ -231,13 +232,14 @@
 				{#each artists as a, i (i)}
 					{@render entry('person', `Go to ${a.name}`, () => run(() => go(artistHref({ sourceId: LIBRARY_SOURCE, id: String(a.id) }))))}
 				{/each}
-			{:else if artistLink(m.item)}
-				{@render entry('person', 'Go to artist', () => run(() => go(artistHref(artistLink(m.item)!))))}
 			{:else}
-				{@render entry('search', `More from ${m.item.artist}`, () => run(() => go(`/search?q=${encodeURIComponent(m.item.artist)}`)))}
+				{@const song = m.item}
+				{@render entry('person', 'Go to artist', () => run(() => goToArtist(song)))}
 			{/if}
-			{#if !picked && albumLink(m.item) && m.item.album}
-				{@render entry('album', 'Go to album', () => run(() => go(albumHref(albumLink(m.item)!))))}
+			{#if !picked}
+				<!-- On every song: one that doesn't know its pages (it came as its words only, or its file has no album tag) has them looked up then (jump.ts). -->
+				{@const song = m.item}
+				{@render entry('album', 'Go to album', () => run(() => goToAlbum(song)))}
 			{/if}
 			{#if albumPin}
 				{@const pinned = H.has(albumPin)}

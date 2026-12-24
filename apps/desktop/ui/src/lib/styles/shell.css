@@ -241,6 +241,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .bar-ti { min-width: 0; }
 .bar-ti b { display: block; overflow: clip; text-overflow: ellipsis; white-space: nowrap; font: 600 14px/1.3 var(--font-body); color: var(--wp-text); }
 .bar-ti i { display: block; overflow: clip; text-overflow: ellipsis; white-space: nowrap; font: 400 12px/1.3 var(--font-body); color: var(--wp-text-2); }
+.bar-ti i a { color: inherit; }
+.bar-ti i a:hover { color: var(--wp-text); text-decoration: underline; text-underline-offset: .2em; }
 .bar-ib, .fs-ib, .tr .ib, .heart { position: relative; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; flex: none; color: var(--wp-text-2); transition: color var(--dur-short), background-color var(--dur-short), transform var(--dur-short) var(--ease-out-expo); }
 .bar-ib::before, .fs-ib::before, .tr .ib::before { content: ""; position: absolute; inset: -2px; }
 .bar-ib .ic, .fs-ib .ic, .tr .ib .ic, .heart .ic { width: 20px; height: 20px; }

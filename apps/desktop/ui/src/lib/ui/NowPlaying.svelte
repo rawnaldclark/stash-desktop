@@ -1,16 +1,15 @@
 <!-- The big lyrics' left column: the cover, title, format, actions, progress and transport. The lyric column is the panel's. -->
 <script lang="ts">
-	import ArtistJump from './ArtistJump.svelte';
 	import { goto } from '$app/navigation';
-	import { albumHref, albumLink, artistLink, LIB_REF } from '../identity';
+	import { LIB_REF } from '../identity';
 	import Cover from './Cover.svelte';
-	import Credit from './Credit.svelte';
 	import Icon from './Icon.svelte';
 	import LikeButton from './LikeButton.svelte';
 	import SaveButton from './SaveButton.svelte';
 	import SpeedButton from './SpeedButton.svelte';
 	import ProgressBar from './ProgressBar.svelte';
 	import SignalBadge from './SignalBadge.svelte';
+	import SongByline from './SongByline.svelte';
 	import Transport from './Transport.svelte';
 	import Volume from './Volume.svelte';
 	import { L, S, ui } from './state.svelte';
@@ -19,9 +18,6 @@
 
 	const s = $derived(S.v);
 	const next = $derived(s.queue[s.index - s.queueStart + 1]);
-	// Artist and album link to their pages when the song has them (a song of the library); the artist falls back to a search, the album stays text.
-	const artistTo = $derived(s.current ? artistLink(s.current) : null);
-	const albumTo = $derived(s.current ? albumLink(s.current) : null);
 	/** An add-on's stream: the add-on whose answer is awaited while the core asks for it. */
 	const addonId = $derived(s.servedBy ?? (s.current ? Object.keys(s.current.refs).find((k) => k !== LIB_REF) : undefined) ?? null);
 	/** While an add-on is asked where the song plays from. */
@@ -47,7 +43,7 @@
 			<div class="fs-meta">
 				<h2 class="fs-title" dir="auto">{s.current.title}</h2>
 				<p class="fs-artist" dir="auto">
-					{#if s.listening && !artistTo}<ArtistJump name={s.current.artist} />{:else}<Credit credit={s.current.artist} to={artistTo} search />{/if}{#if albumTo && s.current.album}<span class="sep"> · </span><a href={albumHref(albumTo)} title="Go to {s.current.album}">{s.current.album}</a>{/if}
+					<SongByline item={s.current} />
 				</p>
 				{#if s.buffering}
 					<p class="fs-from" role="status">{asking ? `Asking ${asking} for the stream…` : 'Asking your add-ons for this song…'}</p>
