@@ -231,8 +231,8 @@ pub(super) struct Found {
 ///   it is a list that changes by itself ([`changes_by_itself`]).
 ///
 /// Nor is a playlist of the listener's own the copy of such a list, but a file doesn't say which are the listener's own. One in the
-/// phone's file is the copy of its name when half of the songs are in both, so an own one goes into it and is replaced with it by the
-/// next cable; one in another player's file only when it has just the copy's songs.
+/// phone's file is the copy of its name when half of the songs are in both, so an own one goes into it, where its songs are the
+/// listener's; one in another player's file only when it has just the copy's songs.
 pub(super) fn playlists(conn: &Connection, theirs: &[Playlist], kept_there: &HashSet<String>) -> Result<Found> {
     let (copies, mine) = (copies_of_lists(conn)?, put_there_here(conn)?);
     let all: Vec<Here> = conn

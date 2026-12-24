@@ -1496,6 +1496,13 @@ fn a_song_that_was_not_downloaded_is_the_service_s_too() {
 }
 
 #[test]
+fn a_song_that_the_service_has_too_by_now_goes_when_it_is_not_downloaded() {
+    let (mut library, id) = road_with_mine();
+    road_downloaded(&mut library, &["Alpha", "Mine"], &["Alpha"]);
+    assert_eq!(titles_of(&library, id), ["Alpha"]);
+}
+
+#[test]
 fn a_file_that_took_a_song_s_place_is_the_service_s_song() {
     // It has the song's name, or another one and its ISRC, which the library had from elsewhere.
     for (title, isrc) in [("Alpha", None), ("Alpha (Remastered)", Some("USRC17607839"))] {
@@ -1550,11 +1557,10 @@ fn a_list_that_beta_3_got_by_cable_is_replaced_once_more() {
 fn a_deleted_list_says_nothing_of_the_one_after_it() {
     let (mut library, id) = road_with_mine();
     library.delete_playlist(id).unwrap();
-    // Another computer's, where the listener put in a song that the deleted one had from the service.
-    let id = from_account(&mut library, None, M1, "Road trip", &["Beta", "Alpha"]);
-    copies(&mut library, &[(M1, ROAD)]);
+    // In another computer's file the listener put in a song that the deleted one had from the service.
+    import_web(&mut library, &[list(ROAD, "Road trip", &["Beta", "Alpha"])]);
     road(&mut library, &["Beta"]);
-    assert_eq!(titles_of(&library, id), ["Beta", "Alpha"]);
+    assert_eq!(lists(&library), [("Road trip".to_string(), strings(&["Beta", "Alpha"]))]);
 }
 
 // ------------------------------------------------------------------------------------------------ while a folder is scanned

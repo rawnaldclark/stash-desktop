@@ -440,9 +440,6 @@ impl Merger<'_> {
     /// Keeps what the cable has just brought into playlist `id`, the phone's `list`, for [`Self::last_brought`]: every song the list has
     /// there, downloaded or not, and those here as they are called here, which a file's tags may say otherwise.
     fn keep_brought(&self, id: i64, list: &Playlist) -> crate::Result<()> {
-        if same_playlist::changes_by_itself(&list.external_id) {
-            return Ok(());
-        }
         let songs = list.items.iter().map(words_of).chain(self.songs_in(id)?.into_iter().map(|(_, song)| song));
         let songs: Brought = songs.map(|song| (song.title, song.artist, song.isrc)).collect();
         self.tx
@@ -460,8 +457,6 @@ impl Merger<'_> {
             return Ok(());
         }
         let here = self.found.here.get(&playlist.external_id).copied();
-        // Before it goes by the phone's id: what it goes by here says what brought it.
-        let last = here.filter(|_| mirror).map(|id| self.last_brought(id, playlist)).transpose()?.flatten();
         if let Some(id) = here {
             self.is_theirs(id, playlist, mirror || phone_list(&playlist.external_id))?;
         } else if let Some(mix) = &playlist.follow_id
@@ -549,9 +544,8 @@ impl Merger<'_> {
             // One mirrored is what the file says it is now: its songs, in their order, and its name. After them come those that the
             // listener put in here, in the order they have here.
             Some(id) if mirror => {
-                let here = self.songs_in(id)?;
+                let (here, last) = (self.songs_in(id)?, self.last_brought(id, playlist)?);
                 let had: HashSet<i64> = here.iter().map(|(track, _)| *track).collect();
-                let mut now: HashSet<i64> = HashSet::new();
                 self.tx
                     .prepare_cached("DELETE FROM playlist_items WHERE playlist_id = ?1")?
                     .execute([id])?;
@@ -560,7 +554,6 @@ impl Merger<'_> {
                     self.tx
                         .prepare_cached(add_item)?
                         .execute(params![id, position as i64, track])?;
-                    now.insert(track);
                     if !had.contains(&track) {
                         self.summary.playlist_songs_added += 1;
                     }
@@ -570,7 +563,7 @@ impl Merger<'_> {
                     // The whole list's: a song that isn't downloaded, and so doesn't come in, is still the phone's.
                     let last = last.into_iter().map(|(title, artist, isrc)| SongWords { title, artist, isrc, key: None });
                     let phone_s = index_of(whole.items.iter().map(words_of).chain(last));
-                    let own = here.iter().filter(|(track, song)| !now.contains(track) && !phone_s.has(song));
+                    let own = here.iter().filter(|(_, song)| !phone_s.has(song));
                     for (position, (track, _)) in (playlist.items.len()..).zip(own) {
                         self.tx.prepare_cached(add_item)?.execute(params![id, position as i64, track])?;
                     }
