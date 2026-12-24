@@ -5793,9 +5793,10 @@ fn the_discord_switch_is_off_until_switched_on_and_only_where_discord_can_be_tol
     let base = format!("http://127.0.0.1:{}", alone.port());
     std::thread::spawn(move || alone.run());
     let client = Client { agent: agent.clone(), base };
+    let usual = json!({ "playing": false, "shows": "song", "title": "" });
     assert_eq!(
         client.get("/api/settings/discord"),
-        (200, json!({ "available": false, "on": false }))
+        (200, json!({ "available": false, "on": false, "words": usual }))
     );
 
     // With one, it is still off until the listener switches it on. Nothing plays here, so Discord is never spoken
@@ -5809,17 +5810,26 @@ fn the_discord_switch_is_off_until_switched_on_and_only_where_discord_can_be_tol
     let client = Client { agent, base };
     assert_eq!(
         client.get("/api/settings/discord").1,
-        json!({ "available": true, "on": false })
+        json!({ "available": true, "on": false, "words": usual })
     );
     assert_eq!(
         client.post("/api/settings/discord", json!({ "on": true })),
-        json!({ "available": true, "on": true })
+        json!({ "available": true, "on": true, "words": usual })
     );
     assert_eq!(
         Library::open(&db).unwrap().setting("discord.status").unwrap().as_deref(),
         Some("1")
     );
     assert_eq!(client.get("/api/settings/discord").1["on"], true);
+    // How it reads is kept beside the switch, and neither changes the other.
+    let words = json!({ "playing": true, "shows": "title", "title": "my records" });
+    assert_eq!(
+        client.post("/api/settings/discord/words", words.clone()),
+        json!({ "available": true, "on": true, "words": words })
+    );
     // A body that does not say is "off".
-    assert_eq!(client.post("/api/settings/discord", json!({})), json!({ "available": true, "on": false }));
+    assert_eq!(
+        client.post("/api/settings/discord", json!({})),
+        json!({ "available": true, "on": false, "words": words })
+    );
 }

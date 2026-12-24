@@ -1,7 +1,8 @@
 //! The Discord status of a running core on a Mac and on Linux, told to a stand-in for Discord: a song that plays is shown, and
-//! "My own music files", chosen while it plays, takes it off and keeps it off, whatever the switch says. A program of its own,
-//! with one test: where Discord is looked for is read from the environment. On Windows Discord's pipe has one name for the whole
-//! computer, so a stand-in could meet the real one; the rule itself is tested in `src/discord.rs`. Needs libmpv.
+//! read another way when the listener asks for that while it plays, and "My own music files", chosen while it plays, takes it
+//! off and keeps it off, whatever the switch says. A program of its own, with one test: where Discord is looked for is read from
+//! the environment. On Windows Discord's pipe has one name for the whole computer, so a stand-in could meet the real one; the
+//! rule itself is tested in `src/discord.rs`. Needs libmpv.
 
 #![cfg(unix)]
 
@@ -46,8 +47,8 @@ fn silence(path: &Path, seconds: u32) {
     std::fs::write(path, b).unwrap();
 }
 
-/// The title the profile shows.
-type Shown = Arc<Mutex<Option<String>>>;
+/// The song's title and the card's top line, as the profile shows them.
+type Shown = Arc<Mutex<Option<(String, String)>>>;
 
 /// Discord, as far as Stash speaks to it: it takes every song, and a program that hangs up is taken off the profile.
 fn discord(folder: &Path) -> Shown {
@@ -60,7 +61,8 @@ fn discord(folder: &Path) -> Shown {
                 let answer = if op == 0 {
                     json!({ "cmd": "DISPATCH", "evt": "READY" })
                 } else {
-                    *profile.lock().unwrap() = said["args"]["activity"]["details"].as_str().map(str::to_string);
+                    let line = |name: &str| said["args"]["activity"][name].as_str().map(str::to_string);
+                    *profile.lock().unwrap() = line("details").zip(line("name"));
                     json!({ "cmd": "SET_ACTIVITY", "evt": null, "nonce": said["nonce"] })
                 };
                 let answer = answer.to_string().into_bytes();
@@ -127,16 +129,20 @@ fn my_own_music_files_takes_the_song_off_the_profile_and_keeps_it_off() {
     let post = |path: &str, body: Value| -> Value {
         agent.post(&format!("{base}{path}")).send_json(body).unwrap().body_mut().read_json().unwrap()
     };
-    let wait_for = |title: Option<&str>, when: &str| {
+    let wait_for = |lines: Option<(&str, &str)>, when: &str| {
+        let lines = lines.map(|(title, top)| (title.to_string(), top.to_string()));
         let until = Instant::now() + Duration::from_secs(30);
-        while shown.lock().unwrap().as_deref() != title {
-            assert!(Instant::now() < until, "{when}: the profile shows {:?}, not {title:?}", shown.lock().unwrap());
+        while *shown.lock().unwrap() != lines {
+            assert!(Instant::now() < until, "{when}: the profile shows {:?}, not {lines:?}", shown.lock().unwrap());
             std::thread::sleep(Duration::from_millis(50));
         }
     };
 
     post("/api/player/play", json!({ "ids": [id] }));
-    wait_for(Some("Santeria"), "a song plays");
+    wait_for(Some(("Santeria", "Santeria")), "a song plays");
+    // The same song, read another way at once.
+    post("/api/settings/discord/words", json!({ "shows": "title", "title": "my records" }));
+    wait_for(Some(("Santeria", "my records")), "a title of the listener's own");
     post("/api/offline", json!({ "mode": "local" }));
     wait_for(None, "my own music files");
     // The song plays on, and stays off the profile. The switch isn't touched.
@@ -145,7 +151,7 @@ fn my_own_music_files_takes_the_song_off_the_profile_and_keeps_it_off() {
     assert_eq!(*shown.lock().unwrap(), None);
     assert_eq!(get("/api/settings/discord")["on"], true);
     post("/api/offline", json!({ "mode": "everything" }));
-    wait_for(Some("Santeria"), "streaming again");
+    wait_for(Some(("Santeria", "my records")), "streaming again");
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = std::fs::remove_dir_all(&dir);
 }

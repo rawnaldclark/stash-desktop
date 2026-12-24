@@ -1089,9 +1089,13 @@ export function lyrics(song: { id: number } | { title: string; artist: string; a
 export const autoplaySettings = () => get<{ on: boolean }>('/api/settings/autoplay');
 export const setAutoplay = (on: boolean) => post<{ on: boolean }>('/api/settings/autoplay', { on });
 /** Whether the song playing is shown on the listener's Discord profile, and whether this program can tell Discord at all. */
-export type DiscordSettings = { available: boolean; on: boolean };
+export type DiscordSettings = { available: boolean; on: boolean; words: DiscordWords };
+/** How it reads there: "Playing" or "Listening to", what the short status shows after it, and the listener's own title
+    (empty: the song's). */
+export type DiscordWords = { playing: boolean; shows: 'song' | 'artist' | 'title'; title: string };
 export const discordSettings = () => get<DiscordSettings>('/api/settings/discord');
 export const setDiscordSettings = (on: boolean) => post<DiscordSettings>('/api/settings/discord', { on });
+export const setDiscordWords = (words: DiscordWords) => post<DiscordSettings>('/api/settings/discord/words', words);
 /** Whether this build has similar music from Last.fm (radio), and whether it is on. */
 export type SimilarSettings = { available: boolean; on: boolean };
 export const similarSettings = () => get<SimilarSettings>('/api/settings/similar');

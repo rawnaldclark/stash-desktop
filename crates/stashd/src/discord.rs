@@ -1,7 +1,8 @@
 //! Discord status: while a song plays, the listener's Discord profile says "Listening to" and the song's title, on
 //! the card's top line and in the short status, and the card shows the song, its artist, its album, its cover and
 //! how far along it is, with a link to stashfm.app. Off until the listener switches it on (Settings › Scrobbling), and only
-//! in a program that was given Stash's Discord application (`Core::with_discord`).
+//! in a program that was given Stash's Discord application (`Core::with_discord`). There they can also choose how it
+//! reads ([`Words`]): "Playing" instead of "Listening to", the artist or a title of their own instead of the song.
 //!
 //! The song is told to the Discord app running on this computer, over the pipe Discord opens for the programs beside
 //! it: Stash signs in to nothing and sends Discord's servers nothing itself. Without Discord open nothing happens,
@@ -17,6 +18,10 @@ use stash_core::player::{Player, PlayerState, QueueItem};
 
 /// The setting that switches it on ("1").
 pub(crate) const SETTING: &str = "discord.status";
+/// How it reads (see [`Words`]): "playing" or nothing, "artist" or "title" or nothing, and the listener's own title.
+const VERB: &str = "discord.verb";
+const SHOWS: &str = "discord.shows";
+const TITLE: &str = "discord.title";
 /// How often the player is looked at.
 const LOOK: Duration = Duration::from_secs(1);
 /// Discord takes five changes in twenty seconds: one at most this often, the newest.
@@ -45,9 +50,10 @@ const ON_STASH: &str = "on Stash";
 /// Where the card's button leads, and what the button says.
 const SITE: &str = "https://stashfm.app";
 const SITE_WORDS: &str = "Listen on Stash";
-/// Which line a profile's short status takes ("Listening to ..."): 2 is the first line, the song's title. Without
-/// it Discord says the application's name there.
-const STATUS_IS_THE_TITLE: u8 = 2;
+/// The two kinds of activity a listener can choose from. Discord takes two more over the pipe (watching, competing),
+/// and no custom status (4): that one belongs to the account's own settings.
+const PLAYING: u8 = 0;
+const LISTENING: u8 = 2;
 
 const HANDSHAKE: u32 = 0;
 const FRAME: u32 = 1;
@@ -56,6 +62,11 @@ const CLOSE: u32 = 2;
 /// Whether the listener switched it on.
 pub(crate) fn on(library: &Library) -> bool {
     library.setting(SETTING).ok().flatten().as_deref() == Some("1")
+}
+
+/// What Settings shows: whether this program can tell Discord at all, the switch, and how it reads.
+pub(crate) fn settings(library: &Library, available: bool) -> Value {
+    json!({ "available": available, "on": on(library), "words": Words::of(library).json() })
 }
 
 /// Whether Discord is told what plays: switched on, and Stash not running on "My own music files" alone. That mode never goes
@@ -74,6 +85,81 @@ pub fn app_id(given: Option<&str>) -> Option<String> {
     ((15..=22).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_string())
 }
 
+/// What a profile's short status says after "Listening to" or "Playing".
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Shows {
+    #[default]
+    Song,
+    Artist,
+    /// The card's top line: the listener's own title, or the song's without one.
+    Title,
+}
+
+impl Shows {
+    fn named(name: Option<&str>) -> Self {
+        match name {
+            Some("artist") => Shows::Artist,
+            Some("title") => Shows::Title,
+            _ => Shows::Song,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Shows::Song => "song",
+            Shows::Artist => "artist",
+            Shows::Title => "title",
+        }
+    }
+}
+
+/// How the status reads, as the listener chose it. Left alone: "Listening to" and the song.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Words {
+    /// "Playing" instead of "Listening to".
+    playing: bool,
+    shows: Shows,
+    /// The card's top line in the listener's own words, instead of the song's title.
+    title: Option<String>,
+}
+
+impl Words {
+    pub(crate) fn of(library: &Library) -> Self {
+        let kept = |name| library.setting(name).ok().flatten();
+        Words {
+            playing: kept(VERB).as_deref() == Some("playing"),
+            shows: Shows::named(kept(SHOWS).as_deref()),
+            title: kept(TITLE).as_deref().and_then(own_title),
+        }
+    }
+
+    /// What Settings sends: whatever it does not say is as if never chosen.
+    pub(crate) fn from_json(body: &Value) -> Self {
+        Words {
+            playing: body["playing"].as_bool().unwrap_or(false),
+            shows: Shows::named(body["shows"].as_str()),
+            title: body["title"].as_str().and_then(own_title),
+        }
+    }
+
+    pub(crate) fn json(&self) -> Value {
+        json!({ "playing": self.playing, "shows": self.shows.name(), "title": self.title.as_deref().unwrap_or("") })
+    }
+
+    pub(crate) fn keep(&self, library: &mut Library) -> stash_core::Result<()> {
+        library.set_setting(VERB, if self.playing { "playing" } else { "" })?;
+        library.set_setting(SHOWS, self.shows.name())?;
+        library.set_setting(TITLE, self.title.as_deref().unwrap_or(""))
+    }
+}
+
+/// A title as it is kept: on one line, no longer than Discord takes, or none.
+fn own_title(words: &str) -> Option<String> {
+    let title: String = words.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(LINE_MAX).collect();
+    let title = title.trim_end();
+    (!title.is_empty()).then(|| title.to_string())
+}
+
 /// What a profile shows of a song.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Song {
@@ -86,6 +172,8 @@ pub(crate) struct Song {
     /// When it began, had it played from its start without a stop (Unix time, ms).
     started_ms: i64,
     length_ms: Option<u64>,
+    /// How it is said.
+    words: Words,
 }
 
 /// What the profile should show now.
@@ -119,8 +207,8 @@ impl<'a> From<&'a PlayerState> for Playing<'a> {
     }
 }
 
-/// What the profile should show for the player as it is at `now_ms` (Unix time).
-pub(crate) fn want(state: &Playing, now_ms: i64) -> Want {
+/// What the profile should show for the player as it is at `now_ms` (Unix time), said in the listener's `words`.
+pub(crate) fn want(state: &Playing, words: &Words, now_ms: i64) -> Want {
     let Some(track) = state.track else {
         return Want::Nothing;
     };
@@ -136,16 +224,17 @@ pub(crate) fn want(state: &Playing, now_ms: i64) -> Want {
     let length_ms = Some(state.duration_ms)
         .filter(|ms| *ms > 0)
         .or(track.duration_ms.filter(|ms| *ms > 0));
-    let words = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let given = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     Want::Song(Song {
         key: format!("{}|{}|{}|{}", track.qid, track.title, track.artist, length_ms.unwrap_or(0)),
         title: title.to_string(),
         artist: track.artist.trim().to_string(),
-        album: words(&track.album),
+        album: given(&track.album),
         // Discord fetches the picture itself: only an address anyone can open, and one it takes.
-        art: words(&track.art).filter(|a| a.starts_with("https://") && a.len() <= ADDRESS_MAX),
+        art: given(&track.art).filter(|a| a.starts_with("https://") && a.len() <= ADDRESS_MAX),
         started_ms: now_ms - state.position_ms as i64,
         length_ms,
+        words: words.clone(),
     })
 }
 
@@ -184,11 +273,21 @@ fn third_line(album: Option<&str>) -> String {
 /// the profile's short status say the title ("Listening to Santeria"): the title is given as the activity's name,
 /// where Discord would put the application's ("Listening to Stash"). Stash is named on the third line, after the
 /// album ("Sublime · on Stash"), and by its mark on the cover's corner. A button leads to stashfm.app.
+///
+/// That is how it reads until the listener chooses otherwise ([`Words`]): the first word is the activity's type, their
+/// own title takes the name's place, and the status takes the line they chose: the name (0), the artist (1, the
+/// "state") or the song (2, the "details"). A song without an artist has none to show there: it shows the song.
 pub(crate) fn activity(song: &Song) -> Value {
+    let words = &song.words;
+    let status = match words.shows {
+        Shows::Title => 0,
+        Shows::Artist if !song.artist.is_empty() => 1,
+        Shows::Artist | Shows::Song => 2,
+    };
     let mut activity = json!({
-        "type": 2,
-        "name": line(&song.title),
-        "status_display_type": STATUS_IS_THE_TITLE,
+        "type": if words.playing { PLAYING } else { LISTENING },
+        "name": line(words.title.as_deref().unwrap_or(&song.title)),
+        "status_display_type": status,
         "details": line(&song.title),
         "timestamps": { "start": song.started_ms },
         "assets": {
@@ -226,8 +325,8 @@ pub(crate) fn plain(activity: &Value) -> Value {
 /// What is said to Discord next, and when: at most one change every `GAP`, the newest.
 #[derive(Default)]
 pub(crate) struct Teller {
-    /// The song Discord shows (its key and when it began), as far as Stash knows.
-    shown: Option<(String, i64)>,
+    /// The song Discord shows (its key, how it was said and when it began), as far as Stash knows.
+    shown: Option<(String, Words, i64)>,
     said_at: Option<Instant>,
 }
 
@@ -237,7 +336,9 @@ impl Teller {
         let news = match (want, &self.shown) {
             (Want::Same, _) | (Want::Nothing, None) => false,
             (Want::Nothing, Some(_)) | (Want::Song(_), None) => true,
-            (Want::Song(song), Some((key, started))) => *key != song.key || (song.started_ms - started).abs() > MOVED_MS,
+            (Want::Song(song), Some((key, words, started))) => {
+                *key != song.key || *words != song.words || (song.started_ms - started).abs() > MOVED_MS
+            }
         };
         news && self.said_at.is_none_or(|at| now.duration_since(at) >= GAP)
     }
@@ -245,7 +346,7 @@ impl Teller {
     /// `want` was said at `now`.
     pub(crate) fn said(&mut self, want: &Want, now: Instant) {
         match want {
-            Want::Song(song) => self.shown = Some((song.key.clone(), song.started_ms)),
+            Want::Song(song) => self.shown = Some((song.key.clone(), song.words.clone(), song.started_ms)),
             Want::Nothing => self.shown = None,
             Want::Same => return,
         }
@@ -451,12 +552,16 @@ pub(crate) fn follow(library: &std::sync::Mutex<Library>, player: &Player, app: 
         std::thread::sleep(LOOK);
         // Switched off: the pipe is closed, which takes Stash off the profile by itself, and Discord is not looked
         // for until the switch is on again.
-        if !tells(&library.lock().unwrap()) {
+        let words = {
+            let library = library.lock().unwrap();
+            tells(&library).then(|| Words::of(&library))
+        };
+        let Some(words) = words else {
             open = None;
             teller.gone();
             continue;
-        }
-        let want = want(&Playing::from(&player.state()), unix_ms());
+        };
+        let want = want(&Playing::from(&player.state()), &words, unix_ms());
         let now = Instant::now();
         if teller.due(&want, now) {
             if open.is_none() && away_until.is_none_or(|until| now >= until) {
@@ -547,7 +652,7 @@ mod tests {
     }
 
     fn song(state: &Playing, now_ms: i64) -> Song {
-        match want(state, now_ms) {
+        match want(state, &Words::default(), now_ms) {
             Want::Song(song) => song,
             other => panic!("no song: {other:?}"),
         }
@@ -592,6 +697,49 @@ mod tests {
     }
 
     #[test]
+    fn the_listener_chooses_how_it_reads() {
+        let track = santeria();
+        let said = |words: Words| match want(&playing(&track, "playing", 0), &words, 0) {
+            Want::Song(song) => activity(&song),
+            other => panic!("no song: {other:?}"),
+        };
+        let usual = said(Words::default());
+
+        let mut verb = usual.clone();
+        verb["type"] = json!(0);
+        assert_eq!(said(Words { playing: true, ..Words::default() }), verb, "the first word is all that changes");
+
+        let mut own = usual.clone();
+        own["name"] = json!("my records");
+        assert_eq!(said(Words { title: Some("my records".into()), ..Words::default() }), own, "the song's own lines stay");
+
+        assert_eq!(said(Words { shows: Shows::Title, ..Words::default() })["status_display_type"], 0);
+        assert_eq!(said(Words { shows: Shows::Artist, ..Words::default() })["status_display_type"], 1);
+        // An artist nobody knows can't be shown: the song is.
+        let nameless = QueueItem { artist: " ".into(), ..santeria() };
+        let Want::Song(song) = want(&playing(&nameless, "playing", 0), &Words { shows: Shows::Artist, ..Words::default() }, 0) else {
+            panic!("no song");
+        };
+        assert_eq!(activity(&song)["status_display_type"], 2);
+    }
+
+    #[test]
+    fn how_it_reads_is_kept_and_a_title_is_one_line_discord_takes() {
+        let mut library = Library::open_in_memory().unwrap();
+        assert_eq!(Words::of(&library), Words::default());
+        let chosen = json!({ "playing": true, "shows": "artist", "title": "  my\n records " });
+        Words::from_json(&chosen).keep(&mut library).unwrap();
+        assert_eq!(Words::of(&library).json(), json!({ "playing": true, "shows": "artist", "title": "my records" }));
+
+        assert_eq!(own_title(" \n "), None);
+        assert_eq!(own_title(&"é".repeat(300)).unwrap().chars().count(), 128);
+
+        // What is not said is as if never chosen.
+        Words::from_json(&json!({})).keep(&mut library).unwrap();
+        assert_eq!(Words::of(&library), Words::default());
+    }
+
+    #[test]
     fn a_discord_that_refuses_the_newer_words_is_told_the_song_the_old_way() {
         let song = song(&playing(&santeria(), "playing", 30_000), 1_000_000);
         assert_eq!(
@@ -614,10 +762,10 @@ mod tests {
     #[test]
     fn a_pause_or_a_stop_shows_nothing_and_a_song_being_asked_for_changes_nothing() {
         let track = santeria();
-        assert_eq!(want(&playing(&track, "paused", 30_000), 0), Want::Nothing);
-        assert_eq!(want(&playing(&track, "idle", 0), 0), Want::Nothing);
-        assert_eq!(want(&playing(&track, "loading", 0), 0), Want::Same);
-        assert_eq!(want(&Playing { status: "playing", position_ms: 0, duration_ms: 0, track: None }, 0), Want::Nothing);
+        assert_eq!(want(&playing(&track, "paused", 30_000), &Words::default(), 0), Want::Nothing);
+        assert_eq!(want(&playing(&track, "idle", 0), &Words::default(), 0), Want::Nothing);
+        assert_eq!(want(&playing(&track, "loading", 0), &Words::default(), 0), Want::Same);
+        assert_eq!(want(&Playing { status: "playing", position_ms: 0, duration_ms: 0, track: None }, &Words::default(), 0), Want::Nothing);
     }
 
     #[test]
@@ -664,15 +812,15 @@ mod tests {
         let at = |s: u64| t0 + Duration::from_secs(s);
         let mut teller = Teller::default();
         let track = santeria();
-        let first = want(&playing(&track, "playing", 0), 100_000);
+        let first = want(&playing(&track, "playing", 0), &Words::default(), 100_000);
         // Nothing shown, nothing to take away; a song is news.
         assert!(!teller.due(&Want::Nothing, at(0)));
         assert!(teller.due(&first, at(0)));
         teller.said(&first, at(0));
         // The same song a second on (its start has not moved) is no news.
-        assert!(!teller.due(&want(&playing(&track, "playing", 1_000), 101_000), at(1)));
+        assert!(!teller.due(&want(&playing(&track, "playing", 1_000), &Words::default(), 101_000), at(1)));
         // A seek is, once the gap is over.
-        let sought = want(&playing(&track, "playing", 90_000), 102_000);
+        let sought = want(&playing(&track, "playing", 90_000), &Words::default(), 102_000);
         assert!(!teller.due(&sought, at(2)));
         assert!(teller.due(&sought, at(4)));
         teller.said(&sought, at(4));
@@ -684,10 +832,15 @@ mod tests {
         // Another place in the queue is another song, though the words are the same.
         teller.said(&first, at(200));
         let again = QueueItem { qid: 8, ..santeria() };
-        assert!(teller.due(&want(&playing(&again, "playing", 0), 100_000), at(300)));
+        assert!(teller.due(&want(&playing(&again, "playing", 0), &Words::default(), 100_000), at(300)));
+        // Said another way, the song already playing is news too.
+        teller.said(&first, at(310));
+        let other = Words { playing: true, ..Words::default() };
+        assert!(!teller.due(&first, at(320)));
+        assert!(teller.due(&want(&playing(&track, "playing", 0), &other, 100_000), at(320)));
         // Discord went away: what plays is news to it when it is back.
         teller.gone();
-        assert!(teller.due(&first, at(301)));
+        assert!(teller.due(&first, at(321)));
     }
 
     /// A pipe that answers from a script and keeps what was sent.

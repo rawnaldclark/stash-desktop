@@ -3870,19 +3870,21 @@ fn route(state: &State, request: &mut Request) -> Result<(Reply, bool)> {
             library().set_setting("window.tray", if on { "1" } else { "0" })?;
             reply_json(200, json!({ "tray": on }))
         }
-        // Whether the song playing is shown on the listener's Discord profile (off unless switched on), and whether
-        // this program can show it at all.
-        (Method::Get, "/api/settings/discord") => reply_json(
-            200,
-            json!({ "available": state.discord.is_some(), "on": crate::discord::on(&library()) }),
-        ),
+        // Whether the song playing is shown on the listener's Discord profile (off unless switched on), how it is said
+        // there, and whether this program can show it at all.
+        (Method::Get, "/api/settings/discord") => reply_json(200, crate::discord::settings(&library(), state.discord.is_some())),
         (Method::Post, "/api/settings/discord") => {
             let on = body_json(request)?
                 .get("on")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             library().set_setting(crate::discord::SETTING, if on { "1" } else { "0" })?;
-            reply_json(200, json!({ "available": state.discord.is_some(), "on": on }))
+            reply_json(200, crate::discord::settings(&library(), state.discord.is_some()))
+        }
+        // How it is said there: "Listening to" or "Playing", what the short status shows, and a title of one's own.
+        (Method::Post, "/api/settings/discord/words") => {
+            crate::discord::Words::from_json(&body_json(request)?).keep(&mut library())?;
+            reply_json(200, crate::discord::settings(&library(), state.discord.is_some()))
         }
         // Whether there is a mini player to switch to (only in a program that owns windows), and the switch.
         (Method::Get, "/api/window") => reply_json(200, json!({ "mini": state.window.is_some() })),
