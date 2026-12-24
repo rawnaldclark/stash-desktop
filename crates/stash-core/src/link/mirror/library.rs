@@ -24,7 +24,7 @@ use super::merge::{Follow, Origins, PlayRec, counts_as, newest_first};
 use super::record::song_keep;
 use super::song::{MSong, song_in};
 use super::wire::{MAX_PL_ITEMS, is_list_id};
-use crate::identity::{SongLike, isrc_of, text_key, words_key};
+use crate::identity::{SongLike, clean_text, isrc_of, text_key, words_key};
 use crate::import::Song;
 use crate::{Library, Result};
 
@@ -677,7 +677,7 @@ impl Library {
         self.conn.execute(
             "UPDATE playlists SET name = ?2, updated_at_ms = ?3,
                                   source_checked_ms = IIF(source_checked_ms = updated_at_ms, ?3, source_checked_ms) WHERE id = ?1",
-            params![id, name, now_ms],
+            params![id, clean_text(name, 100), now_ms],
         )?;
         Ok(())
     }
