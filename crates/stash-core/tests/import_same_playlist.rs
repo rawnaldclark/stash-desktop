@@ -1084,6 +1084,14 @@ fn a_name_the_account_gave_a_list_is_no_change_of_the_listener_s() {
 }
 
 #[test]
+fn a_long_name_the_account_cuts_has_no_two_spaces() {
+    let mut library = Library::open_in_memory().unwrap();
+    let id = library.create_playlist("Gym", NOW).unwrap();
+    library.mirror_rename_playlist(id, "Did not stop there  (computer)", NOW).unwrap();
+    assert_eq!(lists(&library)[0].0, "Did not stop there (computer)");
+}
+
+#[test]
 fn the_phone_s_next_file_is_no_change_of_the_listener_s() {
     let mut library = computer(&[made(NOW, list("app-5", "Weekly", &["Alpha"]))]);
     assert_eq!(import(&mut library, &[at(NOW, NOW + 9, list("app-5", "Weekly", &["Alpha", "Beta"]))]), (0, 1));
