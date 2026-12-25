@@ -38,6 +38,21 @@ describe('go to album, for a song that doesn’t know its album’s page', () =>
 		expect(search.mock.calls).toEqual([['Paper Moons Ocean Tide']]);
 	});
 
+	it('a song that names no album, found with its album’s name but no page: the album of that name', async () => {
+		const found = [song('Ocean Tide', 'Paper Moons'), song('Ocean Tide', 'Tribute Band', 'Karaoke'), song('Ocean Tide', 'Paper Moons', 'Lilac Hours')];
+		const search = vi.fn(async (q: string) => (q.endsWith('Lilac Hours') ? { albums: [al('A1', 'Lilac Hours', 'Tribute Band'), al('A2', 'Lilac Hours', 'Paper Moons')], songs: [] } : { albums: [], songs: found }));
+		const s = { title: 'Ocean Tide', artist: 'Paper Moons' };
+		expect((await albumPage(s, search))!.id).toBe('A2');
+		expect(search.mock.calls).toEqual([['Paper Moons Ocean Tide'], ['Paper Moons Lilac Hours']]);
+		// the first answer has the album already: one search
+		const once = vi.fn(async () => ({ albums: [al('A3', 'Lilac Hours', 'Paper Moons')], songs: found }));
+		expect((await albumPage(s, once))!.id).toBe('A3');
+		expect(once).toHaveBeenCalledTimes(1);
+		// no page of that album anywhere, or only another song of the artist's was found: the words are searched for
+		expect(await albumPage(s, async () => ({ albums: [al('A4', 'Other Hours', 'Paper Moons')], songs: found }))).toBeNull();
+		expect(await albumPage(s, async () => ({ albums: [al('A5', 'Lilac Hours', 'Paper Moons')], songs: [song('River Tide', 'Paper Moons', 'Lilac Hours')] }))).toBeNull();
+	});
+
 	it('never goes to another album than the one the song names', async () => {
 		const search = async () => ({ albums: [al('A1', 'Greatest Hits', 'Paper Moons')], songs: [song('Ocean Tide', 'Paper Moons', 'Greatest Hits', 'A1')] });
 		expect(await albumPage({ title: 'Ocean Tide', artist: 'Paper Moons', album: 'Lilac Hours' }, search)).toBeNull();
