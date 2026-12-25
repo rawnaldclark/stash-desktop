@@ -11,4 +11,4 @@
 	const albumTo = $derived(albumLink(item));
 </script>
 
-<Credit credit={item.artist} to={artistLink(item)} search />{#if item.album}<span class="sep"> · </span>{#if albumTo}<a href={albumHref(albumTo)} title="Go to {item.album}">{item.album}</a>{:else}<NameJump name={item.album} href={albumAt(item)} go={() => goToAlbum(item)} />{/if}{/if}
+<Credit credit={item.artist} to={artistLink(item)} search />{#if item.album}<span class="sep">{' · '}</span>{#if albumTo}<a href={albumHref(albumTo)} title="Go to {item.album}">{item.album}</a>{:else}<NameJump name={item.album} href={albumAt(item)} go={() => goToAlbum(item)} />{/if}{/if}
