@@ -6,7 +6,7 @@
 	import { albumTo as albumAt, goToAlbum } from './jump';
 	import NameJump from './NameJump.svelte';
 
-	let { item }: { item: Pick<LibraryItem, 'title' | 'artist' | 'album' | 'isrc' | 'artistRefs' | 'albumRefs'> } = $props();
+	let { item }: { item: Pick<LibraryItem, 'title' | 'artist' | 'album' | 'isrc' | 'durationMs' | 'artistRefs' | 'albumRefs'> } = $props();
 
 	const albumTo = $derived(albumLink(item));
 </script>
