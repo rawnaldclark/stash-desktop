@@ -3,13 +3,13 @@
  * (artist-jump.ts, album-jump.ts), else to a search for them. The song menu and the names in the player go this way.
  */
 import { goto } from '$app/navigation';
-import { searchApi } from '../app';
+import { browse, searchApi } from '../app';
 import { albumHref, albumLink, artistHref, artistLink, type BrowseLink, type LibraryItem } from '../identity';
-import { albumPage, albumQuery, type AlbumsFound } from './album-jump';
+import { albumPage, albumQuery, type AlbumLookup } from './album-jump';
 import { artistPage } from './artist-jump';
 import { ui } from './state.svelte';
 
-type Song = Pick<LibraryItem, 'title' | 'artist' | 'album' | 'isrc' | 'artistRefs' | 'albumRefs'>;
+type Song = Pick<LibraryItem, 'title' | 'artist' | 'album' | 'isrc' | 'durationMs' | 'artistRefs' | 'albumRefs'>;
 const searchHref = (q: string) => `/search?q=${encodeURIComponent(q)}`;
 
 /** Where the artist's name points before anything is looked up (a middle click, a new tab). */
@@ -35,9 +35,12 @@ async function lookUp(find: () => Promise<BrowseLink | null>, href: (l: BrowseLi
 	if (mine === last && location.href === at) await goto(to ? href(to) : otherwise);
 }
 
-const albums = async (q: string): Promise<AlbumsFound> => {
-	const r = await searchApi.search(q);
-	return { albums: r.albums, songs: r.bySource.flatMap((s) => s.items.map((i) => ({ title: i.title, artist: i.artist, album: i.album, isrc: i.isrc, page: albumLink(i) }))) };
+const lookup: AlbumLookup = {
+	search: async (q) => {
+		const r = await searchApi.search(q);
+		return { albums: r.albums, songs: r.bySource.flatMap((s) => s.items.map((i) => ({ title: i.title, artist: i.artist, album: i.album, isrc: i.isrc, durationMs: i.durationMs, page: albumLink(i) }))) };
+	},
+	songsOn: async (l) => (await browse.album(l.sourceId, l.id)).tracks
 };
 
 /** To the artist's page. A bottom sheet over the page (Up next under compact Now playing) gets out of the way. */
@@ -50,5 +53,5 @@ export function goToArtist(s: Pick<Song, 'artist' | 'artistRefs'>): Promise<void
 export function goToAlbum(s: Song): Promise<void> {
 	ui.sheet = false;
 	if (albumLink(s)) return goto(albumTo(s));
-	return lookUp(() => albumPage(s, albums), albumHref, albumTo(s), s.album?.trim() || 'the album');
+	return lookUp(() => albumPage(s, lookup), albumHref, albumTo(s), s.album?.trim() || 'the album');
 }
