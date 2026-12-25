@@ -5793,9 +5793,21 @@ fn the_discord_switch_is_off_until_switched_on_and_only_where_discord_can_be_tol
     let base = format!("http://127.0.0.1:{}", alone.port());
     std::thread::spawn(move || alone.run());
     let client = Client { agent: agent.clone(), base };
+    let default_body = |available: bool, on: bool| json!({
+        "available": available,
+        "on": on,
+        "activity_type": "listening",
+        "status_display_type": "details",
+        "custom_title": "",
+        "details_template": "",
+        "state_template": "",
+        "large_text_template": "",
+        "show_timestamps": true,
+        "show_button": true,
+    });
     assert_eq!(
         client.get("/api/settings/discord"),
-        (200, json!({ "available": false, "on": false }))
+        (200, default_body(false, false))
     );
 
     // With one, it is still off until the listener switches it on. Nothing plays here, so Discord is never spoken
@@ -5809,17 +5821,39 @@ fn the_discord_switch_is_off_until_switched_on_and_only_where_discord_can_be_tol
     let client = Client { agent, base };
     assert_eq!(
         client.get("/api/settings/discord").1,
-        json!({ "available": true, "on": false })
+        default_body(true, false)
     );
     assert_eq!(
         client.post("/api/settings/discord", json!({ "on": true })),
-        json!({ "available": true, "on": true })
+        default_body(true, true)
     );
     assert_eq!(
         Library::open(&db).unwrap().setting("discord.status").unwrap().as_deref(),
         Some("1")
     );
     assert_eq!(client.get("/api/settings/discord").1["on"], true);
-    // A body that does not say is "off".
-    assert_eq!(client.post("/api/settings/discord", json!({})), json!({ "available": true, "on": false }));
+
+    // Updating customization fields preserves "on" and persists values.
+    let custom = client.post("/api/settings/discord", json!({
+        "activity_type": "playing",
+        "status_display_type": "name",
+        "custom_title": "Stash",
+        "details_template": "{title}",
+        "state_template": "Vibing to {artist}",
+        "show_timestamps": false,
+        "show_button": false,
+    }));
+    assert_eq!(custom["on"], true);
+    assert_eq!(custom["activity_type"], "playing");
+    assert_eq!(custom["status_display_type"], "name");
+    assert_eq!(custom["custom_title"], "Stash");
+    assert_eq!(custom["state_template"], "Vibing to {artist}");
+    assert_eq!(custom["show_timestamps"], false);
+    assert_eq!(custom["show_button"], false);
+
+    // A body that does not say is "off" (while keeping customization intact).
+    let off = client.post("/api/settings/discord", json!({}));
+    assert_eq!(off["available"], true);
+    assert_eq!(off["on"], false);
+    assert_eq!(off["activity_type"], "playing");
 }

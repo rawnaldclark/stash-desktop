@@ -1088,10 +1088,25 @@ export function lyrics(song: { id: number } | { title: string; artist: string; a
 /** Whether songs like the last ones are added when the queue ends. */
 export const autoplaySettings = () => get<{ on: boolean }>('/api/settings/autoplay');
 export const setAutoplay = (on: boolean) => post<{ on: boolean }>('/api/settings/autoplay', { on });
-/** Whether the song playing is shown on the listener's Discord profile, and whether this program can tell Discord at all. */
-export type DiscordSettings = { available: boolean; on: boolean };
+/** Whether the song playing is shown on the listener's Discord profile, and its Rich Presence customization. */
+export type DiscordActivityType = 'listening' | 'playing' | 'watching';
+export type DiscordStatusDisplayType = 'name' | 'state' | 'details';
+export type DiscordSettings = {
+	available: boolean;
+	on: boolean;
+	activity_type: DiscordActivityType;
+	status_display_type: DiscordStatusDisplayType;
+	custom_title: string;
+	details_template: string;
+	state_template: string;
+	large_text_template: string;
+	show_timestamps: boolean;
+	show_button: boolean;
+};
+export type DiscordSettingsUpdate = Partial<Omit<DiscordSettings, 'available'>>;
 export const discordSettings = () => get<DiscordSettings>('/api/settings/discord');
-export const setDiscordSettings = (on: boolean) => post<DiscordSettings>('/api/settings/discord', { on });
+export const setDiscordSettings = (patch: boolean | DiscordSettingsUpdate) =>
+	post<DiscordSettings>('/api/settings/discord', typeof patch === 'boolean' ? { on: patch } : patch);
 /** Whether this build has similar music from Last.fm (radio), and whether it is on. */
 export type SimilarSettings = { available: boolean; on: boolean };
 export const similarSettings = () => get<SimilarSettings>('/api/settings/similar');

@@ -3872,17 +3872,62 @@ fn route(state: &State, request: &mut Request) -> Result<(Reply, bool)> {
         }
         // Whether the song playing is shown on the listener's Discord profile (off unless switched on), and whether
         // this program can show it at all.
-        (Method::Get, "/api/settings/discord") => reply_json(
-            200,
-            json!({ "available": state.discord.is_some(), "on": crate::discord::on(&library()) }),
-        ),
+        (Method::Get, "/api/settings/discord") => {
+            let lib = library();
+            let cfg = crate::discord::Config::load(&lib);
+            reply_json(200, cfg.to_json(state.discord.is_some(), crate::discord::on(&lib)))
+        }
         (Method::Post, "/api/settings/discord") => {
-            let on = body_json(request)?
-                .get("on")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            library().set_setting(crate::discord::SETTING, if on { "1" } else { "0" })?;
-            reply_json(200, json!({ "available": state.discord.is_some(), "on": on }))
+            let body = body_json(request)?;
+            let mut lib = library();
+            let obj = body.as_object();
+            let has_custom = obj.is_some_and(|m| {
+                m.keys().any(|k| {
+                    matches!(
+                        k.as_str(),
+                        "activity_type"
+                            | "status_display_type"
+                            | "custom_title"
+                            | "details_template"
+                            | "state_template"
+                            | "large_text_template"
+                            | "show_timestamps"
+                            | "show_button"
+                    )
+                })
+            });
+            if let Some(on) = body.get("on").and_then(Value::as_bool) {
+                lib.set_setting(crate::discord::SETTING, if on { "1" } else { "0" })?;
+            } else if !has_custom {
+                lib.set_setting(crate::discord::SETTING, "0")?;
+            }
+            if let Some(v) = body.get("activity_type").and_then(Value::as_str).and_then(crate::discord::ActivityType::parse) {
+                lib.set_setting(crate::discord::SETTING_ACTIVITY_TYPE, v.as_str())?;
+            }
+            if let Some(v) = body.get("status_display_type").and_then(Value::as_str).and_then(crate::discord::StatusDisplayType::parse) {
+                lib.set_setting(crate::discord::SETTING_STATUS_DISPLAY_TYPE, v.as_str())?;
+            }
+            if let Some(v) = body.get("custom_title").and_then(Value::as_str) {
+                lib.set_setting(crate::discord::SETTING_CUSTOM_TITLE, v.trim())?;
+            }
+            if let Some(v) = body.get("details_template").and_then(Value::as_str) {
+                lib.set_setting(crate::discord::SETTING_DETAILS_TEMPLATE, v.trim())?;
+            }
+            if let Some(v) = body.get("state_template").and_then(Value::as_str) {
+                lib.set_setting(crate::discord::SETTING_STATE_TEMPLATE, v.trim())?;
+            }
+            if let Some(v) = body.get("large_text_template").and_then(Value::as_str) {
+                lib.set_setting(crate::discord::SETTING_LARGE_TEXT_TEMPLATE, v.trim())?;
+            }
+            if let Some(v) = body.get("show_timestamps").and_then(Value::as_bool) {
+                lib.set_setting(crate::discord::SETTING_SHOW_TIMESTAMPS, if v { "1" } else { "0" })?;
+            }
+            if let Some(v) = body.get("show_button").and_then(Value::as_bool) {
+                lib.set_setting(crate::discord::SETTING_SHOW_BUTTON, if v { "1" } else { "0" })?;
+            }
+            let cfg = crate::discord::Config::load(&lib);
+            let is_on = crate::discord::on(&lib);
+            reply_json(200, cfg.to_json(state.discord.is_some(), is_on))
         }
         // Whether there is a mini player to switch to (only in a program that owns windows), and the switch.
         (Method::Get, "/api/window") => reply_json(200, json!({ "mini": state.window.is_some() })),

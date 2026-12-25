@@ -17,6 +17,15 @@ use stash_core::player::{Player, PlayerState, QueueItem};
 
 /// The setting that switches it on ("1").
 pub(crate) const SETTING: &str = "discord.status";
+/// Customization settings persisted in `stash_core::Library`.
+pub(crate) const SETTING_ACTIVITY_TYPE: &str = "discord.activity_type";
+pub(crate) const SETTING_STATUS_DISPLAY_TYPE: &str = "discord.status_display_type";
+pub(crate) const SETTING_CUSTOM_TITLE: &str = "discord.custom_title";
+pub(crate) const SETTING_DETAILS_TEMPLATE: &str = "discord.details_template";
+pub(crate) const SETTING_STATE_TEMPLATE: &str = "discord.state_template";
+pub(crate) const SETTING_LARGE_TEXT_TEMPLATE: &str = "discord.large_text_template";
+pub(crate) const SETTING_SHOW_TIMESTAMPS: &str = "discord.show_timestamps";
+pub(crate) const SETTING_SHOW_BUTTON: &str = "discord.show_button";
 /// How often the player is looked at.
 const LOOK: Duration = Duration::from_secs(1);
 /// Discord takes five changes in twenty seconds: one at most this often, the newest.
@@ -45,10 +54,6 @@ const ON_STASH: &str = "on Stash";
 /// Where the card's button leads, and what the button says.
 const SITE: &str = "https://stashfm.app";
 const SITE_WORDS: &str = "Listen on Stash";
-/// Which line a profile's short status takes ("Listening to ..."): 2 is the first line, the song's title. Without
-/// it Discord says the application's name there.
-const STATUS_IS_THE_TITLE: u8 = 2;
-
 const HANDSHAKE: u32 = 0;
 const FRAME: u32 = 1;
 const CLOSE: u32 = 2;
@@ -62,6 +67,214 @@ pub(crate) fn on(library: &Library) -> bool {
 /// online, and Settings leaves the switch out of it, so the switch is as good as off there. It counts again after.
 fn tells(library: &Library) -> bool {
     on(library) && library.setting(crate::serve::MODE_SETTING).ok().flatten().as_deref() != Some("local")
+}
+
+/// Discord activity verb shown on the listener's profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActivityType {
+    Playing,
+    Listening,
+    Watching,
+}
+
+impl ActivityType {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Playing => "playing",
+            Self::Listening => "listening",
+            Self::Watching => "watching",
+        }
+    }
+
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "playing" => Some(Self::Playing),
+            "listening" => Some(Self::Listening),
+            "watching" => Some(Self::Watching),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn discord_code(self) -> u8 {
+        match self {
+            Self::Playing => 0,
+            Self::Listening => 2,
+            Self::Watching => 3,
+        }
+    }
+}
+
+/// Which line Discord shows in the compact status text under the user's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatusDisplayType {
+    /// Rich Presence title (`name`), e.g. "Listening to Stash".
+    Name,
+    /// Line 2 (`state`), e.g. "Listening to Sublime".
+    State,
+    /// Line 1 (`details`), e.g. "Listening to Santeria".
+    Details,
+}
+
+impl StatusDisplayType {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::State => "state",
+            Self::Details => "details",
+        }
+    }
+
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "name" => Some(Self::Name),
+            "state" => Some(Self::State),
+            "details" => Some(Self::Details),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn discord_code(self) -> u8 {
+        match self {
+            Self::Name => 0,
+            Self::State => 1,
+            Self::Details => 2,
+        }
+    }
+}
+
+/// User-customizable Discord Rich Presence formatting preferences.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Config {
+    pub(crate) activity_type: ActivityType,
+    pub(crate) status_display_type: StatusDisplayType,
+    pub(crate) custom_title: String,
+    pub(crate) details_template: String,
+    pub(crate) state_template: String,
+    pub(crate) large_text_template: String,
+    pub(crate) show_timestamps: bool,
+    pub(crate) show_button: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            activity_type: ActivityType::Listening,
+            status_display_type: StatusDisplayType::Details,
+            custom_title: String::new(),
+            details_template: String::new(),
+            state_template: String::new(),
+            large_text_template: String::new(),
+            show_timestamps: true,
+            show_button: true,
+        }
+    }
+}
+
+fn sanitize_template(raw: &str) -> String {
+    raw.trim().chars().take(LINE_MAX).collect()
+}
+
+impl Config {
+    pub(crate) fn load(library: &Library) -> Self {
+        let get = |key: &str| library.setting(key).ok().flatten();
+        let activity_type = get(SETTING_ACTIVITY_TYPE)
+            .as_deref()
+            .and_then(ActivityType::parse)
+            .unwrap_or(ActivityType::Listening);
+        let status_display_type = get(SETTING_STATUS_DISPLAY_TYPE)
+            .as_deref()
+            .and_then(StatusDisplayType::parse)
+            .unwrap_or(StatusDisplayType::Details);
+        let custom_title = get(SETTING_CUSTOM_TITLE)
+            .map(|v| sanitize_template(&v))
+            .unwrap_or_default();
+        let details_template = get(SETTING_DETAILS_TEMPLATE)
+            .map(|v| sanitize_template(&v))
+            .unwrap_or_default();
+        let state_template = get(SETTING_STATE_TEMPLATE)
+            .map(|v| sanitize_template(&v))
+            .unwrap_or_default();
+        let large_text_template = get(SETTING_LARGE_TEXT_TEMPLATE)
+            .map(|v| sanitize_template(&v))
+            .unwrap_or_default();
+        let show_timestamps = get(SETTING_SHOW_TIMESTAMPS).as_deref() != Some("0");
+        let show_button = get(SETTING_SHOW_BUTTON).as_deref() != Some("0");
+        Self {
+            activity_type,
+            status_display_type,
+            custom_title,
+            details_template,
+            state_template,
+            large_text_template,
+            show_timestamps,
+            show_button,
+        }
+    }
+
+    pub(crate) fn to_json(&self, available: bool, is_on: bool) -> Value {
+        json!({
+            "available": available,
+            "on": is_on,
+            "activity_type": self.activity_type.as_str(),
+            "status_display_type": self.status_display_type.as_str(),
+            "custom_title": self.custom_title,
+            "details_template": self.details_template,
+            "state_template": self.state_template,
+            "large_text_template": self.large_text_template,
+            "show_timestamps": self.show_timestamps,
+            "show_button": self.show_button,
+        })
+    }
+
+    pub(crate) fn fingerprint(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}",
+            self.activity_type.as_str(),
+            self.status_display_type.as_str(),
+            self.custom_title,
+            self.details_template,
+            self.state_template,
+            self.large_text_template,
+            u8::from(self.show_timestamps),
+            u8::from(self.show_button),
+        )
+    }
+}
+
+/// Replaces `{title}`, `{artist}`, and `{album}` placeholders (case-insensitive).
+pub(crate) fn render_template(template: &str, song: &Song) -> String {
+    let trimmed = template.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let album = song.album.as_deref().unwrap_or("");
+    let mut out = String::with_capacity(trimmed.len() + 32);
+    let mut rest = trimmed;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        if let Some(close) = after_open.find('}') {
+            let token = &after_open[..close];
+            if token.eq_ignore_ascii_case("title") {
+                out.push_str(&song.title);
+            } else if token.eq_ignore_ascii_case("artist") {
+                out.push_str(&song.artist);
+            } else if token.eq_ignore_ascii_case("album") {
+                out.push_str(album);
+            } else {
+                out.push('{');
+                out.push_str(token);
+                out.push('}');
+            }
+            rest = &after_open[close + 1..];
+        } else {
+            out.push_str(&rest[open..]);
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
 }
 
 /// Stash's own Discord application, the name a profile shows above the song ("Stash"). An application's id is no
@@ -184,24 +397,64 @@ fn third_line(album: Option<&str>) -> String {
 /// the profile's short status say the title ("Listening to Santeria"): the title is given as the activity's name,
 /// where Discord would put the application's ("Listening to Stash"). Stash is named on the third line, after the
 /// album ("Sublime · on Stash"), and by its mark on the cover's corner. A button leads to stashfm.app.
+#[cfg(test)]
 pub(crate) fn activity(song: &Song) -> Value {
+    activity_with_config(song, &Config::default())
+}
+
+/// Builds the Discord `SET_ACTIVITY` payload applying the listener's Rich Presence customization.
+pub(crate) fn activity_with_config(song: &Song, config: &Config) -> Value {
+    let name_text = if config.custom_title.trim().is_empty() {
+        song.title.clone()
+    } else {
+        let rendered = render_template(&config.custom_title, song);
+        if rendered.is_empty() { MARK_WORDS.to_string() } else { rendered }
+    };
+    let details_text = if config.details_template.trim().is_empty() {
+        song.title.clone()
+    } else {
+        render_template(&config.details_template, song)
+    };
+    let state_text = if config.state_template.trim().is_empty() {
+        song.artist.clone()
+    } else {
+        render_template(&config.state_template, song)
+    };
+    let large_text = if config.large_text_template.trim().is_empty() {
+        third_line(song.album.as_deref())
+    } else {
+        let rendered = render_template(&config.large_text_template, song);
+        if rendered.is_empty() {
+            third_line(song.album.as_deref())
+        } else {
+            line(&rendered)
+        }
+    };
+
     let mut activity = json!({
-        "type": 2,
-        "name": line(&song.title),
-        "status_display_type": STATUS_IS_THE_TITLE,
-        "details": line(&song.title),
-        "timestamps": { "start": song.started_ms },
+        "type": config.activity_type.discord_code(),
+        "name": line(&name_text),
+        "status_display_type": config.status_display_type.discord_code(),
         "assets": {
             "large_image": song.art.as_deref().unwrap_or(MARK),
-            "large_text": third_line(song.album.as_deref()),
+            "large_text": large_text,
         },
-        "buttons": [{ "label": SITE_WORDS, "url": SITE }],
     });
-    if !song.artist.is_empty() {
-        activity["state"] = json!(line(&song.artist));
+    if !details_text.is_empty() {
+        activity["details"] = json!(line(&details_text));
     }
-    if let Some(length) = song.length_ms {
-        activity["timestamps"]["end"] = json!(song.started_ms + length as i64);
+    if !state_text.is_empty() {
+        activity["state"] = json!(line(&state_text));
+    }
+    if config.show_timestamps {
+        let mut ts = json!({ "start": song.started_ms });
+        if let Some(length) = song.length_ms {
+            ts["end"] = json!(song.started_ms + length as i64);
+        }
+        activity["timestamps"] = ts;
+    }
+    if config.show_button {
+        activity["buttons"] = json!([{ "label": SITE_WORDS, "url": SITE }]);
     }
     // On a cover, Stash's mark in the corner; without a cover the mark is the picture itself.
     if song.art.is_some() {
@@ -451,12 +704,20 @@ pub(crate) fn follow(library: &std::sync::Mutex<Library>, player: &Player, app: 
         std::thread::sleep(LOOK);
         // Switched off: the pipe is closed, which takes Stash off the profile by itself, and Discord is not looked
         // for until the switch is on again.
-        if !tells(&library.lock().unwrap()) {
-            open = None;
-            teller.gone();
-            continue;
+        let config = {
+            let lib = library.lock().unwrap();
+            if !tells(&lib) {
+                open = None;
+                teller.gone();
+                continue;
+            }
+            Config::load(&lib)
+        };
+        let mut want = want(&Playing::from(&player.state()), unix_ms());
+        if let Want::Song(ref mut s) = want {
+            s.key.push('|');
+            s.key.push_str(&config.fingerprint());
         }
-        let want = want(&Playing::from(&player.state()), unix_ms());
         let now = Instant::now();
         if teller.due(&want, now) {
             if open.is_none() && away_until.is_none_or(|until| now >= until) {
@@ -477,8 +738,8 @@ pub(crate) fn follow(library: &std::sync::Mutex<Library>, player: &Player, app: 
             match open.as_mut() {
                 Some(pipe) => {
                     let activity = match &want {
-                        Want::Song(song) if old_words => Some(plain(&activity(song))),
-                        Want::Song(song) => Some(activity(song)),
+                        Want::Song(song) if old_words => Some(plain(&activity_with_config(song, &config))),
+                        Want::Song(song) => Some(activity_with_config(song, &config)),
                         _ => None,
                     };
                     nonce += 1;
@@ -779,5 +1040,52 @@ mod tests {
         assert_eq!(app_id(Some("12345678901234567x")), None);
         assert_eq!(app_id(None), None);
         assert_eq!(app_id(Some(STASH)).as_deref(), Some(STASH));
+    }
+
+    #[test]
+    fn custom_config_changes_activity_type_status_display_templates_and_toggles() {
+        let song = song(&playing(&santeria(), "playing", 30_000), 1_000_000);
+        let config = Config {
+            activity_type: ActivityType::Playing,
+            status_display_type: StatusDisplayType::Name,
+            custom_title: "Stash Studio".into(),
+            details_template: "{title} — {album}".into(),
+            state_template: "Vibing to {ARTIST}".into(),
+            large_text_template: "Album: {album}".into(),
+            show_timestamps: false,
+            show_button: false,
+        };
+        let shown = activity_with_config(&song, &config);
+        assert_eq!(shown["type"], 0);
+        assert_eq!(shown["name"], "Stash Studio");
+        assert_eq!(shown["status_display_type"], 0);
+        assert_eq!(shown["details"], "Santeria — Sublime");
+        assert_eq!(shown["state"], "Vibing to Sublime");
+        assert_eq!(shown["assets"]["large_text"], "Album: Sublime");
+        assert!(shown.get("timestamps").is_none());
+        assert!(shown.get("buttons").is_none());
+    }
+
+    #[test]
+    fn custom_config_round_trips_through_library_settings() {
+        let mut library = Library::open_in_memory().unwrap();
+        assert_eq!(Config::load(&library), Config::default());
+        library.set_setting(SETTING_ACTIVITY_TYPE, "playing").unwrap();
+        library.set_setting(SETTING_STATUS_DISPLAY_TYPE, "state").unwrap();
+        library.set_setting(SETTING_CUSTOM_TITLE, "My Music").unwrap();
+        library.set_setting(SETTING_DETAILS_TEMPLATE, "{title}").unwrap();
+        library.set_setting(SETTING_STATE_TEMPLATE, "by {artist}").unwrap();
+        library.set_setting(SETTING_LARGE_TEXT_TEMPLATE, "{album}").unwrap();
+        library.set_setting(SETTING_SHOW_TIMESTAMPS, "0").unwrap();
+        library.set_setting(SETTING_SHOW_BUTTON, "0").unwrap();
+        let loaded = Config::load(&library);
+        assert_eq!(loaded.activity_type, ActivityType::Playing);
+        assert_eq!(loaded.status_display_type, StatusDisplayType::State);
+        assert_eq!(loaded.custom_title, "My Music");
+        assert_eq!(loaded.details_template, "{title}");
+        assert_eq!(loaded.state_template, "by {artist}");
+        assert_eq!(loaded.large_text_template, "{album}");
+        assert!(!loaded.show_timestamps);
+        assert!(!loaded.show_button);
     }
 }
