@@ -63,6 +63,15 @@
 				() => (ui.posting = false)
 			);
 	});
+	/** Home layout (lib/home/HomeLayoutSheet.svelte): its own chunk, fetched the first time it opens. */
+	let HomeLayout = $state<Component | null>(null);
+	$effect(() => {
+		if (ui.layout && !HomeLayout)
+			void import('../lib/home/HomeLayoutSheet.svelte').then(
+				(m) => (HomeLayout = m.default as Component),
+				() => (ui.layout = false)
+			);
+	});
 	let palette = $state<Palette>(DEFAULT_PALETTE);
 	let mainEl = $state<HTMLElement>();
 	// The scrolling column is <main>, not the window, so Kit's own scroll reset does not reach it: a new page starts at the top.
@@ -229,7 +238,7 @@
 			return;
 		}
 		// Ctrl+1 to Ctrl+6: Library's sections. Ctrl+,: Settings. Alt+Left and Alt+Right: back and forward.
-		const dialog = ui.palette || ui.keys || !!ui.smart || !!ui.editing || !!ui.deleting || ui.filling || ui.posting || !!ui.menu || !!ui.choices;
+		const dialog = ui.palette || ui.keys || !!ui.smart || !!ui.editing || !!ui.deleting || ui.filling || ui.posting || ui.layout || !!ui.menu || !!ui.choices;
 		if (!mini && !dialog && !e.defaultPrevented) {
 			if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
 				const section = sectionForKey(e.key);
@@ -311,6 +320,7 @@
 	{#if ui.editing}<EditTags />{/if}
 	{#if ui.filling}<FillTags />{/if}
 	{#if ui.posting && PostDialog}<PostDialog />{/if}
+	{#if ui.layout && HomeLayout}<HomeLayout />{/if}
 	{#if ui.accountFlow && AccountFlow}{@const Flow = AccountFlow}<Flow />{/if}
 </div>
 {/if}

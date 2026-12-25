@@ -11,12 +11,16 @@
 	import { LIBRARY_SOURCE } from '../identity';
 	import { L } from '../ui/state.svelte';
 	import { statTiles } from './local-home';
+	import EditHome from '../home/EditHome.svelte';
 	import HomePins from '../home/HomePins.svelte';
+	import { localLayout } from '../home/layout.svelte';
+	import type { LocalSection } from '../home/sections';
 	import { LOCAL_RECENT_MAX, recentlyPlayed } from '../home/recent';
 	import { H, pinMenu } from '../home/pins.svelte';
 	import type { AlbumMeta, PinRef } from '../home/pins';
 	import { atEvent } from './playlist-folders';
 
+	const sections = $derived(localLayout.shown);
 	let home = $state.raw<core.LocalHome | null>(null);
 	let failure = $state<string | null>(null);
 
@@ -51,17 +55,8 @@
 	const play = (items: LibraryItem[], i: number, from: string) => void player.playItems(items, i, { from });
 </script>
 
-{#if failure && !home}
-	<p class="s-hint" role="alert">{failure}</p>
-{:else if !home}
-	<div class="view"></div>
-{:else if home.stats.songs === 0}
-	<section class="empty" aria-label="Get started">
-		<p class="empty-line">Add a music folder and your files show up here.</p>
-		<a class="btn" href="/settings#library">Open Settings</a>
-	</section>
-{:else}
-	<div class="view view-in">
+{#snippet section(key: LocalSection, home: core.LocalHome)}
+	{#if key === 'stats'}
 		<h1 class="lh-h">Your music <a class="vh2-more" href="/stats">Statistics</a></h1>
 		<ul class="lh-stats" aria-label="On this computer">
 			{#each statTiles(home.stats) as t (t.label)}
@@ -74,9 +69,9 @@
 				</li>
 			{/each}
 		</ul>
-
+	{:else if key === 'pins'}
 		<HomePins />
-
+	{:else if key === 'added'}
 		{#if home.added.length}
 			<h2 class="vh2">Recently added <a class="vh2-more" href="/library?tab=songs">Show all</a></h2>
 			<div class="shelf-w" use:shelf>
@@ -89,7 +84,7 @@
 				</div>
 			</div>
 		{/if}
-
+	{:else if key === 'recent'}
 		{#if recent.length}
 			<h2 class="vh2">Recently played</h2>
 			<div class="shelf-w" use:shelf>
@@ -100,7 +95,7 @@
 				</div>
 			</div>
 		{/if}
-
+	{:else if key === 'most'}
 		{#if most.length}
 			<h2 class="vh2">Most played</h2>
 			<div class="shelf-w" use:shelf>
@@ -111,7 +106,7 @@
 				</div>
 			</div>
 		{/if}
-
+	{:else if key === 'genres'}
 		{#if home.genres.length}
 			<h2 class="vh2">Genres <a class="vh2-more" href="/library?tab=genres">Show all</a></h2>
 			<div class="lh-genres">
@@ -120,7 +115,7 @@
 				{/each}
 			</div>
 		{/if}
-
+	{:else}
 		{#if L.playlists.length}
 			<h2 class="vh2">Your playlists <a class="vh2-more" href="/library?tab=playlists">Show all</a></h2>
 			<div class="shelf-w" use:shelf>
@@ -131,6 +126,23 @@
 				</div>
 			</div>
 		{/if}
+	{/if}
+{/snippet}
+
+{#if failure && !home}
+	<p class="s-hint" role="alert">{failure}</p>
+{:else if !home}
+	<div class="view"></div>
+{:else if home.stats.songs === 0}
+	<section class="empty" aria-label="Get started">
+		<p class="empty-line">Add a music folder and your files show up here.</p>
+		<a class="btn" href="/settings#library">Open Settings</a>
+	</section>
+{:else}
+	<!-- in this window's order (Home layout: lib/home/layout.svelte.ts), one after another straight in the view -->
+	<div class="view view-in">
+		{#each sections as key (key)}{@render section(key, home)}{/each}
+		<EditHome blank={!sections.length} />
 	</div>
 {/if}
 

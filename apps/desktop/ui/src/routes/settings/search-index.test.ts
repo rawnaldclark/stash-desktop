@@ -46,6 +46,8 @@ describe('settings search index', () => {
 		expect(search('432', ENTRIES)[0].target).toBe('tune-l');
 		expect(search('replaygain', ENTRIES)[0].target).toBe('rg-l');
 		expect(search('oled', ENTRIES)[0].target).toBe('bk-l');
+		expect(search('edit home', ENTRIES)[0].target).toBe('hl-l');
+		expect(search('home layout', ENTRIES)[0].target).toBe('hl-l');
 		expect(search('dark mode', ENTRIES)[0].target).toBe('th-l');
 		expect(search('lastfm', ENTRIES).map((e) => e.cat)).toContain('scrobbling');
 		expect(search('rich presence', ENTRIES)[0].target).toBe('dc-l');

@@ -8,6 +8,9 @@
 	import HomePins from '../lib/home/HomePins.svelte';
 	import HomeCommunity from '../lib/community/HomeCommunity.svelte';
 	import { communityHome } from '../lib/community/home.svelte';
+	import EditHome from '../lib/home/EditHome.svelte';
+	import { homeLayout } from '../lib/home/layout.svelte';
+	import type { HomeSection } from '../lib/home/sections';
 	import { H, pinMenu } from '../lib/home/pins.svelte';
 	import type { AlbumMeta, PinRef } from '../lib/home/pins';
 	import { atEvent, mixMenu } from '../lib/desktop/playlist-folders';
@@ -24,7 +27,7 @@
 	// Whether Community shows on Home is the core's switch, read here: it decides whether its section is drawn at all.
 	void communityHome.load();
 
-	/** Stash's mixes with songs, Home's first shelf (Android's Discover). */
+	/** Stash's mixes with songs, Home's first shelf unless Home layout moves it (Android's Discover). */
 	const mixes = $derived(M.list.filter((m) => m.songs.length).map((m) => ({ ...m, items: m.songs.map(tubeItem) })));
 
 	/** Home's shelves from the listening history (lib/home/recent.ts). */
@@ -52,43 +55,78 @@
 	const play = (items: LibraryItem[], i = 0, from?: string) => void player.playItems(items, i, { from });
 
 	// YouTube Music's home page under the library's shelves: the listener's own when they signed in.
-	const tubeOn = $derived(T.on && !ui.offline);
+	const sections = $derived(homeLayout.shown);
+	const tubeOn = $derived(T.on && !ui.offline && sections.includes('youtube')); // hidden: not asked for either
 	$effect(() => {
 		if (tubeOn) untrack(() => void T.refreshAccount().then(() => T.loadHome()));
 	});
-	const tube = $derived(T.on && !ui.offline && T.home?.length ? T.home : null);
+	const tube = $derived(tubeOn && T.home?.length ? T.home : null);
 </script>
 
-{#snippet made()}
-	{#if mixes.length && !ui.offline}
-		<h2 class="vh2">Made for you</h2>
-		<div class="shelf-w" use:shelf>
-			<div class="shelf">
-				{#each mixes as m (m.id)}
-					<Card title={m.title} sub={m.description} items={m.items} href="/mix/{m.id}" pin={pinOf({ kind: 'mix', id: m.id })} oncontext={(e) => { e.preventDefault(); mixMenu(m.id, m.title, atEvent(e)); }} />
-				{/each}
+{#snippet section(key: HomeSection)}
+	{#if key === 'pins'}
+		<HomePins />
+	{:else if key === 'mixes'}
+		{#if mixes.length && !ui.offline}
+			<h2 class="vh2">Made for you</h2>
+			<div class="shelf-w" use:shelf>
+				<div class="shelf">
+					{#each mixes as m (m.id)}
+						<Card title={m.title} sub={m.description} items={m.items} href="/mix/{m.id}" pin={pinOf({ kind: 'mix', id: m.id })} oncontext={(e) => { e.preventDefault(); mixMenu(m.id, m.title, atEvent(e)); }} />
+					{/each}
+				</div>
 			</div>
-		</div>
-	{/if}
-{/snippet}
-
-{#snippet fresh()}
-	{#if L.releases.length}
-		<h2 class="vh2">New releases</h2>
-		<div class="shelf-w" use:shelf>
-			<div class="shelf">
-				{#each L.releases as r (r.source + r.id)}
-					{@const ref = { kind: 'album', source: r.source, id: r.id } satisfies PinRef}
-					{@const meta = { title: r.title, artist: r.artist, artwork: releaseArt(r.art) }}
-					<Card title={r.title} sub={releaseSub(r)} artwork={releaseArt(r.art)} href={albumHref({ sourceId: r.source, id: r.id })} pin={{ on: H.has(ref), toggle: () => H.toggle(ref, meta) }} oncontext={(e) => { e.preventDefault(); pinMenu(ref, r.title, atEvent(e), meta); }} />
-				{/each}
+		{/if}
+	{:else if key === 'recent'}
+		{#if recent.length}
+			<h2 class="vh2">Recently played</h2>
+			<div class="shelf-w" use:shelf>
+				<div class="shelf">
+					{#each recent as it, i (it.key)}
+						<Card title={it.title} sub={it.artist} artwork={it.artwork} label="Play {it.title} by {it.artist}" song={it} onclick={() => play(recent, i, 'Recently played')} />
+					{/each}
+				</div>
 			</div>
-		</div>
-	{/if}
-{/snippet}
-
-{#snippet youtube()}
-	{#if tube}
+		{/if}
+	{:else if key === 'community'}
+		<HomeCommunity />
+	{:else if key === 'releases'}
+		{#if L.releases.length}
+			<h2 class="vh2">New releases</h2>
+			<div class="shelf-w" use:shelf>
+				<div class="shelf">
+					{#each L.releases as r (r.source + r.id)}
+						{@const ref = { kind: 'album', source: r.source, id: r.id } satisfies PinRef}
+						{@const meta = { title: r.title, artist: r.artist, artwork: releaseArt(r.art) }}
+						<Card title={r.title} sub={releaseSub(r)} artwork={releaseArt(r.art)} href={albumHref({ sourceId: r.source, id: r.id })} pin={{ on: H.has(ref), toggle: () => H.toggle(ref, meta) }} oncontext={(e) => { e.preventDefault(); pinMenu(ref, r.title, atEvent(e), meta); }} />
+					{/each}
+				</div>
+			</div>
+		{/if}
+	{:else if key === 'playlists'}
+		{#if L.playlists.length}
+			<h2 class="vh2">Your playlists <a class="vh2-more" href="/library?tab=playlists">Show all</a></h2>
+			<div class="shelf-w" use:shelf>
+				<div class="shelf">
+					{#each L.playlists.slice(0, 8) as p (p.id)}
+						<Card title={p.name} sub={songs(p.items.length)} items={p.items} cover={p.cover} href="/playlist/{p.id}" kept={p.download} pin={pinOf({ kind: 'playlist', id: p.id })} />
+					{/each}
+				</div>
+			</div>
+		{/if}
+	{:else if key === 'jump'}
+		{#if albums.length}
+			<h2 class="vh2">Jump back in</h2>
+			<div class="shelf-w" use:shelf>
+				<div class="shelf">
+					{#each albums as g (g[0].album + g[0].artist)}
+						{@const link = albumLink(g[0])}
+						<Card title={g[0].album ?? ''} sub={g[0].artist} artwork={g[0].artwork} label="Play {g[0].album} by {g[0].artist}" menu={{ item: g[0], extra: { group: g } }} pin={link ? pinOf({ kind: 'album', source: link.sourceId, id: link.id }, { title: g[0].album ?? '', artist: g[0].artist, artwork: g[0].artwork }) : undefined} onclick={() => play(g, 0, g[0].album)} />
+					{/each}
+				</div>
+			</div>
+		{/if}
+	{:else if tube}
 		<TubeShelves shelves={tube} />
 	{:else if T.on && !ui.offline && T.homeTrouble}
 		<p class="s-hint" role="status">YouTube Music’s home did not load: {T.homeTrouble} <button type="button" class="lnk" onclick={() => void T.loadHome(true)}>Try again</button></p>
@@ -105,50 +143,22 @@
 		<p class="empty-line">Add a music folder or import a library to begin.</p>
 		<a class="btn" href="/settings#library">Open Settings</a>
 	</section>
-	{#if tube || L.releases.length || mixes.length || communityHome.shown}<div class="view view-in">{@render made()}{@render fresh()}<HomeCommunity />{@render youtube()}</div>{/if}
+	{#if tube || L.releases.length || mixes.length || communityHome.shown}<div class="view view-in">{@render some(['mixes', 'releases', 'community', 'youtube'])}</div>{/if}
 {:else if quiet}
 	<section class="empty" aria-label="Get started">
 		<p class="empty-line">Play a song and it shows up here.</p>
 		<a class="btn" href="/library?tab=songs">Open your library</a>
 	</section>
-	{#if tube || mixes.length || communityHome.shown}<div class="view view-in">{@render made()}<HomeCommunity />{@render youtube()}</div>{/if}
+	{#if tube || mixes.length || communityHome.shown}<div class="view view-in">{@render some(['mixes', 'community', 'youtube'])}</div>{/if}
 {:else}
+	<!-- Home's sections in this window's order (Home layout: lib/home/layout.svelte.ts), one after another straight in the view -->
 	<div class="view view-in">
-		<HomePins />
-		{@render made()}
-		{#if recent.length}
-			<h2 class="vh2">Recently played</h2>
-			<div class="shelf-w" use:shelf>
-				<div class="shelf">
-					{#each recent as it, i (it.key)}
-						<Card title={it.title} sub={it.artist} artwork={it.artwork} label="Play {it.title} by {it.artist}" song={it} onclick={() => play(recent, i, 'Recently played')} />
-					{/each}
-				</div>
-			</div>
-		{/if}
-		<HomeCommunity />
-		{@render fresh()}
-		{#if L.playlists.length}
-			<h2 class="vh2">Your playlists <a class="vh2-more" href="/library?tab=playlists">Show all</a></h2>
-			<div class="shelf-w" use:shelf>
-				<div class="shelf">
-					{#each L.playlists.slice(0, 8) as p (p.id)}
-						<Card title={p.name} sub={songs(p.items.length)} items={p.items} cover={p.cover} href="/playlist/{p.id}" kept={p.download} pin={pinOf({ kind: 'playlist', id: p.id })} />
-					{/each}
-				</div>
-			</div>
-		{/if}
-		{#if albums.length}
-			<h2 class="vh2">Jump back in</h2>
-			<div class="shelf-w" use:shelf>
-				<div class="shelf">
-					{#each albums as g (g[0].album + g[0].artist)}
-						{@const link = albumLink(g[0])}
-						<Card title={g[0].album ?? ''} sub={g[0].artist} artwork={g[0].artwork} label="Play {g[0].album} by {g[0].artist}" menu={{ item: g[0], extra: { group: g } }} pin={link ? pinOf({ kind: 'album', source: link.sourceId, id: link.id }, { title: g[0].album ?? '', artist: g[0].artist, artwork: g[0].artwork }) : undefined} onclick={() => play(g, 0, g[0].album)} />
-					{/each}
-				</div>
-			</div>
-		{/if}
-		{@render youtube()}
+		{#each sections as key (key)}{@render section(key)}{/each}
+		<EditHome blank={sections.every((k) => k === 'community' && communityHome.on === false)} />
 	</div>
 {/if}
+
+<!-- The sections a Home with little on it has, in the listener's order too. -->
+{#snippet some(keys: HomeSection[])}
+	{#each sections.filter((k) => keys.includes(k)) as key (key)}{@render section(key)}{/each}
+{/snippet}
