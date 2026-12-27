@@ -5,21 +5,22 @@
 	import { onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { player } from '../../../lib/app';
+	import { library, player } from '../../../lib/app';
 	import { artUrl } from '../../../lib/core';
 	import { ageOf, ageText, coverUrls, postFacts, postHeadline } from '../../../lib/community/chart';
 	import { communityHome } from '../../../lib/community/home.svelte';
 	import InlineJoin from '../../../lib/community/InlineJoin.svelte';
-	import { communityState, itemsOf, playPost } from '../../../lib/community/live.svelte';
+	import { communityState, itemsOf, playPost, postPlay } from '../../../lib/community/live.svelte';
 	import PostCover from '../../../lib/community/PostCover.svelte';
 	import CoverGlow from '../../../lib/community/CoverGlow.svelte';
 	import QuietVotes from '../../../lib/community/QuietVotes.svelte';
 	import type { Post } from '../../../lib/community/rules';
 	import type { LibraryItem } from '../../../lib/api';
 	import Icon from '../../../lib/ui/Icon.svelte';
+	import LikeButton from '../../../lib/ui/LikeButton.svelte';
 	import TrackRow from '../../../lib/ui/TrackRow.svelte';
 	import WindowRows from '../../../lib/ui/WindowRows.svelte';
-	import { ui } from '../../../lib/ui/state.svelte';
+	import { L, ui } from '../../../lib/ui/state.svelte';
 
 	const id = $derived(page.params.id ?? '');
 	const open = $derived(communityState.post?.id === id ? communityState.post : null);
@@ -39,10 +40,16 @@
 		return () => communityState.close();
 	});
 
+	/** The post's songs, as they were posted. */
+	const songs = $derived<LibraryItem[]>(open?.status === 'ok' ? itemsOf(open.post) : []);
 	/** The songs as rows show them: covers through the core's picture path. Playing uses the post's own list (itemsOf). */
-	const rows = $derived<LibraryItem[]>(open?.status === 'ok' ? itemsOf(open.post).map((i) => ({ ...i, artwork: i.artwork?.map((a) => ({ ...a, url: artUrl(a.url) ?? a.url })) })) : []);
+	const rows = $derived<LibraryItem[]>(songs.map((i) => ({ ...i, artwork: i.artwork?.map((a) => ({ ...a, url: artUrl(a.url) ?? a.url })) })));
 
 	const play = (p: Post, at = 0) => void playPost(p, at);
+	const playerState = player.state;
+	/** What plays is from this post: its big button pauses it, and goes on. */
+	const onIt = $derived(open?.status === 'ok' && postPlay.of($playerState.current?.qid) === open.post.id);
+	const playing = $derived(onIt && $playerState.playing);
 	function shuffle(p: Post) {
 		player.setShuffle(true);
 		void playPost(p, Math.floor(Math.random() * Math.max(1, rows.length)));
@@ -51,6 +58,24 @@
 		player.enqueue(itemsOf(p), { next: true });
 		ui.toast(`Added ${p.title} to Up next`);
 	};
+	/** The post's songs as a playlist of your own, with its name. */
+	let saving = $state(false);
+	async function saveCopy(p: Post) {
+		if (saving || !songs.length) return;
+		const had = L.playlists.find((l) => l.name.toLowerCase() === p.title.toLowerCase() && songs.every((s) => l.items.some((x) => x.key === s.key)));
+		if (had) return void ui.toast(`“${p.title}” is already in your playlists`);
+		saving = true;
+		try {
+			const made = await library.createPlaylist(p.title);
+			await library.addToPlaylist(made.id, songs);
+			ui.toast(`Saved “${p.title}” to your playlists`);
+			await goto(`/playlist/${made.id}`);
+		} catch {
+			/* said by the shell (the core's own words) */
+		} finally {
+			saving = false;
+		}
+	}
 	// ---- taking your own post down
 	let asking = $state(false);
 	let going = $state(false);
@@ -101,9 +126,14 @@
 				{#if open?.status === 'ok'}
 					{@const p = open.post}
 					<div class="alb-act po-act">
-						<button type="button" class="act-play" aria-label="Play {p.title}" onclick={() => play(p)}><Icon name="play_arrow" /></button>
-						<button type="button" class="act-ib" aria-label="Shuffle {p.title}" title="Shuffle" onclick={() => shuffle(p)}><Icon name="shuffle" /></button>
+						<button type="button" class="act-play" aria-label="{playing ? 'Pause' : 'Play'} {p.title}" onclick={() => (onIt ? player.toggle() : play(p))}><Icon name={playing ? 'pause' : 'play_arrow'} /></button>
+						{#if p.kind !== 'song'}<button type="button" class="act-ib" aria-label="Shuffle {p.title}" title="Shuffle" onclick={() => shuffle(p)}><Icon name="shuffle" /></button>{/if}
 						<button type="button" class="act-ib" aria-label="Add {p.title} to Up next" title="Add to Up next" onclick={() => queue(p)}><Icon name="queue_play_next" /></button>
+						{#if p.kind === 'song'}
+							<LikeButton item={songs[0]} class="act-ib" />
+						{:else}
+							<button type="button" class="btn ghost" disabled={saving || !songs.length} aria-busy={saving} onclick={() => void saveCopy(p)}>Save a copy</button>
+						{/if}
 						<QuietVotes post={p} />
 						{#if p.mine}
 							{#if asking}
