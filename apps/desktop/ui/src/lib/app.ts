@@ -9,7 +9,7 @@ import { loadMixes } from './desktop/mixes.svelte';
 import { hearted } from './desktop/liked-origins';
 import { get, writable, type Readable } from 'svelte/store';
 import * as core from './core';
-import { playlistOrder } from './desktop/playlist-order';
+import { playlistKey, playlistOrder } from './desktop/playlist-order';
 import { Refused, said } from './core';
 import { sessionActive } from './sessions/active';
 import { mergePatch } from './ui/eq/curve';
@@ -886,7 +886,7 @@ function syncPlaylists(rows: core.PlaylistRow[], force: number[] = []): Promise<
 						if (r.follows_checked_ms) p.followsCheckedAt = r.follows_checked_ms;
 					}
 					if (r.rules) p.rules = r.rules;
-					else if (fresh && !r.followed) playlistOrder(p, true);
+					else if (fresh && !r.followed) playlistOrder(playlistKey(p), items, true);
 					if (r.download) p.download = true;
 					if (r.folder) p.folder = r.folder;
 					if (r.external_id) p.external = r.external_id;

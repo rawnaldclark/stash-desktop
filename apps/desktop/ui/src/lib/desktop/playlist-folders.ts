@@ -41,7 +41,9 @@ export function moveTo(p: Pick<Playlist, 'id' | 'name' | 'folder'>, folder: numb
 	);
 }
 
-/** Delete in place, without navigating away from another playlist. Check the scope before acting on a synced list. */
+/** Deletes a playlist from its menu, without leaving another playlist's page, once the listener says so: it can't be undone. The
+ * core is always asked first where it goes from. With Stash on the listener's own files only, the window shows no account
+ * (`ui.accounts`), but a delete there still goes to every device signed in to it. */
 async function deleteFromMenu(p: Playlist, at: At): Promise<void> {
 	async function remove() {
 		if (!L.playlists.some((x) => x.id === p.id && x.createdAt === p.createdAt)) return;
@@ -53,26 +55,21 @@ async function deleteFromMenu(p: Playlist, at: At): Promise<void> {
 			// The shell reports the core's error.
 		}
 	}
-	if (ui.accounts) {
-		const scope = await removal(p.id).catch(() => null);
-		if (!scope) return ui.toast('Could not check sync status. Try again.');
-		if (scope.how === 'notYet') return ui.toast(scope.message);
-		if (scope.how === 'allDevices') {
-			ui.openChoices({
-				...at, label: `Delete ${p.name}?`, title: p.name,
-				choices: [
-					{ icon: 'close', label: 'Keep it', run: () => {} },
-					{ icon: 'delete', label: p.followed ? 'Unfollow on all devices' : 'Delete on all devices', danger: true, run: () => void remove() }
-				]
-			});
-			return;
-		}
-	}
-	await remove();
+	const scope = await removal(p.id).catch(() => null);
+	if (!scope) return ui.toast('Could not check sync status. Try again.');
+	if (scope.how === 'notYet') return ui.toast(scope.message);
+	const everywhere = p.followed ? 'Unfollow on all devices' : 'Delete on all devices';
+	ui.openChoices({
+		...at, label: `Delete ${p.name}?`, title: `Delete ${p.name}?`,
+		choices: [
+			{ icon: 'close', label: 'Keep it', run: () => {} },
+			{ icon: 'delete', label: scope.how === 'allDevices' ? everywhere : 'Delete this playlist', danger: true, run: () => void remove() }
+		]
+	});
 }
 
-/** A playlist's menu: the folder it is in (or none), and a new folder for it. `pin`: with "Pin to Home" first (a right-click's menu;
- * the folder button's menu is only about folders). */
+/** A playlist's menu: the folder it is in (or none), and a new folder for it. `pin`: with "Pin to Home" first and "Delete playlist"
+ * last (a right-click's menu; the folder button's menu is only about folders). */
 export function playlistMenu(p: Playlist, at: At, pin = false): void {
 	const choices: Choice[] = pin ? [...pinChoices({ kind: 'playlist', id: p.id }), ...postChoice({ kind: 'playlist', id: p.id })] : [];
 	choices.push(...L.folders.map((f): Choice => ({ icon: 'folder', label: f.name, checked: p.folder === f.id, run: () => moveTo(p, f.id) })));

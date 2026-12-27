@@ -1,4 +1,4 @@
-import type { Playlist } from '../api';
+import type { LibraryItem, Playlist } from '../api';
 import { LIB_REF } from '../identity';
 
 export const playlistKey = (p: Playlist) => `${p.id}.${p.createdAt}`;
@@ -24,10 +24,11 @@ export function oldestFirst(ids: string[], previous: string[]): number[] {
 	return order;
 }
 
-/** Store only local track IDs, never song metadata. A missing or full store must not prevent library loading. */
-export function playlistOrder(p: Playlist, save = false): number[] {
-	const ids = p.items.map((item) => item.refs?.[LIB_REF] ?? item.key);
-	const key = `stash.playlist.order.${playlistKey(p)}`;
+/** The order of a playlist's songs by when they were added, oldest first, for the playlist `list` names (`playlistKey`).
+ * Store only local track IDs, never song metadata. A missing or full store must not prevent library loading. */
+export function playlistOrder(list: string, songs: LibraryItem[], save = false): number[] {
+	const ids = songs.map((item) => item.refs?.[LIB_REF] ?? item.key);
+	const key = `stash.playlist.order.${list}`;
 	let order: number[] | undefined;
 	try {
 		const saved = localStorage.getItem(key);

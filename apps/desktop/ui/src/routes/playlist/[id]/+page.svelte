@@ -62,14 +62,19 @@
 	const removalSaid = $derived(removalLine(removal, followed));
 
 	const sorts = { manual: 'Playlist order', recent: 'Recently added', oldest: 'Oldest first' };
-	const sortKey = $derived(pl ? `stash.sort.playlist.${playlistKey(pl)}` : '');
+	const listKey = $derived(pl ? playlistKey(pl) : '');
+	const sortKey = $derived(listKey ? `stash.sort.playlist.${listKey}` : '');
 	let sort = $derived(LS.get(sortKey) ?? 'manual');
+	const canSort = $derived(!!pl && !smart && !followed);
+	// The songs, not `pl`: any change in the library (a like, a sync) makes `pl` anew, and its songs only when they changed. The
+	// sorted list stays the same one until then, and so do the songs picked in it.
+	const songsNow = $derived(pl?.items);
 	const positions = $derived.by(() => {
-		if (!pl || smart || followed || (sort !== 'recent' && sort !== 'oldest')) return null;
-		const order = playlistOrder(pl);
+		if (!songsNow || !canSort || (sort !== 'recent' && sort !== 'oldest')) return null;
+		const order = playlistOrder(listKey, songsNow);
 		return sort === 'recent' ? order.reverse() : order;
 	});
-	const items = $derived(positions ? positions.map((i) => pl!.items[i]) : pl?.items ?? []);
+	const items = $derived(positions && songsNow ? positions.map((i) => songsNow[i]) : songsNow ?? []);
 	// Row selection and playback use display positions. Only edits refer to the playlist's saved positions.
 	const original = (i: number) => positions?.[i] ?? i;
 	function rowMenu(places: number[]) {
