@@ -58,9 +58,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { system: Debian 13, image: "debian:13", get: "apt-get update -qq && apt-get install -yqq --no-install-recommends python3 xvfb xauth imagemagick openbox dbus-x11 xdotool tesseract-ocr pulseaudio pulseaudio-utils procps curl file ca-certificates fuse3 libgtk-3-0t64 libegl1 libgles2 libgl1-mesa-dri libgbm1 libwayland-egl1 fonts-dejavu-core" }
-          - { system: Fedora 40, image: "fedora:40", get: "dnf -yq install python3 xorg-x11-server-Xvfb xorg-x11-xauth ImageMagick openbox dbus-x11 xdotool tesseract pulseaudio pulseaudio-utils procps-ng curl file fuse3 gtk3 mesa-libEGL mesa-libgbm mesa-dri-drivers mesa-libGL dejavu-sans-fonts gdb --allowerasing" }
-          - { system: Fedora 43, image: "fedora:43", get: "dnf -yq install python3 xorg-x11-server-Xvfb xorg-x11-xauth ImageMagick openbox dbus-x11 xdotool tesseract pulseaudio pulseaudio-utils procps-ng curl file fuse3 gtk3 mesa-libEGL mesa-libgbm mesa-dri-drivers mesa-libGL dejavu-sans-fonts gdb --allowerasing" }
+          - { system: Debian 13, image: "debian:13", get: "apt-get update -qq && apt-get install -yqq --no-install-recommends python3 xvfb xauth imagemagick openbox dbus-x11 xdotool tesseract-ocr pulseaudio pulseaudio-utils procps curl file ca-certificates fuse3 libgtk-3-0t64 libegl1 libgles2 libgl1-mesa-dri libgbm1 libwayland-egl1 fonts-dejavu-core gnupg libgpg-error0 libgcrypt20" }
+          - { system: Fedora 40, image: "fedora:40", get: "dnf -yq install python3 xorg-x11-server-Xvfb xorg-x11-xauth ImageMagick openbox dbus-x11 xdotool tesseract pulseaudio pulseaudio-utils procps-ng curl file fuse3 gtk3 mesa-libEGL mesa-libgbm mesa-dri-drivers mesa-libGL libglvnd-gles libglvnd-egl dejavu-sans-fonts --allowerasing" }
+          - { system: Fedora 43, image: "fedora:43", get: "dnf -yq install python3 xorg-x11-server-Xvfb xorg-x11-xauth ImageMagick openbox dbus-x11 xdotool tesseract pulseaudio pulseaudio-utils procps-ng curl file fuse3 gtk3 mesa-libEGL mesa-libgbm mesa-dri-drivers mesa-libGL libglvnd-gles libglvnd-egl dejavu-sans-fonts --allowerasing" }
           - { system: Arch, image: "archlinux:latest", get: "pacman -Syu --noconfirm --needed python xorg-server-xvfb xorg-xauth imagemagick openbox dbus xdotool tesseract tesseract-data-eng pulseaudio libpulse procps-ng curl file which fuse3 gtk3 mesa ttf-dejavu" }
     steps:
       - uses: actions/checkout@v4
@@ -75,6 +75,15 @@ jobs:
           APP="$(find "$PWD/new" -name '*.AppImage')"; chmod +x "$APP"; mv "$APP" "$PWD/Stash.AppImage"
           ls -l /dev/fuse || true
           ./Stash.AppImage --appimage-mount > mounted.txt 2>&1 & sleep 5; cat mounted.txt; pkill -f appimage-mount || true
+      - name: Which libraries it leaves to the system, and which of those are not here
+        run: |
+          ( mkdir -p x && cd x && ../Stash.AppImage --appimage-extract > /dev/null )
+          R="$PWD/x/squashfs-root"
+          for f in "$R"/usr/bin/stash-desktop "$R"/usr/lib/*.so* "$R"/usr/lib/stash/libmpv.so.2; do [ -f "$f" ] && LD_LIBRARY_PATH="$R/usr/lib" ldd "$f" 2>/dev/null; done | sort -u > all.txt
+          grep "not found" all.txt || echo "none is missing"
+          echo "from the system: $(grep "=> /" all.txt | grep -v squashfs-root | awk '{print $1}' | sort -u | tr '\n' ' ')"
+          rm -rf x
+        shell: bash
       - name: Use it
         run: |
           cat > go.sh <<'END'
