@@ -4,6 +4,7 @@
 	import { focusNow } from './focus';
 	import { tick } from 'svelte';
 	import Icon from './Icon.svelte';
+	import { Settle } from './settle.svelte';
 	import { ui, type Choice } from './state.svelte';
 
 	let el = $state<HTMLElement>();
@@ -13,10 +14,13 @@
 	let name = $state('');
 
 	const c = $derived(ui.choices);
+	/** A question: not answered by the click that opened it, or by that click's second half. */
+	const settle = new Settle();
 	const first = () => el?.querySelector<HTMLElement>('[role^="menuitem"]')?.focus();
 
 	$effect(() => {
 		if (!c) return;
+		if (c.asks) settle.begin();
 		asking = null;
 		name = '';
 		pos = { x: c.x, y: c.y };
@@ -30,6 +34,7 @@
 			};
 			first();
 		});
+		return () => settle.end();
 	});
 	// Asking for a name makes the menu taller: it stays inside the window.
 	$effect(() => {
@@ -50,6 +55,11 @@
 	function choose(run: () => void) {
 		close();
 		run();
+	}
+	function press(e: MouseEvent, i: number, choice: Choice) {
+		if (c?.asks && !settle.answers(e)) return;
+		if (choice.ask) ask(i, choice);
+		else choose(choice.run ?? (() => {}));
 	}
 	function ask(i: number, choice: Choice) {
 		asking = i;
@@ -90,12 +100,13 @@
 	}
 </script>
 
-<svelte:window onpointerdown={(e) => { if (c && el && !el.contains(e.target as Node)) close(false); }} onresize={() => c && close(false)} />
+<svelte:window onpointerdown={(e) => { if (c && settle.ready && el && !el.contains(e.target as Node)) close(false); }} onresize={() => c && close(false)} />
 
 {#if c}
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-	<div class="menu" role="menu" aria-label={c.label} tabindex="-1" bind:this={el} style="left:{pos.x}px;top:{pos.y}px" onkeydown={onkey}>
+	<div class="menu" role="menu" aria-label={c.label} aria-describedby={c.note ? 'choices-note' : undefined} tabindex="-1" bind:this={el} style="left:{pos.x}px;top:{pos.y}px" onkeydown={onkey}>
 		{#if c.title}<p class="mh">{c.title}</p>{/if}
+		{#if c.note}<p class="mn" id="choices-note">{c.note}</p>{/if}
 		{#each c.choices as choice, i (i)}
 			{#if choice.head}<p class="mh" class:mh-sep={i > 0}>{choice.head}</p>{/if}
 			{#if asking === i && choice.ask}
@@ -104,9 +115,9 @@
 					<button type="submit" disabled={!name.trim()}>{choice.ask.submit}</button>
 				</form>
 			{:else if choice.checked !== undefined}
-				<button type="button" role="menuitemradio" aria-checked={choice.checked} class="mi" class:mi-on={choice.checked} onclick={() => choose(choice.run ?? (() => {}))}><Icon name={choice.checked ? 'check' : choice.icon} /><span>{choice.label}</span></button>
+				<button type="button" role="menuitemradio" aria-checked={choice.checked} class="mi" class:mi-on={choice.checked} onclick={(e) => press(e, i, choice)}><Icon name={choice.checked ? 'check' : choice.icon} /><span>{choice.label}</span></button>
 			{:else}
-				<button type="button" role="menuitem" class="mi" class:mi-danger={choice.danger} onclick={() => (choice.ask ? ask(i, choice) : choose(choice.run ?? (() => {})))}><Icon name={choice.icon} /><span>{choice.label}</span></button>
+				<button type="button" role="menuitem" class="mi" class:mi-danger={choice.danger} class:mi-new={!settle.ready} aria-disabled={settle.ready ? undefined : 'true'} onclick={(e) => press(e, i, choice)}><Icon name={choice.icon} /><span>{choice.label}</span></button>
 			{/if}
 		{/each}
 	</div>

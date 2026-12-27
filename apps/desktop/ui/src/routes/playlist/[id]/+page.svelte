@@ -14,7 +14,8 @@
 	import { untrack } from 'svelte';
 	import { P, type PickList } from '../../../lib/ui/pick.svelte';
 	import { reorder } from '../../../lib/ui/reorder';
-	import { playlistKey, playlistOrder } from '../../../lib/desktop/playlist-order';
+	import { orderLine, playlistKey, playlistOrder } from '../../../lib/desktop/playlist-order';
+	import { Settle } from '../../../lib/ui/settle.svelte';
 	import { L, LS, ui } from '../../../lib/ui/state.svelte';
 	import { Refused, said } from '../../../lib/core';
 	import { songs, totalLength } from '../../../lib/ui/format';
@@ -22,7 +23,7 @@
 	import { folderHref, playlistMenu, under } from '../../../lib/desktop/playlist-folders';
 	import * as acct from '../../../lib/account/account-client';
 	import type { Removal } from '../../../lib/account/account-client';
-	import { removalLine } from '../../../lib/account/words';
+	import { removalLine, removalWait } from '../../../lib/account/words';
 
 	const pl = $derived(L.playlists.find((p) => p.id === page.params.id));
 	/** A followed mix is its owner's (it came in with an imported library): it plays; its songs are not edited here. */
@@ -44,13 +45,18 @@
 	let editing = $state(false);
 	let draft = $state('');
 	let confirmDelete = $state(false);
+	/** "Delete this playlist" shows where the bin was pressed: the second click of a double click isn't the answer. */
+	const settle = new Settle();
+	$effect(() => () => settle.end());
 	/** What the delete does here, asked when the question opens (in a Stash account's space it goes from every device signed
-	 *  in to it, or waits while this computer catches up): null until the core said, or without accounts. */
+	 *  in to it, or waits while this computer catches up): null until the core said. Asked with Stash on the listener's own files
+	 *  only too: no account shows then (`ui.accounts`), and the delete still goes to every device, later. */
 	let removal = $state<Removal | null>(null);
 	async function ask() {
 		removal = null;
 		confirmDelete = true;
-		if (!ui.accounts || !pl) return;
+		settle.begin();
+		if (!pl) return;
 		const asked = pl.id;
 		try {
 			const r = await acct.removal(asked);
@@ -59,7 +65,7 @@
 			/* the core answers the delete itself */
 		}
 	}
-	const removalSaid = $derived(removalLine(removal, followed));
+	const removalSaid = $derived([removalLine(removal, followed), removalWait(removal, ui)].filter(Boolean).join(' '));
 
 	const sorts = { manual: 'Playlist order', recent: 'Recently added', oldest: 'Oldest first' };
 	const listKey = $derived(pl ? playlistKey(pl) : '');
@@ -69,11 +75,12 @@
 	// The songs, not `pl`: any change in the library (a like, a sync) makes `pl` anew, and its songs only when they changed. The
 	// sorted list stays the same one until then, and so do the songs picked in it.
 	const songsNow = $derived(pl?.items);
-	const positions = $derived.by(() => {
+	const sorted = $derived.by(() => {
 		if (!songsNow || !canSort || (sort !== 'recent' && sort !== 'oldest')) return null;
-		const order = playlistOrder(listKey, songsNow);
-		return sort === 'recent' ? order.reverse() : order;
+		const { order, before } = playlistOrder(listKey, songsNow);
+		return { positions: sort === 'recent' ? order.reverse() : order, line: orderLine(sort, before, order.length) };
 	});
+	const positions = $derived(sorted?.positions ?? null);
 	const items = $derived(positions && songsNow ? positions.map((i) => songsNow[i]) : songsNow ?? []);
 	// Row selection and playback use display positions. Only edits refer to the playlist's saved positions.
 	const original = (i: number) => positions?.[i] ?? i;
@@ -85,6 +92,22 @@
 			picks: places.map(original),
 			playlistIndex: places.length === 1 ? original(places[0]) : undefined
 		};
+	}
+
+	/** The playlist's own order can be dragged, so all its rows are drawn. Switched back to from a sorted list, which draws only
+	 *  what shows, a long one comes a part at a time: built in one go, thousands of rows hold the window up for a second or more. */
+	const PART = 100;
+	let drawn = $state(Infinity);
+	$effect(() => {
+		if (drawn === Infinity) return;
+		if (drawn >= items.length) return void (drawn = Infinity);
+		const next = requestAnimationFrame(() => (drawn += PART));
+		return () => cancelAnimationFrame(next);
+	});
+	function sortBy(key: string) {
+		drawn = key === 'manual' && positions ? PART : Infinity;
+		sort = key;
+		LS.set(sortKey, key);
 	}
 
 	const play = (items: LibraryItem[], i = 0) => void player.playItems(items, i, { from: pl?.name });
@@ -189,7 +212,7 @@
 			<button type="button" class="act-ib" aria-label="Save as a playlist file" title="Save as a playlist file (.m3u8)" onclick={() => void savePlaylistFile(pl.id)}><Icon name="ios_share" /></button>
 			{#if canPost()}<button type="button" class="act-ib" aria-label="Post {pl.name} to Community" title="Post to Community" aria-haspopup="dialog" onclick={() => void composer.post({ kind: 'playlist', id: pl.id })}><Icon name="groups" /></button>{/if}
 			{#if confirmDelete}
-				<button type="button" class="btn danger" disabled={removal?.how === 'notYet'} onclick={remove}>Delete this playlist</button>
+				<button type="button" class="btn danger" disabled={!settle.ready || removal?.how === 'notYet'} onclick={(e) => settle.answers(e) && void remove()}>Delete this playlist</button>
 				<button type="button" class="btn ghost" onclick={() => (confirmDelete = false)}>Keep it</button>
 				{#if removalSaid}<span class="del-where" role={removal?.how === 'notYet' ? 'status' : undefined}>{removalSaid}</span>{/if}
 			{:else}
@@ -197,11 +220,12 @@
 			{/if}
 		</div>
 		{#if !followed && !smart && items.length > 1}
-			<div class="lib-sort" role="group" aria-label="Sort songs in playlist" title="For existing songs, addition order starts with the first order seen on this computer.">
+			<div class="lib-sort" role="group" aria-label="Sort songs in playlist">
 				{#each Object.entries(sorts) as [key, label] (key)}
-					<button type="button" class="chip" class:on={sort === key} aria-pressed={sort === key} onclick={() => { sort = key; LS.set(sortKey, key); }}>{label}</button>
+					<button type="button" class="chip" class:on={sort === key} aria-pressed={sort === key} onclick={() => sortBy(key)}>{label}</button>
 				{/each}
 			</div>
+			{#if sorted?.line}<p class="srt-line">{sorted.line}</p>{/if}
 		{/if}
 		{#if pl.items.length}
 			{#if followed || smart}
@@ -212,10 +236,18 @@
 						{/snippet}
 					</WindowRows>
 				</div>
+			{:else if positions}
+				<div class="trk-list">
+					<WindowRows {items} key={(it, i) => it.key + i}>
+						{#snippet row(it, i)}
+							<TrackRow item={it} num={i + 1} album {pick} at={i} onplay={() => play(items, i)} extra={rowMenu([i])} />
+						{/snippet}
+					</WindowRows>
+				</div>
 			{:else}
-				<div class="trk-list" use:reorder={{ row: '.trk-row', handle: '.rd-h', onmove: (a, b) => void library.moveInPlaylist(pl.id, a, b) }}>
-					{#each items as it, i (it.key + i)}
-						<TrackRow item={it} num={i + 1} album handle={!positions} {pick} at={i} onplay={() => play(items, i)} extra={rowMenu([i])} />
+				<div class="trk-list" style:min-height={drawn < items.length ? `${items.length * 56}px` : undefined} use:reorder={{ row: '.trk-row', handle: '.rd-h', onmove: (a, b) => void library.moveInPlaylist(pl.id, a, b) }}>
+					{#each drawn < items.length ? items.slice(0, drawn) : items as it, i (it.key + i)}
+						<TrackRow item={it} num={i + 1} album handle {pick} at={i} onplay={() => play(items, i)} extra={rowMenu([i])} />
 					{/each}
 				</div>
 			{/if}
@@ -235,6 +267,8 @@
 
 <style>
 	.lib-sort { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+	/* what a sorted list says about songs with no known date */
+	.srt-line { max-width: 68ch; margin: 0 0 12px; color: var(--wp-text-2); font: 400 13px/1.45 var(--font-body); }
 	/* the picture can be changed by choosing it: a pencil shows on hover or focus (and always on touch) */
 	.cov-pick { cursor: pointer; }
 	.cov-hint { position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; color: #fff; background: rgb(0 0 0 / .55); opacity: 0; transition: opacity var(--dur-short); }

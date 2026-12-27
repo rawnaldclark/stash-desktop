@@ -6,6 +6,7 @@ import { importPlaylistFile } from './playlist-files';
 import { goto } from '$app/navigation';
 import { page } from '$app/state';
 import { removal } from '../account/account-client';
+import { removalLine, removalWait } from '../account/words';
 import { library } from '../app';
 import type { Playlist, PlaylistFolder } from '../api';
 import { L, ui, type Choice } from '../ui/state.svelte';
@@ -59,8 +60,9 @@ async function deleteFromMenu(p: Playlist, at: At): Promise<void> {
 	if (!scope) return ui.toast('Could not check sync status. Try again.');
 	if (scope.how === 'notYet') return ui.toast(scope.message);
 	const everywhere = p.followed ? 'Unfollow on all devices' : 'Delete on all devices';
+	const said = [removalLine(scope, !!p.followed), removalWait(scope, ui)].filter(Boolean).join(' ');
 	ui.openChoices({
-		...at, label: `Delete ${p.name}?`, title: `Delete ${p.name}?`,
+		...at, label: `Delete ${p.name}?`, title: `Delete ${p.name}?`, note: said || undefined, asks: true,
 		choices: [
 			{ icon: 'close', label: 'Keep it', run: () => {} },
 			{ icon: 'delete', label: scope.how === 'allDevices' ? everywhere : 'Delete this playlist', danger: true, run: () => void remove() }

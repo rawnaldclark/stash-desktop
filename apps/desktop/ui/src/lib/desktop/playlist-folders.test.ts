@@ -9,7 +9,7 @@ const h = vi.hoisted(() => ({
 	deletePlaylist: vi.fn(async (_id: string) => {}),
 	page: { url: { pathname: '/library' } },
 	L: { playlists: [] as unknown[], folders: [] as unknown[] },
-	ui: { accounts: true, toast: vi.fn(), openChoices: vi.fn() }
+	ui: { accounts: true, offline: false, local: false, toast: vi.fn(), openChoices: vi.fn() }
 }));
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
 vi.mock('$app/state', () => ({ page: h.page }));
@@ -42,13 +42,15 @@ async function chooseDelete(p: Playlist, how: Removal | Error) {
 describe('deleting a playlist from its menu', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		h.ui.accounts = true;
+		Object.assign(h.ui, { accounts: true, offline: false, local: false });
 		h.page.url.pathname = '/library';
 	});
 
 	it('asks first about a playlist that is only on this computer, and keeps it unless told to delete it', async () => {
 		await chooseDelete(list(), { how: 'here' });
 		expect(menu().title).toBe('Delete Road trip?');
+		expect(menu().asks).toBe(true); // a double click on Delete playlist doesn't answer it
+		expect(menu().note).toBeUndefined();
 		expect(menu().choices.map((c) => c.label)).toEqual(['Keep it', 'Delete this playlist']);
 		entry('Keep it').run!();
 		expect(h.deletePlaylist).not.toHaveBeenCalled();
@@ -59,9 +61,10 @@ describe('deleting a playlist from its menu', () => {
 	});
 
 	it('says that it goes from every device, also while the window shows no account (My own music files)', async () => {
-		h.ui.accounts = false;
+		Object.assign(h.ui, { accounts: false, offline: true, local: true });
 		await chooseDelete(list(), { how: 'allDevices', send: true });
 		expect(menu().choices.map((c) => c.label)).toEqual(['Keep it', 'Delete on all devices']);
+		expect(menu().note).toBe('Deletes it on every device signed in to your Stash. Stash is set to My own music files, so your other devices keep it until you change that.');
 		expect(h.deletePlaylist).not.toHaveBeenCalled();
 		vi.clearAllMocks();
 		await chooseDelete(list({ followed: true }), { how: 'allDevices', send: true });

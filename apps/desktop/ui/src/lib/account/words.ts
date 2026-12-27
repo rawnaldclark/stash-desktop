@@ -88,6 +88,12 @@ export function removalLine(r: Removal | null, followed: boolean): string | null
 	if (r.how === 'notYet') return 'Your Stash is still catching up on this computer. Try again in a moment.';
 	return followed ? 'Stops following it on every device signed in to your Stash.' : 'Deletes it on every device signed in to your Stash.';
 }
+/** What it adds while Stash can't tell the other devices: they hear of it later. `local`: Stash is set to the listener's own files
+ * only (Settings › How Stash runs), which is offline for good. null: nothing to add. */
+export function removalWait(r: Removal | null, o: { offline: boolean; local: boolean }): string | null {
+	if (r?.how !== 'allDevices' || !r.send || !o.offline) return null;
+	return o.local ? 'Stash is set to My own music files, so your other devices keep it until you change that.' : 'Stash is offline, so your other devices keep it until it’s back online.';
+}
 
 /** History: the device a play came from, as its row says it ("on Studio Laptop"). A computer's own name starts "Stash on …",
  *  which would read "on Stash on …". */
