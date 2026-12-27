@@ -9,7 +9,7 @@ Installers for Windows, macOS and Linux are on the [Releases](https://github.com
 Download the file for your computer from the newest release. Stash isn't signed with Microsoft or Apple yet, so both ask you once before they open it.
 
 - **Windows 10 or 11:** run `Stash_<version>_x64-setup.exe`. When Windows shows "Windows protected your PC", choose **More info**, then **Run anyway**. It installs for your user only and asks for no administrator rights.
-- **macOS 15 or newer, on a Mac with an M1 or newer:** open `Stash_<version>_aarch64.dmg` and drag Stash to Applications. The first time you open it, macOS says it can't check it: click **Done**, then **Open Anyway** in System Settings › Privacy & Security.
+- **macOS 15 or newer, on a Mac with an M1 or newer:** open `Stash_<version>_aarch64.dmg` and drag Stash to Applications. The first time you open it, macOS says it can't check it: click **Done**, then **Open Anyway** in System Settings › Privacy & Security. After an update, macOS also asks for your login password before Stash opens, so the new version can read the sign-ins the old one kept: type it and click **Always Allow**.
 - **Ubuntu 24.04, and systems built on it such as Linux Mint 22 (64-bit Intel or AMD):** `sudo apt install ./Stash_<version>_amd64.deb`.
 - **Other Linux systems as new as Ubuntu 24.04 (64-bit Intel or AMD), such as Debian 13, Fedora 43 or Arch:** allow `Stash_<version>_amd64.AppImage` to run, then open it. It brings its own audio engine along; the `.deb` would play with your system's there. Ubuntu 22.04, Linux Mint 21 and Debian 12 are too old for it. If the window stays white, as it did on Fedora 40, start it from a terminal with `WEBKIT_DISABLE_DMABUF_RENDERER=1` in front.
 
