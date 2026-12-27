@@ -2,9 +2,9 @@
 
 A desktop music client for Windows, macOS and Linux, from the people who make [Stash](https://github.com/rawnaldclark/Stash) for Android.
 
-**Status: beta.** Installers for Windows, macOS and Linux are on the [Releases](https://github.com/rawnaldclark/stash-desktop/releases) page.
+Installers for Windows, macOS and Linux are on the [Releases](https://github.com/rawnaldclark/stash-desktop/releases) page.
 
-## Install the beta
+## Install
 
 Download the file for your computer from the newest release. Stash isn't signed with Microsoft or Apple yet, so both ask you once before they open it.
 
@@ -15,13 +15,13 @@ Download the file for your computer from the newest release. Stash isn't signed 
 
 Open Stash, and add a music folder in Settings › Library, or bring your library over from the phone or the web player.
 
-Your library is one file: `%LOCALAPPDATA%\Stash\library.db` on Windows, `~/Library/Application Support/Stash/library.db` on a Mac, `~/.local/share/Stash/library.db` on Linux. Uninstalling leaves it where it is. This is a beta: keep a copy of anything you can't replace.
+Your library is one file: `%LOCALAPPDATA%\Stash\library.db` on Windows, `~/Library/Application Support/Stash/library.db` on a Mac, `~/.local/share/Stash/library.db` on Linux. Uninstalling leaves it where it is. Keep a copy of anything you can't replace.
 
-What to expect from a beta:
+What to expect:
 
 - It has been used daily on one Windows 10 computer. Other sound cards, screens and very large libraries are where it is most likely to surprise. The Mac and Linux versions are new.
 - Apart from YouTube Music, every source is an add-on you add yourself in Settings › Sources.
-- There is no auto-update yet: a new beta is a new download.
+- There is no auto-update yet: a new version is a new download.
 - Report anything wrong in [Issues](https://github.com/rawnaldclark/stash-desktop/issues), with what you did and what you saw.
 
 Every installer carries a build of [mpv](https://mpv.io)'s `libmpv` (GPL), which does the playing; on Windows it is the exact build `scripts/fetch-mpv.ps1` pins. Stash itself is GPL-3.0-or-later.
@@ -113,7 +113,7 @@ Outputs: `target/release/bundle/macos/Stash.app` and `target/release/bundle/dmg/
 
 **Library, Stash Account, sync.** Unchanged. Your library file (`STASH_DB`, else `~/Library/Application Support/Stash/library.db`; the Windows `%LOCALAPPDATA%\Stash\library.db` equivalent), Stash Account (`STASH_ACCOUNTS=1` at build or run time), sync, secrets (owner-only file, not DPAPI off Windows), library export/import, `stashd import`, and `stashd serve` behave as on Windows. One macOS difference: **USB-MTP phone transfer (`stash-core/src/phone.rs`, Windows Portable Devices) is Windows-only**, so the first page and Settings › Library leave it out here; use **Stash Account sync**, **library export/import**, or `stashd import` to bring your phone library over. 
 
-**Gatekeeper.** A locally built, ad-hoc-signed app runs on this Mac with no extra step. NOTE: `macOS.hardenedRuntime` is **false** because Homebrew `libmpv` uses **LuaJIT** built-ins; hardened runtime + code signing causes `CODESIGNING / Invalid Page` kills (`*/stats`/`load_builtin`). Ad-hoc + no hardened runtime needs no Gatekeeper step locally. The `.dmg` is not notarized; on another Mac, open it as described under Install the beta, or run `xattr -dr com.apple.quarantine Stash.app`. Notarization additionally requires a Developer ID + `hardenedRuntime=true`, which conflicts with Homebrew libmpv/LuaJIT unless unsigned-executable-memory is also allowed and libmpv is bundled — not verified here.
+**Gatekeeper.** A locally built, ad-hoc-signed app runs on this Mac with no extra step. NOTE: `macOS.hardenedRuntime` is **false** because Homebrew `libmpv` uses **LuaJIT** built-ins; hardened runtime + code signing causes `CODESIGNING / Invalid Page` kills (`*/stats`/`load_builtin`). Ad-hoc + no hardened runtime needs no Gatekeeper step locally. The `.dmg` is not notarized; on another Mac, open it as described under Install, or run `xattr -dr com.apple.quarantine Stash.app`. Notarization additionally requires a Developer ID + `hardenedRuntime=true`, which conflicts with Homebrew libmpv/LuaJIT unless unsigned-executable-memory is also allowed and libmpv is bundled — not verified here.
 
 ## Linux (x86_64)
 
