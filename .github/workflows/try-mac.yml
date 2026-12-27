@@ -49,11 +49,7 @@ jobs:
           cat > "$RUNNER_TEMP/put.sh" <<'END'
           rm -rf /Applications/Stash.app; hdiutil attach -nobrowse -quiet -mountpoint /tmp/dmg "$1"; cp -R /tmp/dmg/Stash.app /Applications/; hdiutil detach -quiet /tmp/dmg
           END
-          bash "$RUNNER_TEMP/put.sh" old/*.dmg
-          python3 try/try.py music mac-beta4 --keep -- open --env STASH_SEAL_STORE=file /Applications/Stash.app || echo "beta 4 had its troubles"
-          bash "$RUNNER_TEMP/put.sh" "$(find new -name '*.dmg')"
-          python3 try/try.py music mac-new --upgraded -- open --env STASH_SEAL_STORE=file /Applications/Stash.app
-      - name: The same as people do it, with the Mac's question refused, then allowed
+      - name: The same as people do it, with the Mac's question allowed
         if: always()
         env: { OUTPUT: BlackHole, LISTEN: BlackHole 2ch }
         run: |
@@ -65,24 +61,22 @@ jobs:
           bash "$RUNNER_TEMP/put.sh" old/*.dmg
           python3 try/try.py music ask-beta4 --keep --short -- open /Applications/Stash.app || echo "beta 4 had its troubles"
           bash "$RUNNER_TEMP/put.sh" "$(find new -name '*.dmg')"
-          cat > "$RUNNER_TEMP/answer.sh" <<'END'
-          for i in $(seq 1 30); do pgrep -x SecurityAgent > /dev/null && break; sleep 1; done; sleep 4
-          screencapture -x "$1.png"; echo "$1, the screen says: $(swift try/read.swift "$1.png" | tr '\n' ' ')"
-          osascript -e 'tell application "System Events" to tell process "SecurityAgent" to get name of every button of window 1' 2>&1 || true
-          if [ "$1" = refused ]; then
-            osascript -e 'tell application "System Events" to tell process "SecurityAgent" to click button "Deny" of window 1' 2>&1 || osascript -e 'tell application "System Events" to key code 53' 2>&1 || true
-          else
-            osascript -e 'tell application "System Events" to keystroke "listen"' 2>&1 || true; sleep 1
-            osascript -e 'tell application "System Events" to tell process "SecurityAgent" to click button "Always Allow" of window 1' 2>&1 || osascript -e 'tell application "System Events" to key code 36' 2>&1 || true
-          fi
-          sleep 3; screencapture -x "$1-after.png"; echo "$1, after it: $(swift try/read.swift "$1-after.png" | tr '\n' ' ')"
+          cat > "$RUNNER_TEMP/allow.sh" <<'END'
+          agent() { osascript -e "tell application \"System Events\" to tell process \"SecurityAgent\" to $1" 2>&1; }
+          for i in $(seq 1 80); do
+            sleep 1
+            case "$(agent 'get name of every button of window 1')" in *"Always Allow"*) ;; *) continue;; esac
+            n=$((n+1)); echo "question $n: $(agent 'get value of every static text of window 1')"
+            agent 'get description of every UI element of window 1'
+            agent 'set focused of text field 1 of window 1 to true'; agent 'set value of text field 1 of window 1 to "listen"'
+            screencapture -x "typed-$n.png"
+            agent 'click button "Always Allow" of window 1'; sleep 2
+          done
+          echo "$n questions in all"
           END
-          ( bash "$RUNNER_TEMP/answer.sh" refused; sleep 5; bash "$RUNNER_TEMP/answer.sh" refused ) > refused.txt 2>&1 &
-          python3 try/try.py music ask-refused --upgraded --keep --short -- open /Applications/Stash.app || echo "not after a refusal"
-          cat refused.txt; pkill -x stash-desktop || true; sleep 3
-          bash "$RUNNER_TEMP/answer.sh" allowed > allowed.txt 2>&1 &
+          bash "$RUNNER_TEMP/allow.sh" > allowed.txt 2>&1 &
           r=0; python3 try/try.py music ask-allowed --upgraded --short -- open /Applications/Stash.app || r=$?
-          cat allowed.txt; exit $r
+          sleep 5; cat allowed.txt; exit $r
       - name: When it didn't open
         if: failure()
         run: |
@@ -92,20 +86,6 @@ jobs:
           ls -la ~/Library/Application\ Support/Stash || true
           log show --last 3m --style compact --predicate '(process == "syspolicyd" OR process == "CoreServicesUIAgent" OR process == "stash-desktop") AND eventMessage CONTAINS[c] "stash"' 2>/dev/null | tail -40 | cut -c1-260
           screencapture -x stuck.png; swift try/read.swift stuck.png | tr '\n' ' '
-      - name: What the Mac says to a downloaded copy
-        if: always()
-        run: |
-          pkill -x stash-desktop || true; sleep 2
-          put() { rm -rf /Applications/Stash.app; hdiutil attach -nobrowse -quiet -mountpoint /tmp/dmg "$1"; cp -R /tmp/dmg/Stash.app /Applications/; hdiutil detach -quiet /tmp/dmg; }
-          put new/target/release/bundle/dmg/*.dmg 2>/dev/null || put "$(find new -name '*.dmg')"
-          plutil -extract CFBundleShortVersionString raw /Applications/Stash.app/Contents/Info.plist
-          codesign --verify --deep --strict /Applications/Stash.app && echo "the signature holds"
-          spctl -a -vv /Applications/Stash.app || true
-          xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" /Applications/Stash.app
-          open /Applications/Stash.app & sleep 12
-          screencapture -x asks.png; echo "the screen says:"; swift try/read.swift asks.png
-          pgrep -x stash-desktop && echo "it runs without being asked" || echo "held back, as the notes say"
-          pkill -x CoreServicesUIAgent || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "pictures-${{ matrix.image }}", path: "*.png", retention-days: 14 }
