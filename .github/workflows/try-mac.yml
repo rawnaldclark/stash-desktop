@@ -34,18 +34,6 @@ jobs:
         with: { name: music, path: music, run-id: "${{ env.MUSIC }}", github-token: "${{ github.token }}" }
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: gh release download "$OLD" --pattern '*.dmg' --dir old; sw_vers; system_profiler SPAudioDataType
-      - name: What the Mac says to a downloaded copy
-        run: |
-          put() { rm -rf /Applications/Stash.app; hdiutil attach -nobrowse -quiet -mountpoint /tmp/dmg "$1"; cp -R /tmp/dmg/Stash.app /Applications/; hdiutil detach -quiet /tmp/dmg; }
-          put new/target/release/bundle/dmg/*.dmg 2>/dev/null || put "$(find new -name '*.dmg')"
-          plutil -extract CFBundleShortVersionString raw /Applications/Stash.app/Contents/Info.plist
-          codesign --verify --deep --strict /Applications/Stash.app && echo "the signature holds"
-          spctl -a -vv /Applications/Stash.app || true
-          xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" /Applications/Stash.app
-          open /Applications/Stash.app & sleep 12
-          screencapture -x asks.png; echo "the screen says:"; swift try/read.swift asks.png
-          pgrep -x stash-desktop && echo "it runs without being asked" || echo "held back, as the notes say"
-          pkill -x CoreServicesUIAgent || true
       - name: Something to listen to (a sound output of the test's own)
         continue-on-error: true
         timeout-minutes: 6
@@ -62,6 +50,29 @@ jobs:
           python3 try/try.py music mac-beta4 --keep -- open /Applications/Stash.app || echo "beta 4 had its troubles"
           put "$(find new -name '*.dmg')"
           python3 try/try.py music mac-new --upgraded -- open /Applications/Stash.app
+      - name: When it didn't open
+        if: failure()
+        run: |
+          ps -axo pid,ppid,stat,etime,command | grep -i '[s]tash' || echo "no Stash runs"
+          for p in $(pgrep -x stash-desktop); do lsof -nP -a -p $p -iTCP; sample $p 2 -mayDie 2>/dev/null | sed -n '/Call graph/,/Total number/p' | head -40; done
+          ls -lt ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports 2>/dev/null | head
+          ls -la ~/Library/Application\ Support/Stash || true
+          log show --last 3m --style compact --predicate '(process == "syspolicyd" OR process == "CoreServicesUIAgent" OR process == "stash-desktop") AND eventMessage CONTAINS[c] "stash"' 2>/dev/null | tail -40 | cut -c1-260
+          screencapture -x stuck.png; swift try/read.swift stuck.png | tr '\n' ' '
+      - name: What the Mac says to a downloaded copy
+        if: always()
+        run: |
+          pkill -x stash-desktop || true; sleep 2
+          put() { rm -rf /Applications/Stash.app; hdiutil attach -nobrowse -quiet -mountpoint /tmp/dmg "$1"; cp -R /tmp/dmg/Stash.app /Applications/; hdiutil detach -quiet /tmp/dmg; }
+          put new/target/release/bundle/dmg/*.dmg 2>/dev/null || put "$(find new -name '*.dmg')"
+          plutil -extract CFBundleShortVersionString raw /Applications/Stash.app/Contents/Info.plist
+          codesign --verify --deep --strict /Applications/Stash.app && echo "the signature holds"
+          spctl -a -vv /Applications/Stash.app || true
+          xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" /Applications/Stash.app
+          open /Applications/Stash.app & sleep 12
+          screencapture -x asks.png; echo "the screen says:"; swift try/read.swift asks.png
+          pgrep -x stash-desktop && echo "it runs without being asked" || echo "held back, as the notes say"
+          pkill -x CoreServicesUIAgent || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "pictures-${{ matrix.image }}", path: "*.png", retention-days: 14 }
