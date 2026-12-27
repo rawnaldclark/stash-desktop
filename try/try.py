@@ -300,12 +300,15 @@ def main():
         ok("the equalizer is in the way of the sound", bool((s.get("signal") or {}).get("equalized")) and s["status"] == "playing", (s.get("signal") or {}).get("equalized"))
         api("player/eq", {"on": False, "bass": 0, "treble": 0})
         # The end of one song into the next one, without a stop.
-        two = list(ids.values())[:2]
-        api("player/play", {"ids": two})
-        until(lambda: api("player")["status"] == "playing")
-        api("player/seek", {"seconds": api("player")["duration_ms"] / 1000 - 3})
-        on = until(lambda: (lambda s: s["index"] == 1 and s["status"] == "playing" and s)(api("player")), 12)
-        ok("the next song follows by itself", bool(on))
+        two, names = list(ids.values())[:2], list(ids)[:2]
+        for n in range(4):
+            api("player/play", {"ids": two})
+            # The first of the two itself, not the song before it that is still playing out.
+            until(lambda: (lambda s: s["status"] == "playing" and (s["track"] or {}).get("title") == names[0] and 200 < s["position_ms"] < 5000)(api("player")))
+            api("player/seek", {"seconds": api("player")["duration_ms"] / 1000 - 3})
+            on = until(lambda: (lambda s: s["index"] == 1 and s["status"] == "playing" and s)(api("player")), 12)
+            s = api("player")
+            ok(f"the next song follows by itself ({n + 1})", bool(on), "" if on else f"{s['status']} {(s['track'] or {}).get('title')} at {s['position_ms']} of {s['duration_ms']}, {s.get('error')}")
         saw(f"{name}-playing", (api("player")["track"] or {}).get("title", "?").split()[0], "Home")
 
     if "--upgraded" not in flags:
