@@ -68,7 +68,7 @@ def listening(pid):
     return [int(p) for p in out.split() if p.isdigit()]
 
 
-port = None
+port = started = None
 
 
 def api(path, body=None, method=None, timeout=60):
@@ -86,7 +86,8 @@ def opened(cmd, log):
     global port
     began = time.time()
     kw = {"creationflags": 0x00000008} if WIN else {"start_new_session": True}
-    subprocess.Popen(cmd, stdout=open(log, "a"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **kw)
+    global started
+    started = subprocess.Popen(cmd, stdout=open(log, "a"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **kw)
     while time.time() - began < 90:
         for pid in pids():
             for p in listening(pid):
@@ -349,4 +350,11 @@ def main():
     sys.exit(1 if bad else 0)
 
 
-main()
+try:
+    main()
+except (OSError, KeyError, TypeError) as e:
+    # Most likely it is gone: what it said last, and how it ended.
+    print(f"NOT SO  it goes on running ({type(e).__name__}: {e}); running now: {pids()}; it ended with {started and started.poll()}")
+    log = f"{sys.argv[2]}.log"
+    print("---- what it printed\n" + "\n".join(l[:300] for l in open(log, errors="replace").read().splitlines()[-40:]))
+    sys.exit(1)

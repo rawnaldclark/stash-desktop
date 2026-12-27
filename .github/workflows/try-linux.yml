@@ -58,10 +58,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { system: Debian 13, image: "debian:13", get: "apt-get update -qq && apt-get install -yqq --no-install-recommends python3 xvfb xauth imagemagick openbox dbus-x11 xdotool tesseract-ocr pulseaudio pulseaudio-utils procps curl file ca-certificates" }
-          - { system: Fedora 40, image: "fedora:40", get: "dnf -yq install python3 xorg-x11-server-Xvfb xorg-x11-xauth ImageMagick openbox dbus-x11 xdotool tesseract pulseaudio pulseaudio-utils procps-ng curl file --allowerasing" }
-          - { system: Fedora 43, image: "fedora:43", get: "dnf -yq install python3 xorg-x11-server-Xvfb xorg-x11-xauth ImageMagick openbox dbus-x11 xdotool tesseract pulseaudio pulseaudio-utils procps-ng curl file --allowerasing" }
-          - { system: Arch, image: "archlinux:latest", get: "pacman -Syu --noconfirm --needed python xorg-server-xvfb xorg-xauth imagemagick openbox dbus xdotool tesseract tesseract-data-eng pulseaudio libpulse procps-ng curl file which" }
+          - { system: Debian 13, image: "debian:13", get: "apt-get update -qq && apt-get install -yqq --no-install-recommends python3 xvfb xauth imagemagick openbox dbus-x11 xdotool tesseract-ocr pulseaudio pulseaudio-utils procps curl file ca-certificates fuse3 libgtk-3-0t64 libegl1 libgles2 libgl1-mesa-dri libgbm1 libwayland-egl1 fonts-dejavu-core" }
+          - { system: Fedora 40, image: "fedora:40", get: "dnf -yq install python3 xorg-x11-server-Xvfb xorg-x11-xauth ImageMagick openbox dbus-x11 xdotool tesseract pulseaudio pulseaudio-utils procps-ng curl file fuse3 gtk3 mesa-libEGL mesa-libgbm mesa-dri-drivers mesa-libGL dejavu-sans-fonts gdb --allowerasing" }
+          - { system: Fedora 43, image: "fedora:43", get: "dnf -yq install python3 xorg-x11-server-Xvfb xorg-x11-xauth ImageMagick openbox dbus-x11 xdotool tesseract pulseaudio pulseaudio-utils procps-ng curl file fuse3 gtk3 mesa-libEGL mesa-libgbm mesa-dri-drivers mesa-libGL dejavu-sans-fonts gdb --allowerasing" }
+          - { system: Arch, image: "archlinux:latest", get: "pacman -Syu --noconfirm --needed python xorg-server-xvfb xorg-xauth imagemagick openbox dbus xdotool tesseract tesseract-data-eng pulseaudio libpulse procps-ng curl file which fuse3 gtk3 mesa ttf-dejavu" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
