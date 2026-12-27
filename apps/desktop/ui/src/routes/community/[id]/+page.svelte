@@ -20,6 +20,7 @@
 	import LikeButton from '../../../lib/ui/LikeButton.svelte';
 	import TrackRow from '../../../lib/ui/TrackRow.svelte';
 	import WindowRows from '../../../lib/ui/WindowRows.svelte';
+	import { Settle } from '../../../lib/ui/settle.svelte';
 	import { L, ui } from '../../../lib/ui/state.svelte';
 
 	const id = $derived(page.params.id ?? '');
@@ -79,6 +80,13 @@
 	// ---- taking your own post down
 	let asking = $state(false);
 	let going = $state(false);
+	/** "Take down" shows where the bin was pressed: the second click of a double click isn't the answer. */
+	const settle = new Settle();
+	$effect(() => () => settle.end());
+	function ask() {
+		asking = true;
+		settle.begin();
+	}
 	$effect(() => {
 		void id;
 		asking = false;
@@ -137,11 +145,11 @@
 						<QuietVotes post={p} />
 						{#if p.mine}
 							{#if asking}
-								<button type="button" class="btn danger" disabled={going} aria-busy={going} aria-describedby="cm-td" onclick={() => void takeDown(p)}>Take down</button>
+								<button type="button" class="btn danger" disabled={going || !settle.ready} aria-busy={going} aria-describedby="cm-td" onclick={(e) => settle.answers(e) && void takeDown(p)}>Take down</button>
 								<button type="button" class="btn ghost" disabled={going} onclick={() => (asking = false)}>Cancel</button>
 								<span class="cm-td" id="cm-td" role="status">Take down this post? It leaves Community for everyone.{countsToday(p) ? ' It still counts toward today’s three posts.' : ''}</span>
 							{:else}
-								<button type="button" class="act-ib" aria-label="Take down my post" title="Take down my post" onclick={() => (asking = true)}><Icon name="delete" /></button>
+								<button type="button" class="act-ib" aria-label="Take down my post" title="Take down my post" onclick={ask}><Icon name="delete" /></button>
 							{/if}
 						{/if}
 					</div>
