@@ -14,7 +14,8 @@
 	import { untrack } from 'svelte';
 	import { P, type PickList } from '../../../lib/ui/pick.svelte';
 	import { reorder } from '../../../lib/ui/reorder';
-	import { L, ui } from '../../../lib/ui/state.svelte';
+	import { playlistKey, playlistOrder } from '../../../lib/desktop/playlist-order';
+	import { L, LS, ui } from '../../../lib/ui/state.svelte';
 	import { Refused, said } from '../../../lib/core';
 	import { songs, totalLength } from '../../../lib/ui/format';
 	import { describe } from '../../../lib/desktop/smart';
@@ -60,6 +61,27 @@
 	}
 	const removalSaid = $derived(removalLine(removal, followed));
 
+	const sorts = { manual: 'Playlist order', recent: 'Recently added', oldest: 'Oldest first' };
+	const sortKey = $derived(pl ? `stash.sort.playlist.${playlistKey(pl)}` : '');
+	let sort = $derived(LS.get(sortKey) ?? 'manual');
+	const positions = $derived.by(() => {
+		if (!pl || smart || followed || (sort !== 'recent' && sort !== 'oldest')) return null;
+		const order = playlistOrder(pl);
+		return sort === 'recent' ? order.reverse() : order;
+	});
+	const items = $derived(positions ? positions.map((i) => pl!.items[i]) : pl?.items ?? []);
+	// Row selection and playback use display positions. Only edits refer to the playlist's saved positions.
+	const original = (i: number) => positions?.[i] ?? i;
+	function rowMenu(places: number[]) {
+		if (!pl || followed || smart) return {};
+		return {
+			playlistId: pl.id,
+			playlistLength: positions ? undefined : items.length,
+			picks: places.map(original),
+			playlistIndex: places.length === 1 ? original(places[0]) : undefined
+		};
+	}
+
 	const play = (items: LibraryItem[], i = 0) => void player.playItems(items, i, { from: pl?.name });
 
 	/** Songs picked in the playlist; the listener's own can then be taken out of it together. */
@@ -68,18 +90,16 @@
 			return `playlist:${pl?.id ?? ''}`;
 		},
 		count: () => pl?.items.length ?? 0,
-		between: (a, b) => (pl?.items ?? []).slice(a, b + 1),
+		between: (a, b) => items.slice(a, b + 1),
 		get from() {
 			return pl?.name;
 		},
-		extra: (places) =>
-			pl && !followed && !smart ? { playlistId: pl.id, playlistLength: pl.items.length, ...(places.length === 1 ? { playlistIndex: places[0] } : {}) } : {}
+		extra: rowMenu
 	};
 	// The playlist's songs changed (one added, taken out, moved): the places did too, and the picks go. A rename or the
 	// keep switch leaves them.
-	const songsNow = $derived(pl?.items);
 	$effect(() => {
-		void songsNow;
+		void items;
 		untrack(() => P.forget(pick.scope));
 	});
 	async function rename() {
@@ -155,8 +175,8 @@
 			</div>
 		</div>
 		<div class="alb-act">
-			<button type="button" class="act-play" aria-label="Play {pl.name}" disabled={!pl.items.length} onclick={() => void player.playAll(pl.items, { from: pl.name })}><Icon name="play_arrow" /></button>
-			<button type="button" class="act-ib" aria-label="Shuffle {pl.name}" title="Shuffle" disabled={!pl.items.length} onclick={() => void player.shuffleAll(pl.items, { from: pl.name })}><Icon name="shuffle" /></button>
+			<button type="button" class="act-play" aria-label="Play {pl.name}" disabled={!pl.items.length} onclick={() => void player.playAll(items, { from: pl.name })}><Icon name="play_arrow" /></button>
+			<button type="button" class="act-ib" aria-label="Shuffle {pl.name}" title="Shuffle" disabled={!pl.items.length} onclick={() => void player.shuffleAll(items, { from: pl.name })}><Icon name="shuffle" /></button>
 			<DownloadSwitch list={pl.id} name={pl.name} count={pl.items.length} />
 			{#if smart}<button type="button" class="btn ghost" onclick={() => (ui.smart = { id: pl.id })}>Edit rules</button>{/if}
 			<button type="button" class="act-ib" aria-label="Move to folder" title={folder ? `In ${folder.name}` : 'Move to folder'} aria-haspopup="menu" onclick={(e) => playlistMenu(pl, under(e.currentTarget))}><Icon name="drive_file_move" /></button>
@@ -171,6 +191,13 @@
 				<button type="button" class="act-ib" aria-label="Delete playlist" title="Delete" onclick={ask}><Icon name="delete" /></button>
 			{/if}
 		</div>
+		{#if !followed && !smart && items.length > 1}
+			<div class="lib-sort" role="group" aria-label="Sort songs in playlist" title="For existing songs, addition order starts with the first order seen on this computer.">
+				{#each Object.entries(sorts) as [key, label] (key)}
+					<button type="button" class="chip" class:on={sort === key} aria-pressed={sort === key} onclick={() => { sort = key; LS.set(sortKey, key); }}>{label}</button>
+				{/each}
+			</div>
+		{/if}
 		{#if pl.items.length}
 			{#if followed || smart}
 				<div class="trk-list">
@@ -182,8 +209,8 @@
 				</div>
 			{:else}
 				<div class="trk-list" use:reorder={{ row: '.trk-row', handle: '.rd-h', onmove: (a, b) => void library.moveInPlaylist(pl.id, a, b) }}>
-					{#each pl.items as it, i (it.key + i)}
-						<TrackRow item={it} num={i + 1} album handle {pick} at={i} onplay={() => play(pl.items, i)} extra={{ playlistId: pl.id, playlistIndex: i, playlistLength: pl.items.length }} />
+					{#each items as it, i (it.key + i)}
+						<TrackRow item={it} num={i + 1} album handle={!positions} {pick} at={i} onplay={() => play(items, i)} extra={rowMenu([i])} />
 					{/each}
 				</div>
 			{/if}
@@ -202,6 +229,7 @@
 {/if}
 
 <style>
+	.lib-sort { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 	/* the picture can be changed by choosing it: a pencil shows on hover or focus (and always on touch) */
 	.cov-pick { cursor: pointer; }
 	.cov-hint { position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; color: #fff; background: rgb(0 0 0 / .55); opacity: 0; transition: opacity var(--dur-short); }

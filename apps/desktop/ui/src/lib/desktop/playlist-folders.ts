@@ -4,6 +4,8 @@
  */
 import { importPlaylistFile } from './playlist-files';
 import { goto } from '$app/navigation';
+import { page } from '$app/state';
+import { removal } from '../account/account-client';
 import { library } from '../app';
 import type { Playlist, PlaylistFolder } from '../api';
 import { L, ui, type Choice } from '../ui/state.svelte';
@@ -39,6 +41,36 @@ export function moveTo(p: Pick<Playlist, 'id' | 'name' | 'folder'>, folder: numb
 	);
 }
 
+/** Delete in place, without navigating away from another playlist. Check the scope before acting on a synced list. */
+async function deleteFromMenu(p: Playlist, at: At): Promise<void> {
+	async function remove() {
+		if (!L.playlists.some((x) => x.id === p.id && x.createdAt === p.createdAt)) return;
+		try {
+			await library.deletePlaylist(p.id);
+			ui.toast(`Deleted ${p.name}`);
+			if (page.url.pathname === `/playlist/${p.id}`) await goto('/library?tab=playlists');
+		} catch {
+			// The shell reports the core's error.
+		}
+	}
+	if (ui.accounts) {
+		const scope = await removal(p.id).catch(() => null);
+		if (!scope) return ui.toast('Could not check sync status. Try again.');
+		if (scope.how === 'notYet') return ui.toast(scope.message);
+		if (scope.how === 'allDevices') {
+			ui.openChoices({
+				...at, label: `Delete ${p.name}?`, title: p.name,
+				choices: [
+					{ icon: 'close', label: 'Keep it', run: () => {} },
+					{ icon: 'delete', label: p.followed ? 'Unfollow on all devices' : 'Delete on all devices', danger: true, run: () => void remove() }
+				]
+			});
+			return;
+		}
+	}
+	await remove();
+}
+
 /** A playlist's menu: the folder it is in (or none), and a new folder for it. `pin`: with "Pin to Home" first (a right-click's menu;
  * the folder button's menu is only about folders). */
 export function playlistMenu(p: Playlist, at: At, pin = false): void {
@@ -54,6 +86,7 @@ export function playlistMenu(p: Playlist, at: At, pin = false): void {
 			make: (name) => void library.createFolder(name, p.id).then(() => ui.toast(`Moved ${p.name} to ${name}`), () => {})
 		}
 	});
+	if (pin) choices.push({ icon: 'delete', label: 'Delete playlist', danger: true, run: () => void deleteFromMenu(p, at) });
 	ui.openChoices({ ...at, label: pin ? `Options for ${p.name}` : `Folder for ${p.name}`, title: pin ? p.name : 'Move to folder', choices });
 }
 
