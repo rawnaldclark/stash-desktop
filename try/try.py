@@ -136,6 +136,11 @@ def words(name):
             return f"(no picture: {got.stderr[-200:]})"
         run("convert", png, "-resize", "200%", "-colorspace", "Gray", "-negate", "big.png")
         out = run("tesseract", "big.png", "-", "--psm", "11", timeout=120)
+        if not out.stdout.strip():
+            look = run("convert", png, "-format", "%wx%h, mean %[fx:mean], spread %[fx:standard_deviation], %k colours", "info:")
+            print(f"        no words in it: the picture is {look.stdout}{look.stderr[-200:]}; the reader said {out.returncode} {out.stderr[-300:]}", flush=True)
+            top = run("xwininfo", "-root", "-tree").stdout
+            print("\n".join(l for l in top.splitlines() if "tash" in l)[:600])
         return out.stdout if out.returncode == 0 else f"(not read: {out.stderr[-300:]})"
     ps = ("Add-Type -AssemblyName System.Windows.Forms,System.Drawing;$b=[System.Windows.Forms.SystemInformation]::VirtualScreen;"
           "$m=New-Object System.Drawing.Bitmap $b.Width,$b.Height;[System.Drawing.Graphics]::FromImage($m).CopyFromScreen($b.Location,"
