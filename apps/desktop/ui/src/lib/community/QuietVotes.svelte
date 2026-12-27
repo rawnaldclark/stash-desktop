@@ -20,7 +20,7 @@
 {:else if post.mine}
 	<span class="qv qv-n">{count}</span>
 {:else}
-	<button type="button" class="qv qv-n" title="Play it for 30 seconds to vote" aria-label="{count}. Play it for 30 seconds to vote" onclick={() => tapVote(post.id, 1)}>
+	<button type="button" class="qv qv-n" title="Play it for 30 seconds to vote" aria-label="{post.title}: {count}. Play it for 30 seconds to vote" onclick={() => tapVote(post.id, 1)}>
 		{count}<i style:transform="scaleX({heard})" class:on={heard > 0}></i>
 	</button>
 {/if}

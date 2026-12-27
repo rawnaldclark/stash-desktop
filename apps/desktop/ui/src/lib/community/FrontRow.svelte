@@ -3,7 +3,7 @@
      wait beside it, and one clicked comes to the front. Left alone it moves on by itself, slowly, until someone clicks in it; a mouse over it
      or a hidden window holds it. The rules are front-row.ts's. -->
 <script lang="ts">
-	import { onMount, type Snippet, tick } from 'svelte';
+	import { onMount, type Snippet, tick, untrack } from 'svelte';
 	import { player } from '../app';
 	import { artUrl } from '../core';
 	import { session } from '../sessions/session.svelte';
@@ -12,6 +12,7 @@
 	import Cover from '../ui/Cover.svelte';
 	import Icon from '../ui/Icon.svelte';
 	import { DEFAULT_PALETTE, loadPalette, type Palette } from '../ui/palette';
+	import { shown } from '../ui/shown.svelte';
 	import { ui } from '../ui/state.svelte';
 	import { communityMessage } from './client';
 	import { factsOf, FRONT_EVERY_MS, FRONT_NEXT, frontCover, frontIndex, kickerOf, litWords, nextAfter, plain, sentenceOf, type FrontItem } from './front-row';
@@ -36,7 +37,6 @@
 	/** The keyboard is in it: it holds still, or what has the focus would go from under it. */
 	let focused = $state(false);
 	let seen = $state(false);
-	let awake = $state(true);
 	let still = $state(false);
 	let box = $state<HTMLElement>();
 
@@ -44,7 +44,34 @@
 	const item = $derived<FrontItem | undefined>(items[index]);
 	const next = $derived(item ? nextAfter(items, index) : []);
 	const art = $derived(item ? artUrl(frontCover(item)) : undefined);
-	const words = $derived(item ? litWords(sentenceOf(item)) : []);
+
+	/**
+	 * What stands at the front, over what it came up over until it is whole: the last one's cover stays under the new one while that
+	 * dissolves in, and its words leave as the new ones light up. So the place is never empty.
+	 */
+	type Layer = { n: number; item: FrontItem };
+	let made = 0;
+	let layers = $state.raw<Layer[]>([]);
+	/** The layers whose cover can be drawn: it has loaded, or won't. */
+	let drawn = $state<Record<number, boolean>>({});
+	$effect.pre(() => {
+		const to = item;
+		untrack(() => {
+			const top = layers.at(-1);
+			if (!to) layers = [];
+			else if (top?.item.id === to.id) layers = [...layers.slice(0, -1), { ...top, item: to }];
+			else layers = [...(moved && !still ? layers.slice(-2) : []), { n: made++, item: to }];
+		});
+	});
+	/** Its cover is whole: nothing is left under it. */
+	const settled = (l: Layer) => (layers = layers.filter((x) => x.n >= l.n));
+	/** A cover that never answers doesn't hold the next one back for long. */
+	$effect(() => {
+		const top = layers.at(-1);
+		if (!top || layers.length < 2 || drawn[top.n]) return;
+		const t = setTimeout(() => (drawn[top.n] = true), 2000);
+		return () => clearTimeout(t);
+	});
 
 	function toFront(at: number) {
 		jump = (at - index + items.length) % items.length;
@@ -55,28 +82,24 @@
 		touched = true;
 		toFront(frontIndex(items, f.id));
 		// The row pressed is gone: the focus goes on to the sentence it became.
-		void tick().then(() => box?.querySelector<HTMLElement>('.fr-say > *')?.focus({ preventScroll: true }));
+		void tick().then(() => box?.querySelector<HTMLElement>('.fr-tx:not(.out) .fr-say > *')?.focus({ preventScroll: true }));
 	}
 
 	onMount(() => {
 		const quiet = matchMedia('(prefers-reduced-motion: reduce)');
 		const motion = () => (still = quiet.matches);
-		const shown = () => (awake = document.visibilityState === 'visible');
 		motion();
-		shown();
 		quiet.addEventListener('change', motion);
-		document.addEventListener('visibilitychange', shown);
 		const watch = new IntersectionObserver((e) => (seen = e[0]!.isIntersecting), { threshold: 0.5 });
 		if (box) watch.observe(box);
 		return () => {
 			quiet.removeEventListener('change', motion);
-			document.removeEventListener('visibilitychange', shown);
 			watch.disconnect();
 		};
 	});
 	$effect(() => {
 		void item?.id;
-		if (items.length < 2 || touched || over || focused || !seen || !awake || still) return;
+		if (items.length < 2 || touched || over || focused || !seen || !shown.now || still) return;
 		const t = setTimeout(() => toFront((index + 1) % items.length), FRONT_EVERY_MS);
 		return () => clearTimeout(t);
 	});
@@ -97,8 +120,8 @@
 
 	// ---- playing it
 	let starting = $state<string | null>(null);
-	const onIt = $derived(item?.kind === 'post' && postPlay.of($playerState.current?.qid) === item.post.id);
-	const playing = $derived(onIt && $playerState.playing);
+	/** What plays is from this post. */
+	const isOn = (id: string) => postPlay.of($playerState.current?.qid) === id;
 
 	/** The post opened (the feed carries no songs), or null after saying why. */
 	async function opened(post: PostSummary) {
@@ -111,7 +134,7 @@
 	}
 	async function play(post: PostSummary) {
 		touched = true;
-		if (onIt) return player.toggle();
+		if (isOn(post.id)) return player.toggle();
 		if (starting) return;
 		starting = post.id;
 		try {
@@ -132,7 +155,7 @@
 		touched = true;
 		void tuneIn.start(id);
 	}
-	const inIt = $derived(item?.kind === 'live' && session.inSession && session.station?.id === item.station.id);
+	const isIn = (id: string) => session.inSession && session.station?.id === id;
 </script>
 
 {#snippet cover(f: FrontItem, min: number)}
@@ -146,31 +169,39 @@
 	{#if item}
 		<!-- svelte-ignore a11y_no_static_element_interactions (the focus inside only holds it still) -->
 		<div class="fr-in" onfocusin={() => (focused = true)} onfocusout={() => (focused = false)}>
-			{#snippet picture()}{#key item.id}<span class="fr-c" class:in={moved}>{@render cover(item, 400)}</span>{/key}{/snippet}
-			{#if item.kind === 'post'}<a class="fr-cov" href="/community/{item.post.id}" tabindex="-1" aria-hidden="true" onclick={() => (touched = true)}>{@render picture()}</a>
-			{:else}{@const id = item.station.id}<button type="button" class="fr-cov" tabindex="-1" aria-hidden="true" onclick={() => listen(id)}>{@render picture()}</button>{/if}
-			{#key item.id}
-				<div class="fr-tx" class:in={moved && !still}>
-					<p class="fr-k">{#if item.kind === 'live'}<i class="fr-dot"></i>{/if}{kickerOf(item, now)}</p>
-					{#snippet said()}{#each words as w, i (i)}<span class="w" class:b={w.strong} style:--at="{w.at}ms">{w.text}</span>{/each}{/snippet}
+			<div class="fr-cov">
+				{#each layers as l, i (l.n)}
+					{@const ready = drawn[l.n] || !frontCover(l.item)}
+					<span class="fr-c" class:in={moved && l.n > 0 && ready} class:wait={i > 0 && !ready} onloadcapture={() => (drawn[l.n] = true)} onerrorcapture={() => (drawn[l.n] = true)} onanimationend={(e) => e.target === e.currentTarget && settled(l)}>{@render cover(l.item, 400)}</span>
+				{/each}
+				{#if item.kind === 'post'}<a class="fr-hit" href="/community/{item.post.id}" tabindex="-1" aria-hidden="true" onclick={() => (touched = true)}>{' '}</a>
+				{:else}{@const id = item.station.id}<button type="button" class="fr-hit" tabindex="-1" aria-hidden="true" onclick={() => listen(id)}>{' '}</button>{/if}
+			</div>
+			{#each layers as l, i (l.n)}
+				{@const it = l.item}
+				{@const out = i < layers.length - 1}
+				<div class="fr-tx" class:in={moved && l.n > 0 && !still} class:out inert={out} aria-hidden={out || undefined}>
+					<p class="fr-k">{#if it.kind === 'live'}<i class="fr-dot"></i>{/if}{kickerOf(it, now)}</p>
+					{#snippet said()}{#each litWords(sentenceOf(it)) as w, i (i)}<span class="w" class:b={w.strong} style:--at="{w.at}ms">{w.text}</span>{/each}{/snippet}
 					<h3 class="fr-say">
-						{#if item.kind === 'post'}<a href="/community/{item.post.id}" aria-label={plain(sentenceOf(item))} onclick={() => (touched = true)}>{@render said()}</a>
-						{:else}{@const id = item.station.id}<button type="button" aria-label="Tune in. {plain(sentenceOf(item))}" onclick={() => listen(id)}>{@render said()}</button>{/if}
+						{#if it.kind === 'post'}<a href="/community/{it.post.id}" aria-label={plain(sentenceOf(it))} onclick={() => (touched = true)}>{@render said()}</a>
+						{:else}{@const id = it.station.id}<button type="button" aria-label="Tune in. {plain(sentenceOf(it))}" onclick={() => listen(id)}>{@render said()}</button>{/if}
 					</h3>
-					<p class="fr-f">{factsOf(item)}</p>
+					<p class="fr-f">{factsOf(it)}</p>
 					<div class="fr-go">
-						{#if item.kind === 'post'}
-							{@const post = item.post}
-							<button type="button" class="act-play" aria-label="{playing ? 'Pause' : 'Play'} {post.title}" aria-busy={starting === post.id} onclick={() => void play(post)}><Icon name={playing ? 'pause' : 'play_arrow'} /></button>
+						{#if it.kind === 'post'}
+							{@const post = it.post}
+							{@const on = isOn(post.id) && $playerState.playing}
+							<button type="button" class="act-play" aria-label="{on ? 'Pause' : 'Play'} {post.title}" aria-busy={starting === post.id} onclick={() => void play(post)}><Icon name={on ? 'pause' : 'play_arrow'} /></button>
 							<button type="button" class="act-ib" aria-label="Add {post.title} to Up next" title="Add to Up next" onclick={() => void queue(post)}><Icon name="queue_play_next" /></button>
 							<QuietVotes {post} />
 						{:else}
-							{@const id = item.station.id}
-							<button type="button" class="btn fr-tune" disabled={inIt} onclick={() => listen(id)}><Icon name="sensors" />{inIt ? 'Listening' : 'Tune in'}</button>
+							{@const id = it.station.id}
+							<button type="button" class="btn fr-tune" disabled={isIn(id)} onclick={() => listen(id)}><Icon name="sensors" />{isIn(id) ? 'Listening' : 'Tune in'}</button>
 						{/if}
 					</div>
 				</div>
-			{/key}
+			{/each}
 			<div class="fr-nx">
 				<!-- The new ones come up from under the edge, never across "Post something" below them. -->
 				<div class="fr-ls-w">{#key item.id}
@@ -201,9 +232,13 @@
 	.fr-in { display: grid; grid-template-columns: 248px minmax(0, 1fr) 312px; grid-template-rows: minmax(276px, auto); gap: 34px; align-items: center; padding: 6px 0 26px; }
 	.fr-cov { position: relative; display: block; width: 248px; height: 248px; }
 	.fr-c { position: absolute; inset: 0; display: block; border-radius: 12px; overflow: clip; box-shadow: 0 18px 44px rgb(0 0 0 / .42); }
+	.fr-c.wait { opacity: 0; }
+	.fr-hit { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 12px; }
 	.fr-c :global(.cv) { display: block; width: 100%; height: 100%; object-fit: cover; }
 	.fr-own { background: var(--own); }
-	.fr-tx { min-width: 0; }
+	/* The words of the last one leave from the same place the new ones come up in. */
+	.fr-tx { grid-area: 1 / 2; min-width: 0; }
+	.fr-tx.out { pointer-events: none; }
 	.fr-k { display: flex; align-items: center; margin: 0; font: 600 13px/1.4 var(--font-body); color: var(--wp-text); }
 	.fr-dot { display: inline-block; flex: none; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: var(--red, #ff4d5e); }
 	.fr-say { margin: 8px 0 8px; font: 700 clamp(28px, 3.7cqi, 42px)/1.12 var(--font-display); letter-spacing: -.025em; text-wrap: balance; color: var(--wp-text); overflow-wrap: anywhere; }
@@ -240,11 +275,13 @@
 	}
 	@media (prefers-reduced-motion: no-preference) {
 		.fr-c.in { animation: fr-come 1.2s ease both; }
-		.fr-tx.in .fr-k, .fr-tx.in .fr-f, .fr-tx.in .fr-go { animation: fr-come 420ms ease 200ms both; }
+		.fr-tx.in .fr-k, .fr-tx.in .fr-f, .fr-tx.in .fr-go { animation: fr-come 420ms ease 140ms both; }
+		.fr-tx.out { animation: fr-leave 260ms ease both; }
 		.fr-tx.in .w { animation: fr-word 700ms cubic-bezier(.2, .7, .3, 1) var(--at) both; }
 		.fr-ls.up { animation: fr-up 900ms cubic-bezier(.3, .75, .2, 1) both; }
 	}
 	@keyframes fr-come { from { opacity: 0; } }
+	@keyframes fr-leave { to { opacity: 0; } }
 	@keyframes fr-word { from { opacity: 0; } }
 	@keyframes fr-up { from { transform: translateY(calc(var(--jump) * 66px)); } }
 </style>

@@ -14,7 +14,7 @@
 			const last = layers.at(-1)!;
 			if (last.url === next.url && last.tint === next.tint) return;
 			const own = { n: n++, ...next };
-			layers = matchMedia('(prefers-reduced-motion: reduce)').matches ? [own] : [last, own];
+			layers = matchMedia('(prefers-reduced-motion: reduce)').matches ? [own] : [...layers.slice(-2), own];
 		});
 	});
 	/** The layers whose cover has loaded: until then it's the tint alone. */

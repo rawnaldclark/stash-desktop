@@ -4,6 +4,7 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import Icon from '../ui/Icon.svelte';
+	import { shown as win } from '../ui/shown.svelte';
 	import { ui } from '../ui/state.svelte';
 	import { SESSIONS_ENABLED } from '../sessions/flag';
 	import { directory, session } from '../sessions/session.svelte';
@@ -30,14 +31,12 @@
 
 	onMount(() => {
 		void communityHome.load();
-		// Back to the window: who is on the air may have changed.
-		const back = () => {
-			if (document.visibilityState !== 'visible' || !shown) return;
-			now = Date.now();
-			if (SESSIONS_ENABLED) void directory.load({ ifStale: true });
-		};
-		document.addEventListener('visibilitychange', back);
-		return () => document.removeEventListener('visibilitychange', back);
+	});
+	// Back to the window: who is on the air may have changed.
+	$effect(() => {
+		if (!win.now || !untrack(() => shown)) return;
+		now = Date.now();
+		if (SESSIONS_ENABLED) untrack(() => void directory.load({ ifStale: true }));
 	});
 	$effect(() => {
 		void communityState.revision; // a post made or taken down
