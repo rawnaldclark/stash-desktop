@@ -113,7 +113,7 @@
 {/snippet}
 
 <div class="view view-in view-community">
-	{#if off === null && items.length}<FrontRow {items} {now} header={heading} />{:else}{@render heading()}{/if}
+	<FrontRow items={off === null ? items : []} {now} header={heading} />
 
 	{#if off === 'local'}
 		<p class="s-hint">Community is for the streaming app. Switch Stash to stream in Settings › General to use it.</p>

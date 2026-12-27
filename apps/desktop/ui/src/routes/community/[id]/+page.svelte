@@ -143,7 +143,8 @@
 	.po-txt { min-width: 0; }
 	.po-k { margin: 0; font: 600 14px/1.4 var(--font-body); color: var(--wp-text); }
 	.po-title { margin: 6px 0 8px; font: 700 clamp(30px, 4.4vw, 54px)/1.08 var(--font-display); letter-spacing: -.025em; text-wrap: balance; overflow-wrap: anywhere; color: var(--wp-text); }
-	.po-f { margin: 0; font: 400 15px/1.45 var(--font-body); color: var(--wp-text-2); }
+	.po-f { margin: 0; font: 400 15px/1.45 var(--font-body); color: color-mix(in srgb, var(--wp-text) 80%, transparent); }
+	.po-act :global(.qv-n) { color: color-mix(in srgb, var(--wp-text) 80%, transparent); }
 	.po-act { margin: 20px 0 0; }
 	@media (max-width: 760px) { .po-top { grid-template-columns: 1fr; } .po-cover { max-width: 260px; } }
 </style>

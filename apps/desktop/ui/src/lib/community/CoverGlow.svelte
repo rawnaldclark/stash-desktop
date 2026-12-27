@@ -33,7 +33,7 @@
 
 <style>
 	.cg { position: absolute; inset: -20px -24px -8px; z-index: -1; overflow: hidden; pointer-events: none; -webkit-mask: linear-gradient(transparent, #000 34%, #000 60%, transparent), linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent); -webkit-mask-composite: source-in; mask: linear-gradient(transparent, #000 34%, #000 60%, transparent), linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent); mask-composite: intersect; }
-	.cg-l { position: absolute; inset: -12%; filter: blur(46px) saturate(1.3) brightness(.42); }
+	.cg-l { position: absolute; inset: -12%; filter: blur(46px) saturate(1.3) brightness(.34); }
 	img { display: block; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity 600ms; }
 	img.here { opacity: 1; }
 	@media (prefers-color-scheme: light) { .cg { opacity: .2; } .cg-l { filter: blur(46px) saturate(1.2); } }
