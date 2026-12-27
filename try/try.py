@@ -242,7 +242,7 @@ def main():
         ok("the library from before the update is here", before["tracks"] == len(want) and before["liked"] == 1 and before["playlists"] >= 1, before)
     else:
         ok("a new library starts empty", before["tracks"] == 0, before)
-        saw(f"{name}-first", "Home", "Search")
+        saw(f"{name}-first", "Stash" if MAC else "Home", "Search")
         api("scan", {"folder": os.path.abspath(music)})
         got = until(lambda: api("counts")["tracks"] == len(want) and api("counts"), 60)
         ok(f"it finds all {len(want)} songs in the folder", bool(got), got or api("scan"))
@@ -270,7 +270,7 @@ def main():
             ok("a song plays", False, why)
     else:
         ok("a song plays", True)
-        for title, hz in want.items():
+        for title, hz in list(want.items())[:1 if "--short" in flags else None]:
             api("player/play", {"ids": [ids[title]]})
             s = until(lambda: (lambda s: s["status"] == "playing" and (s["track"] or {}).get("title") == title and s["position_ms"] > 300 and s)(api("player")), 20)
             if not s:
@@ -314,7 +314,7 @@ def main():
             on = until(lambda: (lambda s: s["index"] == 1 and s["status"] == "playing" and s)(api("player")), 12)
             s = api("player")
             ok(f"the next song follows by itself ({n + 1})", bool(on), "" if on else f"{s['status']} {(s['track'] or {}).get('title')} at {s['position_ms']} of {s['duration_ms']}, {s.get('error')}")
-        saw(f"{name}-playing", (api("player")["track"] or {}).get("title", "?").split()[0], "Home")
+        saw(f"{name}-playing", (api("player")["track"] or {}).get("title", "?").split()[0], "Stash" if MAC else "Home")
 
     if "--upgraded" not in flags:
         ok("a like is kept", "refused" not in api("tracks/like", {"id": first, "liked": True}))

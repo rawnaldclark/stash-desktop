@@ -42,14 +42,47 @@ jobs:
           sudo killall coreaudiod || true; sleep 5
           system_profiler SPAudioDataType | grep -B1 -A8 -i blackhole || echo "no BlackHole"
           ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 | grep -A9 "audio devices" || true
-      - name: Beta 4, then this version over it
+      - name: Beta 4, then this version over it (the key for the sign-ins in a file, so the Mac has nothing to ask)
+        id: all
         env: { OUTPUT: BlackHole, LISTEN: BlackHole 2ch }
         run: |
-          put() { rm -rf /Applications/Stash.app; hdiutil attach -nobrowse -quiet -mountpoint /tmp/dmg "$1"; cp -R /tmp/dmg/Stash.app /Applications/; hdiutil detach -quiet /tmp/dmg; }
-          put old/*.dmg
-          python3 try/try.py music mac-beta4 --keep -- open /Applications/Stash.app || echo "beta 4 had its troubles"
-          put "$(find new -name '*.dmg')"
-          python3 try/try.py music mac-new --upgraded -- open /Applications/Stash.app
+          cat > "$RUNNER_TEMP/put.sh" <<'END'
+          rm -rf /Applications/Stash.app; hdiutil attach -nobrowse -quiet -mountpoint /tmp/dmg "$1"; cp -R /tmp/dmg/Stash.app /Applications/; hdiutil detach -quiet /tmp/dmg
+          END
+          bash "$RUNNER_TEMP/put.sh" old/*.dmg
+          python3 try/try.py music mac-beta4 --keep -- open --env STASH_SEAL_STORE=file /Applications/Stash.app || echo "beta 4 had its troubles"
+          bash "$RUNNER_TEMP/put.sh" "$(find new -name '*.dmg')"
+          python3 try/try.py music mac-new --upgraded -- open --env STASH_SEAL_STORE=file /Applications/Stash.app
+      - name: The same as people do it, with the Mac's question refused, then allowed
+        if: always()
+        env: { OUTPUT: BlackHole, LISTEN: BlackHole 2ch }
+        run: |
+          pkill -x stash-desktop || true; sleep 2
+          mv ~/Library/Application\ Support/Stash "$RUNNER_TEMP/first-library" || true
+          # A keychain of the test's own, whose password it knows.
+          security create-keychain -p listen try.keychain; security set-keychain-settings try.keychain
+          security list-keychains -d user -s try.keychain login.keychain; security default-keychain -s try.keychain; security unlock-keychain -p listen try.keychain
+          bash "$RUNNER_TEMP/put.sh" old/*.dmg
+          python3 try/try.py music ask-beta4 --keep --short -- open /Applications/Stash.app || echo "beta 4 had its troubles"
+          bash "$RUNNER_TEMP/put.sh" "$(find new -name '*.dmg')"
+          cat > "$RUNNER_TEMP/answer.sh" <<'END'
+          for i in $(seq 1 30); do pgrep -x SecurityAgent > /dev/null && break; sleep 1; done; sleep 4
+          screencapture -x "$1.png"; echo "$1, the screen says: $(swift try/read.swift "$1.png" | tr '\n' ' ')"
+          osascript -e 'tell application "System Events" to tell process "SecurityAgent" to get name of every button of window 1' 2>&1 || true
+          if [ "$1" = refused ]; then
+            osascript -e 'tell application "System Events" to tell process "SecurityAgent" to click button "Deny" of window 1' 2>&1 || osascript -e 'tell application "System Events" to key code 53' 2>&1 || true
+          else
+            osascript -e 'tell application "System Events" to keystroke "listen"' 2>&1 || true; sleep 1
+            osascript -e 'tell application "System Events" to tell process "SecurityAgent" to click button "Always Allow" of window 1' 2>&1 || osascript -e 'tell application "System Events" to key code 36' 2>&1 || true
+          fi
+          sleep 3; screencapture -x "$1-after.png"; echo "$1, after it: $(swift try/read.swift "$1-after.png" | tr '\n' ' ')"
+          END
+          ( bash "$RUNNER_TEMP/answer.sh" refused; sleep 5; bash "$RUNNER_TEMP/answer.sh" refused ) > refused.txt 2>&1 &
+          python3 try/try.py music ask-refused --upgraded --keep --short -- open /Applications/Stash.app || echo "not after a refusal"
+          cat refused.txt; pkill -x stash-desktop || true; sleep 3
+          bash "$RUNNER_TEMP/answer.sh" allowed > allowed.txt 2>&1 &
+          r=0; python3 try/try.py music ask-allowed --upgraded --short -- open /Applications/Stash.app || r=$?
+          cat allowed.txt; exit $r
       - name: When it didn't open
         if: failure()
         run: |
