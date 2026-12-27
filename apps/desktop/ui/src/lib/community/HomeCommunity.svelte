@@ -1,35 +1,43 @@
-<!-- Community on Home (layout A, the owner's pick): who is live as one row, then two shelves, Playlists & mixes and Songs, each with its own
-     See all. Off by Settings › General (or the menu here), it is not drawn and nothing is asked of the share service; never in
-     local-files mode or offline. A song card plays; a playlist card opens its page. -->
+<!-- Community on Home (redrawn 2026-12-26, the owner's pick): Front row, with the stations on the air and this week's top posts taking turns
+     in it, one at a time. See all has the lists. Off by Settings › General (or the menu here), it is not drawn and nothing is asked of the
+     share service; never in local-files mode or offline. -->
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import { shelf } from '../ui/shelf';
 	import Icon from '../ui/Icon.svelte';
 	import { ui } from '../ui/state.svelte';
 	import { SESSIONS_ENABLED } from '../sessions/flag';
-	import { directory } from '../sessions/session.svelte';
+	import { directory, session } from '../sessions/session.svelte';
 	import { communityHome } from './home.svelte';
 	import { communityState } from './live.svelte';
-	import { homeShelves } from './chart';
+	import { topChart } from './chart';
 	import { stripShown } from './visible';
 	import InlineJoin from './InlineJoin.svelte';
-	import LiveStrip from './LiveStrip.svelte';
-	import PostCard from './PostCard.svelte';
-	import ShareCard from './ShareCard.svelte';
+	import FrontRow from './FrontRow.svelte';
+	import { frontRow } from './front-row';
+	import NamePrompt from '../sessions/NamePrompt.svelte';
+	import { stripCards } from '../sessions/strip';
 	import { composer } from './posting.svelte';
 	import { atEvent } from '../desktop/playlist-folders';
-	import './community.css';
 
 	let now = $state(Date.now());
 	const shown = $derived(communityHome.shown);
 	const strip = $derived(stripShown({ enabled: SESSIONS_ENABLED, on: directory.on, offline: directory.offline }));
-	const shelves = $derived(communityState.feed ? homeShelves(communityState.feed, now) : null);
+	const items = $derived(
+		frontRow(communityState.feed ? topChart(communityState.feed, now).posts : [], strip ? stripCards(directory.following, directory.live) : [], session.role === 'host' ? (session.station?.id ?? null) : null)
+	);
 	/** Something to show: the posts or the sessions have answered (nothing flashes in before that). */
 	const ready = $derived(communityState.feed !== null || (strip && directory.live !== null));
-	const anything = $derived(!!shelves && (shelves.lists.length > 0 || shelves.songs.length > 0));
 
 	onMount(() => {
 		void communityHome.load();
+		// Back to the window: who is on the air may have changed.
+		const back = () => {
+			if (document.visibilityState !== 'visible' || !shown) return;
+			now = Date.now();
+			if (SESSIONS_ENABLED) void directory.load({ ifStale: true });
+		};
+		document.addEventListener('visibilitychange', back);
+		return () => document.removeEventListener('visibilitychange', back);
 	});
 	$effect(() => {
 		void communityState.revision; // a post made or taken down
@@ -59,38 +67,28 @@
 	}
 </script>
 
+{#snippet heading()}
+	<h2 class="vh2">
+		Community
+		<span class="vh2-r">
+			<button type="button" class="vh2-more" aria-haspopup="dialog" onclick={() => composer.pick()}>Post</button>
+			<a class="vh2-more" href="/community">See all</a>
+			<button type="button" class="act-ib cm-menu" aria-label="Options for Community" aria-haspopup="menu" title="Options" onclick={menu}><Icon name="more_horiz" /></button>
+		</span>
+	</h2>
+	<InlineJoin />
+	<NamePrompt />
+{/snippet}
+
 {#if shown && ready}
 	<section class="hsec cm-home" aria-label="Community">
-		<h2 class="vh2">
-			Community
-			<span class="vh2-r">
-				<button type="button" class="vh2-more" aria-haspopup="dialog" onclick={() => composer.pick()}>Post</button>
-				<a class="vh2-more" href="/community">See all</a>
-				<button type="button" class="act-ib cm-menu" aria-label="Options for Community" aria-haspopup="menu" title="Options" onclick={menu}><Icon name="more_horiz" /></button>
-			</span>
-		</h2>
-		<InlineJoin />
-		{#if strip}<LiveStrip />{/if}
-		{#if shelves?.lists.length}
-			<p class="cm-cap">Playlists &amp; mixes<a class="cm-cap-r" href="/community?kind=lists">See all</a></p>
-			<div class="shelf-w" use:shelf>
-				<div class="shelf">
-					{#each shelves.lists as p (p.id)}<PostCard post={p} {now} />{/each}
-					{#if !shelves.songs.length}<ShareCard />{/if}
-				</div>
-			</div>
-		{/if}
-		{#if shelves?.songs.length}
-			<p class="cm-cap">Songs<a class="cm-cap-r" href="/community?kind=songs">See all</a></p>
-			<div class="shelf-w" use:shelf>
-				<div class="shelf">
-					{#each shelves.songs as p (p.id)}<PostCard post={p} {now} />{/each}
-					<ShareCard />
-				</div>
-			</div>
-		{/if}
-		{#if shelves && !anything}
-			<p class="s-hint cm-none"><b>Nothing posted this week yet.</b> Share a song or playlist you love. <button type="button" class="lnk" aria-haspopup="dialog" onclick={() => composer.pick()}>Be the first</button></p>
+		{#if items.length}
+			<FrontRow {items} {now} header={heading} />
+		{:else}
+			{@render heading()}
+			{#if communityState.feed}
+				<p class="s-hint cm-none"><b>Nothing posted this week yet.</b> Share a song or playlist you love. <button type="button" class="lnk" aria-haspopup="dialog" onclick={() => composer.pick()}>Be the first</button></p>
+			{/if}
 		{/if}
 	</section>
 {/if}
