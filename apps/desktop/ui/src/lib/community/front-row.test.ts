@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Live, StationSummary } from '../sessions/rules';
 import type { StripCard } from '../sessions/strip';
-import { factsOf, FRONT_NEXT, frontIndex, frontRow, kickerOf, litWords, nextAfter, plain, postSentence, sentenceOf, WORD_EVERY_MS, WORD_FIRST_MS } from './front-row';
+import { factsOf, FRONT_NEXT, frontIndex, type FrontLayer, frontLayers, frontRow, kickerOf, litWords, nextAfter, plain, postSentence, sentenceOf, WORD_EVERY_MS, WORD_FIRST_MS } from './front-row';
 import type { PostSummary } from './rules';
 
 const post = (n: number, more: Partial<PostSummary> = {}): PostSummary => ({ id: `POST000${n}`, kind: 'playlist', title: `t${n}`, name: 'Maya', count: 4, covers: [], createdAt: 0, up: 9 - n, down: 0, myVote: 0, heard: false, mine: false, ...more }) as PostSummary;
@@ -36,6 +36,41 @@ describe('who stands in Front row', () => {
 		expect(frontIndex(row, 'pPOST0002')).toBe(2);
 		expect(frontIndex(row, 'gone')).toBe(0);
 		expect(frontIndex(row, null)).toBe(0);
+	});
+});
+
+describe('what stands at the front', () => {
+	const row = (n: number, ...l: StripCard[]) => frontRow(posts(n), l);
+	const said = (layers: FrontLayer[]) => layers.map((l) => `${l.item.id}${l.over ? ' over' : ''}`);
+	it('dissolves in over the last one, which stays whole under it', () => {
+		const [a, b] = row(2);
+		const first = frontLayers([], a, 0);
+		expect(said(first)).toEqual(['pPOST0000']);
+		expect(said(frontLayers(first, b, 1))).toEqual(['pPOST0000', 'pPOST0001 over']);
+	});
+	it('is a station that answered late the same way, and what stands never fades in again at the next change', () => {
+		const [post0] = row(2);
+		const [jo] = row(2, live('A'));
+		const late = frontLayers(frontLayers([], post0, 0), jo, 1);
+		expect(said(late)).toEqual(['pPOST0000', 'lA over']);
+		// The station's cover is whole: it alone is left. Then the first turn.
+		const alone = late.slice(-1);
+		const turned = frontLayers(alone, post0, 2);
+		expect(said(turned)).toEqual(['lA over', 'pPOST0000 over']);
+		expect(turned[0]).toBe(alone[0]);
+		// With nothing before it a station is simply there, and stays so.
+		expect(said(frontLayers(frontLayers([], jo, 0), post0, 1))).toEqual(['lA', 'pPOST0000 over']);
+	});
+	it('keeps its place when only its votes or its song changed', () => {
+		const [jo] = row(0, live('A'));
+		const [next] = row(0, live('A', { listeners: 3 }));
+		const same = frontLayers(frontLayers([], jo, 0), next, 1);
+		expect(same).toEqual([{ n: 0, item: next, over: false }]);
+	});
+	it('changes at once with motion off, and is empty with nothing to show', () => {
+		const [a, b] = row(2);
+		expect(frontLayers(frontLayers([], a, 0, true), b, 1, true)).toEqual([{ n: 1, item: b, over: false }]);
+		expect(frontLayers(frontLayers([], a, 0), undefined, 1)).toEqual([]);
 	});
 });
 

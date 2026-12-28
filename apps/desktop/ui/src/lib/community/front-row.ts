@@ -43,6 +43,26 @@ export const nextAfter = (row: readonly FrontItem[], index: number, count = FRON
 /** The cover it shows: a post's first, or the song playing on a station. Only cover-host links are ever loaded. */
 export const frontCover = (f: FrontItem): string | undefined => (f.kind === 'post' ? coverUrls(f.post)[0] : (cleanCover(f.live.track?.art) ?? undefined));
 
+// ---- What stands at the front
+
+/**
+ * One that stands at the front, or stood there last and is still whole under the new one. `n` is its own; `over`: it came up over
+ * another, so it dissolves in and its words light up. That is settled when it comes and never changes: one that was simply there (the
+ * first, or anything with motion off) must not fade in again later, when the next one moves up over it.
+ */
+export type FrontLayer = { n: number; item: FrontItem; over: boolean };
+
+/**
+ * The layers once `to` is the one in front. The same one again (its votes, the song a station plays) keeps its place; another comes up
+ * over the last, whoever put it there: a turn, a click, or a station that answered after the posts were up. `n` is the new one's.
+ */
+export function frontLayers(layers: readonly FrontLayer[], to: FrontItem | undefined, n: number, still = false): FrontLayer[] {
+	if (!to) return [];
+	const top = layers.at(-1);
+	if (top?.item.id === to.id) return [...layers.slice(0, -1), { ...top, item: to }];
+	return [...(still ? [] : layers.slice(-2)), { n, item: to, over: !!top && !still }];
+}
+
 // ---- The sentence
 
 /** A run of a sentence: a name or a title (`strong`, bright), or the words between them (a step back). */

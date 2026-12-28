@@ -15,7 +15,7 @@
 	import { shown } from '../ui/shown.svelte';
 	import { ui } from '../ui/state.svelte';
 	import { communityMessage } from './client';
-	import { factsOf, FRONT_EVERY_MS, FRONT_NEXT, frontCover, frontIndex, kickerOf, litWords, nextAfter, plain, sentenceOf, type FrontItem } from './front-row';
+	import { factsOf, FRONT_EVERY_MS, FRONT_NEXT, frontCover, frontIndex, frontLayers, kickerOf, litWords, nextAfter, plain, sentenceOf, type FrontItem, type FrontLayer } from './front-row';
 	import { client, itemsOf, playPost, postPlay } from './live.svelte';
 	import { composer } from './posting.svelte';
 	import CoverGlow from './CoverGlow.svelte';
@@ -29,7 +29,7 @@
 	let frontId = $state<string | null>(null);
 	/** Someone has clicked in it: it stays where they leave it. */
 	let touched = $state(false);
-	/** It has changed since it was first drawn: only then do the words light up and the rows slide. */
+	/** One has been brought to the front: only then do the rows slide. */
 	let moved = $state(false);
 	/** How many rows the waiting list slides up by after the last change. */
 	let jump = $state(0);
@@ -49,22 +49,16 @@
 	 * What stands at the front, over what it came up over until it is whole: the last one's cover stays under the new one while that
 	 * dissolves in, and its words leave as the new ones light up. So the place is never empty.
 	 */
-	type Layer = { n: number; item: FrontItem };
 	let made = 0;
-	let layers = $state.raw<Layer[]>([]);
+	let layers = $state.raw<FrontLayer[]>([]);
 	/** The layers whose cover can be drawn: it has loaded, or won't. */
 	let drawn = $state<Record<number, boolean>>({});
 	$effect.pre(() => {
 		const to = item;
-		untrack(() => {
-			const top = layers.at(-1);
-			if (!to) layers = [];
-			else if (top?.item.id === to.id) layers = [...layers.slice(0, -1), { ...top, item: to }];
-			else layers = [...(moved && !still ? layers.slice(-2) : []), { n: made++, item: to }];
-		});
+		untrack(() => (layers = frontLayers(layers, to, made++, still)));
 	});
 	/** Its cover is whole: nothing is left under it. */
-	const settled = (l: Layer) => (layers = layers.filter((x) => x.n >= l.n));
+	const settled = (l: FrontLayer) => (layers = layers.filter((x) => x.n >= l.n));
 	/** A cover that never answers doesn't hold the next one back for long. */
 	$effect(() => {
 		const top = layers.at(-1);
@@ -172,7 +166,7 @@
 			<div class="fr-cov">
 				{#each layers as l, i (l.n)}
 					{@const ready = drawn[l.n] || !frontCover(l.item)}
-					<span class="fr-c" class:in={moved && l.n > 0 && ready} class:wait={i > 0 && !ready} onloadcapture={() => (drawn[l.n] = true)} onerrorcapture={() => (drawn[l.n] = true)} onanimationend={(e) => e.target === e.currentTarget && settled(l)}>{@render cover(l.item, 400)}</span>
+					<span class="fr-c" class:in={l.over && ready} class:wait={i > 0 && !ready} onloadcapture={() => (drawn[l.n] = true)} onerrorcapture={() => (drawn[l.n] = true)} onanimationend={(e) => e.target === e.currentTarget && settled(l)}>{@render cover(l.item, 400)}</span>
 				{/each}
 				{#if item.kind === 'post'}<a class="fr-hit" href="/community/{item.post.id}" tabindex="-1" aria-hidden="true" onclick={() => (touched = true)}>{' '}</a>
 				{:else}{@const id = item.station.id}<button type="button" class="fr-hit" tabindex="-1" aria-hidden="true" onclick={() => listen(id)}>{' '}</button>{/if}
@@ -180,7 +174,7 @@
 			{#each layers as l, i (l.n)}
 				{@const it = l.item}
 				{@const out = i < layers.length - 1}
-				<div class="fr-tx" class:in={moved && l.n > 0 && !still} class:out inert={out} aria-hidden={out || undefined}>
+				<div class="fr-tx" class:in={l.over} class:out inert={out} aria-hidden={out || undefined}>
 					<p class="fr-k">{#if it.kind === 'live'}<i class="fr-dot"></i>{/if}{kickerOf(it, now)}</p>
 					{#snippet said()}{#each litWords(sentenceOf(it)) as w, i (i)}<span class="w" class:b={w.strong} style:--at="{w.at}ms">{w.text}</span>{/each}{/snippet}
 					<h3 class="fr-say">
