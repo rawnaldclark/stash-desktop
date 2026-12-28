@@ -2769,7 +2769,7 @@ mod tests {
         assert_eq!(call("utils.appVersion"), json!(crate::COMPAT_VERSION));
         assert_eq!(
             call("utils.appUserAgent"),
-            json!("Stash/0.0.1 Morneye-compatible/5.3.0")
+            json!("Stash/0.0.1 Morneye-compatible/5.6.0")
         );
         assert_eq!(call("utils.randomUserAgent"), json!(RANDOM_USER_AGENT));
         assert!(call("utils.getResolutionRemainingMs").as_u64().unwrap() <= 60_000);
