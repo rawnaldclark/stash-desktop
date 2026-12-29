@@ -483,16 +483,10 @@ impl Job {
             out.file = Some(whole.file.path.to_string_lossy().into_owned());
             out.quality = whole.quality.clone();
         } else if let Some((growing, playable)) = &state.growing {
-            let (codec, rate, depth) = match playable {
-                Playable::Flac {
-                    sample_rate,
-                    bit_depth,
-                } => ("flac", Some(*sample_rate), Some(*bit_depth)),
-                // A fast-start MP4: AAC or ALAC; told apart once it is whole.
-                Playable::Mp4 => ("aac", None, None),
-            };
-            out.total = Some(growing.total());
-            out.codec = Some(codec.to_string());
+            let (rate, depth) = playable.sound();
+            // None while the server has not told it and more may come.
+            out.total = growing.total();
+            out.codec = Some(playable.codec().to_string());
             out.content_type = Some(playable.content_type().to_string());
             out.sample_rate = rate;
             out.bit_depth = depth;
@@ -739,7 +733,7 @@ impl Player {
             })
         };
         // Each step of a single-file download: once 64 KiB are in and they begin a FLAC or fast-start MP4, it can be
-        // played as it comes in.
+        // played as it comes in, whether or not the server told its length.
         let transfer: Arc<dyn Fn(&Transfer) + Send + Sync> = {
             let job = Arc::clone(job);
             Arc::new(move |t: &Transfer| {
@@ -748,7 +742,7 @@ impl Player {
                 if t.total > 0 {
                     state.total = t.total;
                 }
-                if t.total == 0 || !live::playable_name(&t.file) {
+                if !live::playable_name(&t.file) {
                     return;
                 }
                 if let Some((growing, _)) = &state.growing {
@@ -1332,6 +1326,87 @@ mod tests {
         assert_eq!(player.read_at(&started.token, at, &mut buf, Duration::from_secs(1)).unwrap(), Some(8));
         let end = flac_head().len() as u64 * 3;
         assert_eq!(player.read_at(&started.token, end, &mut buf, Duration::from_secs(1)).unwrap(), Some(0));
+    }
+
+    /// The head of a fast-start MP4 with ALAC in it, 96 kHz and 24 bit by its cookie, filled up to 64 KiB.
+    fn alac_head() -> Vec<u8> {
+        fn mp4_box(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut data = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            data.extend_from_slice(name);
+            data.extend_from_slice(body);
+            data
+        }
+        let mut cookie = vec![0u8; 4];
+        cookie.extend(4096u32.to_be_bytes());
+        cookie.extend([0, 24, 40, 10, 14, 2, 0, 255]);
+        cookie.extend([0u8; 8]);
+        cookie.extend(96_000u32.to_be_bytes());
+        let mut entry = vec![0u8; 28];
+        entry.extend(mp4_box(b"alac", &cookie));
+        let mut stsd = vec![0, 0, 0, 0, 0, 0, 0, 1];
+        stsd.extend(mp4_box(b"alac", &entry));
+        let mut handler = vec![0u8; 8];
+        handler.extend(b"soun");
+        handler.extend([0u8; 12]);
+        let mut mdia = mp4_box(b"hdlr", &handler);
+        mdia.extend(mp4_box(b"minf", &mp4_box(b"stbl", &mp4_box(b"stsd", &stsd))));
+        let mut head = mp4_box(b"ftyp", b"M4A \0\0\0\0M4A mp42isom");
+        head.extend(mp4_box(b"moov", &mp4_box(b"trak", &mp4_box(b"mdia", &mdia))));
+        head.resize(64 * 1024, 0);
+        head
+    }
+
+    #[test]
+    fn a_song_whose_length_the_server_does_not_tell_is_played_while_it_comes_in() {
+        let scratch = Scratch::new("no-length");
+        let packages = packages(&scratch);
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let go_rx = Mutex::new(go_rx);
+        let pk = Arc::clone(&packages);
+        let downloader: Downloader = Arc::new(move |_k, _i, request| {
+            let work = pk.work_folder().unwrap();
+            let (part, file) = (work.join("audio.m4a.part"), work.join("audio.m4a"));
+            let head = alac_head();
+            let mut out = File::create(&part).unwrap();
+            let transfer = request.transfer.clone().unwrap();
+            let step = |written: u64, done: bool| {
+                transfer(&Transfer { part: part.clone(), file: file.clone(), total: 0, written, done })
+            };
+            step(0, false);
+            out.write_all(&head).unwrap();
+            out.flush().unwrap();
+            step(head.len() as u64, false);
+            // The rest comes when the test says so.
+            go_rx.lock().unwrap().recv().unwrap();
+            out.write_all(&[9u8; 1000]).unwrap();
+            out.flush().unwrap();
+            drop(out);
+            std::fs::rename(&part, &file).unwrap();
+            step(head.len() as u64 + 1000, true);
+            Ok(Downloaded {
+                file, work, metadata: json!({}), info: json!({ "codec": "alac", "sample_rate": 96_000, "bit_depth": 24 }),
+                decryption_key: None, quality: "ALAC".into(),
+            })
+        });
+        let player = Player::with_downloader(packages, downloader, config(&scratch));
+        let started = player.start("k", "1", opts()).unwrap();
+        let ready = player.await_ready(&started.token, Duration::from_secs(5)).unwrap();
+        assert!(ready.playable && !ready.finished, "{ready:?}");
+        assert_eq!(ready.codec.as_deref(), Some("alac"), "lossless from its first bytes, not taken for AAC");
+        assert_eq!((ready.sample_rate, ready.bit_depth), (Some(96_000), Some(24)));
+        assert_eq!(ready.content_type.as_deref(), Some("audio/mp4"));
+        assert_eq!((ready.total, ready.bitrate), (None, None), "no length is made up");
+
+        // Where the bytes in so far end is not the end of the song.
+        let front = alac_head().len() as u64;
+        let mut buf = vec![0u8; 2000];
+        assert_eq!(player.read_at(&started.token, front, &mut buf, Duration::from_millis(150)).unwrap(), None);
+        go_tx.send(()).unwrap();
+        let done = wait_finished(&player, &started.token);
+        assert!(done.done, "{done:?}");
+        assert_eq!(done.total, Some(front + 1000));
+        assert_eq!(player.read_at(&started.token, front, &mut buf, Duration::from_secs(1)).unwrap(), Some(1000));
+        assert_eq!(player.read_at(&started.token, front + 1000, &mut buf, Duration::from_secs(1)).unwrap(), Some(0));
     }
 
     #[test]

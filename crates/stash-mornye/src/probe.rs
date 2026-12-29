@@ -1,10 +1,12 @@
 //! What an audio file is (spec §2.15; Lokal reads it with Symphonia, Stash with lofty, already in its core).
 //!
 //! lofty reads the stream's properties; containers it does not read (Matroska and WebM, FLAC in Ogg), or files it
-//! cannot parse, are named from their first bytes, with the length unknown (0).
+//! cannot parse, are named from their first bytes, with the length unknown (0). An MP4 in fragments (a song a service
+//! sends in pieces, or makes as it sends it) has no length in its header, and lofty says nothing of ALAC in one: both
+//! are read here.
 
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use lofty::config::ParseOptions;
@@ -30,7 +32,20 @@ pub fn probe(path: &Path) -> Result<Value, String> {
         return Ok(summary(found.codec, found.format, &Stream::default(), size));
     }
     match read_with_lofty(path) {
-        Ok((codec, format, stream)) => {
+        Ok((mut codec, format, mut stream)) => {
+            if format == "isomp4" {
+                if codec == "unknown"
+                    && let Some(playable) = crate::live::playable(&head)
+                {
+                    codec = playable.codec();
+                    let (rate, depth) = playable.sound();
+                    stream.sample_rate = rate.unwrap_or(stream.sample_rate);
+                    stream.bit_depth = depth.map_or(stream.bit_depth, |bits| bits as u8);
+                }
+                if stream.duration <= 0.0 {
+                    stream.duration = length_of_fragments(path).unwrap_or(0.0);
+                }
+            }
             if codec == "unknown" && stream.is_empty() {
                 return Err("The addon produced no audio stream".into());
             }
@@ -41,6 +56,131 @@ pub fn probe(path: &Path) -> Result<Value, String> {
             None => Err(format!("Unreadable audio: {why}")),
         },
     }
+}
+
+/// The largest `moov` or `moof` looked into: a real one is a few kilobytes, a long song's `moov` a few hundred.
+const BOX_MOST: u64 = 16 * 1024 * 1024;
+
+/// The big-endian 32-bit number at `at`.
+fn word(data: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// The bodies of `data`'s boxes named `name`, in order; a broken box ends the list.
+fn boxes<'a>(data: &'a [u8], name: &'static [u8; 4]) -> impl Iterator<Item = &'a [u8]> {
+    let mut at = 0usize;
+    std::iter::from_fn(move || {
+        loop {
+            let length = word(data, at)? as usize;
+            if length < 8 || length > data.len() - at {
+                return None;
+            }
+            let (kind, body) = (&data[at + 4..at + 8], &data[at + 8..at + length]);
+            at += length;
+            if kind == name {
+                return Some(body);
+            }
+        }
+    })
+}
+
+/// How long an MP4 in fragments is, in seconds: the lengths of all the samples its fragments (`moof`) list, added up.
+/// `None` for one that is not in fragments, has more than one track, or cannot be followed to its end: a length that
+/// may be wrong is not said.
+fn length_of_fragments(path: &Path) -> Option<f64> {
+    let mut file = File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    // The track's clock (`mdhd`), and a sample's length where no fragment says it (`trex`).
+    let mut clock = None;
+    let mut usual = 0u32;
+    let (mut ticks, mut fragments) = (0u64, 0usize);
+    let mut at = 0u64;
+    while at < size {
+        file.seek(SeekFrom::Start(at)).ok()?;
+        let mut head = [0u8; 16];
+        file.read_exact(&mut head[..8]).ok()?;
+        let mut start = at + 8;
+        let mut length = u64::from(word(&head, 0)?);
+        if length == 1 {
+            file.read_exact(&mut head[8..]).ok()?;
+            length = u64::from_be_bytes(head[8..].try_into().ok()?);
+            start += 8;
+        } else if length == 0 {
+            // To the end of the file.
+            length = size - at;
+        }
+        let end = at.checked_add(length)?;
+        if end < start || end > size {
+            return None;
+        }
+        let kind: [u8; 4] = head[4..8].try_into().ok()?;
+        if &kind == b"moov" || &kind == b"moof" {
+            if end - start > BOX_MOST {
+                return None;
+            }
+            let mut body = vec![0u8; (end - start) as usize];
+            file.read_exact(&mut body).ok()?;
+            if &kind == b"moov" {
+                let mut tracks = boxes(&body, b"trak");
+                let track = tracks.next()?;
+                if tracks.next().is_some() {
+                    return None;
+                }
+                let mdhd = boxes(boxes(track, b"mdia").next()?, b"mdhd").next()?;
+                // Version 1 has 64-bit dates before the clock.
+                clock = word(mdhd, if *mdhd.first()? == 1 { 20 } else { 12 });
+                usual = boxes(&body, b"mvex")
+                    .next()
+                    .and_then(|mvex| boxes(mvex, b"trex").next())
+                    .and_then(|trex| word(trex, 12))
+                    .unwrap_or(0);
+            } else {
+                fragments += 1;
+                for traf in boxes(&body, b"traf") {
+                    ticks += ticks_of(traf, usual)?;
+                }
+            }
+        }
+        at = end;
+    }
+    let clock = clock.filter(|clock| *clock > 0)?;
+    (fragments > 0 && ticks > 0).then(|| ticks as f64 / f64::from(clock))
+}
+
+/// The lengths of the samples one `traf` lists, added up.
+fn ticks_of(traf: &[u8], usual: u32) -> Option<u64> {
+    let tfhd = boxes(traf, b"tfhd").next()?;
+    let flags = word(tfhd, 0)? & 0x00ff_ffff;
+    // After the track's number: an offset (8 bytes) and a description (4), when their flags are set, then the length.
+    let mut at = 8;
+    if flags & 0x1 != 0 {
+        at += 8;
+    }
+    if flags & 0x2 != 0 {
+        at += 4;
+    }
+    let usual = if flags & 0x8 != 0 { word(tfhd, at)? } else { usual };
+    let mut ticks = 0u64;
+    for trun in boxes(traf, b"trun") {
+        let flags = word(trun, 0)? & 0x00ff_ffff;
+        let count = word(trun, 4)? as usize;
+        if flags & 0x100 == 0 {
+            ticks += count as u64 * u64::from(usual);
+            continue;
+        }
+        let mut at = 8;
+        for flag in [0x1, 0x4] {
+            if flags & flag != 0 {
+                at += 4;
+            }
+        }
+        // Each sample's entry: its length first, then its size, flags and offset when theirs are set.
+        let step = 4 * [0x100, 0x200, 0x400, 0x800].iter().filter(|flag| flags & **flag != 0).count();
+        for sample in 0..count {
+            ticks += u64::from(word(trun, at + sample * step)?);
+        }
+    }
+    Some(ticks)
 }
 
 /// The extension a probed `format` is kept under (flac, mp3, m4a, ogg, wav, aac, webm, wv), when known.
@@ -411,6 +551,85 @@ mod tests {
         assert_eq!(info["format"], "webm");
         assert_eq!(info["duration"], 0.0);
         assert_eq!(info["bitrate"], 0);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    fn mp4_box(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut data = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        data.extend_from_slice(name);
+        data.extend_from_slice(body);
+        data
+    }
+
+    fn words(numbers: &[u32]) -> Vec<u8> {
+        numbers.iter().flat_map(|n| n.to_be_bytes()).collect()
+    }
+
+    /// The start of an MP4 in fragments with one ALAC track, 96 kHz and 24 bit, 4,096 samples a packet.
+    fn fragmented_start() -> Vec<u8> {
+        let mut cookie = words(&[0, 4096]);
+        cookie.extend([0, 24, 40, 10, 14, 2, 0, 255]);
+        cookie.extend(words(&[0, 0, 96_000]));
+        let mut entry = vec![0u8; 16];
+        entry.extend([0, 2, 0, 16, 0, 0, 0, 0]);
+        entry.extend(words(&[0]));
+        entry.extend(mp4_box(b"alac", &cookie));
+        let mut stsd = words(&[0, 1]);
+        stsd.extend(mp4_box(b"alac", &entry));
+        let mut stbl = mp4_box(b"stsd", &stsd);
+        for name in [b"stts", b"stsc", b"stco"] {
+            stbl.extend(mp4_box(name, &words(&[0, 0])));
+        }
+        stbl.extend(mp4_box(b"stsz", &words(&[0, 0, 0])));
+        let mut handler = words(&[0, 0]);
+        handler.extend(b"soun");
+        handler.extend([0u8; 13]);
+        let mut mdia = mp4_box(b"mdhd", &words(&[0, 0, 0, 96_000, 0, 0]));
+        mdia.extend(mp4_box(b"hdlr", &handler));
+        mdia.extend(mp4_box(b"minf", &mp4_box(b"stbl", &stbl)));
+        let mut trak = mp4_box(b"tkhd", &[0u8; 84]);
+        trak.extend(mp4_box(b"mdia", &mdia));
+        let mut moov = mp4_box(b"mvhd", &[0u8; 100]);
+        moov.extend(mp4_box(b"trak", &trak));
+        moov.extend(mp4_box(b"mvex", &mp4_box(b"trex", &words(&[0, 1, 1, 4096, 0, 0]))));
+        let mut file = mp4_box(b"ftyp", b"iso5\0\0\x02\0iso5iso6mp41");
+        file.extend(mp4_box(b"moov", &moov));
+        file
+    }
+
+    /// A fragment: its `tfhd` and `trun` bodies, then some sound.
+    fn fragment(tfhd: &[u32], trun: &[u32]) -> Vec<u8> {
+        let mut traf = mp4_box(b"tfhd", &words(tfhd));
+        traf.extend(mp4_box(b"trun", &words(trun)));
+        let mut moof = mp4_box(b"mfhd", &words(&[0, 1]));
+        moof.extend(mp4_box(b"traf", &traf));
+        let mut data = mp4_box(b"moof", &moof);
+        data.extend(mp4_box(b"mdat", &[7u8; 100]));
+        data
+    }
+
+    #[test]
+    fn an_mp4_in_fragments_is_named_and_measured() {
+        let mut file = fragmented_start();
+        // The length every sample has by default: 40 packets of 4,096.
+        file.extend(fragment(&[0x2_0000, 1], &[0x201, 40, 0, 1, 1]));
+        // This fragment's own: 10 of 2,048, with an offset before it.
+        file.extend(fragment(&[0x2_0009, 1, 0, 0, 2048], &[0, 10]));
+        // Each sample's own, beside its size.
+        file.extend(fragment(&[0x2_0000, 1], &[0x301, 2, 0, 1000, 50, 96, 50]));
+        let path = temp_file("audio.m4a", &file);
+        let info = probe(&path).unwrap();
+        assert_eq!(info["codec"], "alac");
+        assert_eq!(info["format"], "isomp4");
+        assert_eq!((&info["sample_rate"], &info["bit_depth"]), (&json!(96_000), &json!(24)));
+        let ticks: f64 = 40.0 * 4096.0 + 10.0 * 2048.0 + 1096.0;
+        assert_eq!(info["duration_ms"], json!((ticks / 96.0).round() as u64));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+        // One cut short in the middle of a fragment: still ALAC, but no length is made up.
+        let path = temp_file("audio.m4a", &file[..file.len() - 50]);
+        let info = probe(&path).unwrap();
+        assert_eq!((&info["codec"], &info["duration_ms"]), (&json!("alac"), &json!(0)));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
