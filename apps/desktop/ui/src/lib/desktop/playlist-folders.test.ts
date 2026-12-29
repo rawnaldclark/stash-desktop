@@ -6,14 +6,15 @@ import type { Choice, ChoicesState } from '../ui/state.svelte';
 const h = vi.hoisted(() => ({
 	goto: vi.fn(async (_to: string) => {}),
 	removal: vi.fn(),
+	reached: vi.fn(async () => true),
 	deletePlaylist: vi.fn(async (_id: string) => {}),
 	page: { url: { pathname: '/library' } },
 	L: { playlists: [] as unknown[], folders: [] as unknown[] },
-	ui: { accounts: true, offline: false, local: false, toast: vi.fn(), openChoices: vi.fn() }
+	ui: { accounts: true, offline: false, local: false, toast: vi.fn(), openChoices: vi.fn(), choices: null as unknown }
 }));
 vi.mock('$app/navigation', () => ({ goto: h.goto }));
 vi.mock('$app/state', () => ({ page: h.page }));
-vi.mock('../account/account-client', () => ({ removal: h.removal }));
+vi.mock('../account/account-client', () => ({ removal: h.removal, reached: h.reached }));
 vi.mock('../app', () => ({ library: { deletePlaylist: h.deletePlaylist } }));
 vi.mock('../ui/state.svelte', () => ({ L: h.L, ui: h.ui }));
 vi.mock('../home/pins.svelte', () => ({ pinChoices: () => [] }));
@@ -42,7 +43,9 @@ async function chooseDelete(p: Playlist, how: Removal | Error) {
 describe('deleting a playlist from its menu', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		Object.assign(h.ui, { accounts: true, offline: false, local: false });
+		h.reached.mockImplementation(async () => true);
+		h.ui.openChoices.mockImplementation((c: unknown) => void (h.ui.choices = c));
+		Object.assign(h.ui, { accounts: true, offline: false, local: false, choices: null });
 		h.page.url.pathname = '/library';
 	});
 
@@ -69,6 +72,49 @@ describe('deleting a playlist from its menu', () => {
 		vi.clearAllMocks();
 		await chooseDelete(list({ followed: true }), { how: 'allDevices', send: true });
 		expect(menu().choices.map((c) => c.label)).toEqual(['Keep it', 'Unfollow on all devices']);
+	});
+
+	it('adds that the other devices keep it for now, once the network turns out not to be there', async () => {
+		const all = 'Deletes it on every device signed in to your Stash.';
+		let hear!: (there: boolean) => void;
+		h.reached.mockImplementation(() => new Promise((r) => (hear = r)));
+		await chooseDelete(list(), { how: 'allDevices', send: true });
+		const first = menu();
+		expect(first.note).toBe(all); // the question doesn't wait for it
+		await vi.waitFor(() => expect(h.reached).toHaveBeenCalledOnce());
+		hear(false);
+		await vi.waitFor(() => expect(menu()).not.toBe(first)); // the menu shows a new object only (`$state.raw`)
+		expect(menu()).toEqual({ ...first, note: `${all} Stash can’t reach your other devices right now, so they keep it until it’s back online.` });
+
+		// Reached, or not told: nothing to add. A menu opened since isn't touched.
+		vi.clearAllMocks();
+		await chooseDelete(list(), { how: 'allDevices', send: true });
+		await vi.waitFor(() => expect(h.reached).toHaveBeenCalledOnce());
+		const other = { label: 'Another menu' };
+		h.ui.choices = other;
+		hear(false);
+		await Promise.resolve();
+		expect(other).toEqual({ label: 'Another menu' });
+		expect(menu().note).toBe(all);
+		for (const answer of [async () => true, async () => Promise.reject(new Error('not answering'))]) {
+			vi.clearAllMocks();
+			h.reached.mockImplementation(answer);
+			await chooseDelete(list(), { how: 'allDevices', send: true });
+			await vi.waitFor(() => expect(h.reached).toHaveBeenCalledOnce());
+			await new Promise((r) => setTimeout(r));
+			expect(menu().note).toBe(all);
+		}
+	});
+
+	it('asks the network only where a delete goes to other devices, and Stash is set to work online', async () => {
+		await chooseDelete(list(), { how: 'here' });
+		vi.clearAllMocks();
+		await chooseDelete(list(), { how: 'allDevices', send: false });
+		vi.clearAllMocks();
+		h.ui.offline = true;
+		await chooseDelete(list(), { how: 'allDevices', send: true });
+		await new Promise((r) => setTimeout(r));
+		expect(h.reached).not.toHaveBeenCalled();
 	});
 
 	it('deletes nothing while the computer catches up, or when it can’t be told where the playlist goes from', async () => {

@@ -86,6 +86,13 @@ describe('a playlist delete', () => {
 		expect(removalWait({ how: 'here' }, { offline: true, local: true })).toBeNull();
 		expect(removalWait({ how: 'notYet', message: 'x' }, { offline: true, local: false })).toBeNull();
 		expect(removalWait(null, { offline: true, local: false })).toBeNull();
+		// Set to work online, but the network isn't there.
+		const online = { offline: false, local: false };
+		expect(removalWait(all, online, false)).toBe('Stash can’t reach your other devices right now, so they keep it until it’s back online.');
+		expect(removalWait(all, online, true)).toBeNull();
+		expect(removalWait({ how: 'allDevices', send: false }, online, false)).toBeNull();
+		expect(removalWait({ how: 'here' }, online, false)).toBeNull();
+		expect(removalWait(all, { offline: true, local: true }, false)).toBe('Stash is set to My own music files, so your other devices keep it until you change that.');
 	});
 });
 

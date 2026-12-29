@@ -79,7 +79,7 @@ describe('the account client', () => {
 	});
 
 	it('asks the mirror: a run, the front, the likes answer bound to its counts, the held unlikes, a playlist’s removal', async () => {
-		const sent = core((s) => [200, s.url.includes('/removal/') ? { how: 'notYet', message: 'x' } : { on: true, question: null, heldRemovals: 0 }]);
+		const sent = core((s) => [200, s.url.includes('/removal/') ? { how: 'notYet', message: 'x' } : s.url.endsWith('/reach') ? { reached: false } : { on: true, question: null, heldRemovals: 0 }]);
 		const q = { kind: 'likes' as const, oneWay: false, here: 30, there: 40, both: 6, combined: 64, since: 812, changedSinceAnswer: false };
 		await acct.mirror();
 		await acct.sync();
@@ -87,6 +87,7 @@ describe('the account client', () => {
 		await acct.answer('combine', q);
 		await acct.release(false);
 		expect(await acct.removal('17')).toEqual({ how: 'notYet', message: 'x' });
+		expect(await acct.reached()).toBe(false);
 		await acct.rename('Stash on the desk');
 		await acct.removeDevice('d_phone');
 		await acct.dismissNotice();
@@ -97,6 +98,7 @@ describe('the account client', () => {
 			'POST /api/mirror/answer',
 			'POST /api/mirror/release',
 			'GET /api/mirror/removal/17',
+			'GET /api/mirror/reach',
 			'POST /api/link/rename',
 			'POST /api/link/remove',
 			'POST /api/link/notice/seen'
@@ -105,7 +107,7 @@ describe('the account client', () => {
 		expect(sent[2]!.body).toEqual({ front: true });
 		expect(sent[3]!.body).toEqual({ choice: 'combine', since: 812, here: 30, there: 40, both: 6 });
 		expect(sent[4]!.body).toEqual({ send: false });
-		expect(sent[6]!.body).toEqual({ name: 'Stash on the desk' });
-		expect(sent[7]!.body).toEqual({ id: 'd_phone' });
+		expect(sent[7]!.body).toEqual({ name: 'Stash on the desk' });
+		expect(sent[8]!.body).toEqual({ id: 'd_phone' });
 	});
 });

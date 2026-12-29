@@ -5,7 +5,7 @@
 import { importPlaylistFile } from './playlist-files';
 import { goto } from '$app/navigation';
 import { page } from '$app/state';
-import { removal } from '../account/account-client';
+import { reached, removal } from '../account/account-client';
 import { removalLine, removalWait } from '../account/words';
 import { library } from '../app';
 import type { Playlist, PlaylistFolder } from '../api';
@@ -60,14 +60,20 @@ async function deleteFromMenu(p: Playlist, at: At): Promise<void> {
 	if (!scope) return ui.toast('Could not check sync status. Try again.');
 	if (scope.how === 'notYet') return ui.toast(scope.message);
 	const everywhere = p.followed ? 'Unfollow on all devices' : 'Delete on all devices';
-	const said = [removalLine(scope, !!p.followed), removalWait(scope, ui)].filter(Boolean).join(' ');
+	const said = (there: boolean) => [removalLine(scope, !!p.followed), removalWait(scope, ui, there)].filter(Boolean).join(' ') || undefined;
 	ui.openChoices({
-		...at, label: `Delete ${p.name}?`, title: `Delete ${p.name}?`, note: said || undefined, asks: true,
+		...at, label: `Delete ${p.name}?`, title: `Delete ${p.name}?`, note: said(true), asks: true,
 		choices: [
 			{ icon: 'close', label: 'Keep it', run: () => {} },
 			{ icon: 'delete', label: scope.how === 'allDevices' ? everywhere : 'Delete this playlist', danger: true, run: () => void remove() }
 		]
 	});
+	// Set to work online, and the network may still not be there: the other devices would hear of it later. Asked once the question shows.
+	if (scope.how !== 'allDevices' || !scope.send || ui.offline) return;
+	const asked = ui.choices;
+	const there = await reached().catch(() => true);
+	// Asked again with more to say: its answers have moved, so they take no press for a moment, as when it was new.
+	if (!there && asked && ui.choices === asked) ui.openChoices({ ...asked, note: said(false) });
 }
 
 /** A playlist's menu: the folder it is in (or none), and a new folder for it. `pin`: with "Pin to Home" first and "Delete playlist"

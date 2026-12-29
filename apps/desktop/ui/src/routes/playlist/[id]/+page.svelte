@@ -54,18 +54,25 @@
 	let removal = $state<Removal | null>(null);
 	async function ask() {
 		removal = null;
+		reached = true;
 		confirmDelete = true;
 		settle.begin();
 		if (!pl) return;
 		const asked = pl.id;
 		try {
 			const r = await acct.removal(asked);
-			if (pl?.id === asked && confirmDelete) removal = r;
+			if (pl?.id !== asked || !confirmDelete) return;
+			removal = r;
+			if (r.how !== 'allDevices' || !r.send || ui.offline) return;
+			const there = await acct.reached();
+			if (pl?.id === asked && confirmDelete) reached = there;
 		} catch {
 			/* the core answers the delete itself */
 		}
 	}
-	const removalSaid = $derived([removalLine(removal, followed), removalWait(removal, ui)].filter(Boolean).join(' '));
+	/** Set to work online, and the network isn't there: the other devices hear of it later. */
+	let reached = $state(true);
+	const removalSaid = $derived([removalLine(removal, followed), removalWait(removal, ui, reached)].filter(Boolean).join(' '));
 
 	const sorts = { manual: 'Playlist order', recent: 'Recently added', oldest: 'Oldest first' };
 	const listKey = $derived(pl ? playlistKey(pl) : '');
@@ -94,18 +101,9 @@
 		};
 	}
 
-	/** The playlist's own order can be dragged, so all its rows are drawn. Switched back to from a sorted list, which draws only
-	 *  what shows, a long one comes a part at a time: built in one go, thousands of rows hold the window up for a second or more. */
-	const PART = 100;
-	let drawn = $state(Infinity);
-	$effect(() => {
-		if (drawn === Infinity) return;
-		if (drawn >= items.length) return void (drawn = Infinity);
-		const next = requestAnimationFrame(() => (drawn += PART));
-		return () => cancelAnimationFrame(next);
-	});
+	/** The place of the row being dragged: it stays in the page while the list scrolls under it. */
+	let held = $state<number | null>(null);
 	function sortBy(key: string) {
-		drawn = key === 'manual' && positions ? PART : Infinity;
 		sort = key;
 		LS.set(sortKey, key);
 	}
@@ -214,7 +212,7 @@
 			{#if confirmDelete}
 				<button type="button" class="btn danger" disabled={!settle.ready || removal?.how === 'notYet'} onclick={(e) => settle.answers(e) && void remove()}>Delete this playlist</button>
 				<button type="button" class="btn ghost" onclick={() => (confirmDelete = false)}>Keep it</button>
-				{#if removalSaid}<span class="del-where" role={removal?.how === 'notYet' ? 'status' : undefined}>{removalSaid}</span>{/if}
+				{#if removalSaid}<span class="del-where" role={removal?.how === 'notYet' || !reached ? 'status' : undefined}>{removalSaid}</span>{/if}
 			{:else}
 				<button type="button" class="act-ib" aria-label="Delete playlist" title="Delete" onclick={ask}><Icon name="delete" /></button>
 			{/if}
@@ -236,19 +234,14 @@
 						{/snippet}
 					</WindowRows>
 				</div>
-			{:else if positions}
-				<div class="trk-list">
-					<WindowRows {items} key={(it, i) => it.key + i}>
+			{:else}
+				<!-- Only its own order can be dragged; a sorted list has no handles. -->
+				<div class="trk-list" use:reorder={{ row: '.trk-row', handle: '.rd-h', disabled: !!positions, windowed: { count: items.length, rowHeight: 56, hold: (at) => (held = at) }, onmove: (a, b) => void library.moveInPlaylist(pl.id, a, b) }}>
+					<WindowRows {items} {held} key={(it, i) => it.key + i}>
 						{#snippet row(it, i)}
-							<TrackRow item={it} num={i + 1} album {pick} at={i} onplay={() => play(items, i)} extra={rowMenu([i])} />
+							<TrackRow item={it} num={i + 1} album handle={!positions} {pick} at={i} onplay={() => play(items, i)} extra={rowMenu([i])} />
 						{/snippet}
 					</WindowRows>
-				</div>
-			{:else}
-				<div class="trk-list" style:min-height={drawn < items.length ? `${items.length * 56}px` : undefined} use:reorder={{ row: '.trk-row', handle: '.rd-h', onmove: (a, b) => void library.moveInPlaylist(pl.id, a, b) }}>
-					{#each drawn < items.length ? items.slice(0, drawn) : items as it, i (it.key + i)}
-						<TrackRow item={it} num={i + 1} album handle {pick} at={i} onplay={() => play(items, i)} extra={rowMenu([i])} />
-					{/each}
 				</div>
 			{/if}
 		{:else if smart}

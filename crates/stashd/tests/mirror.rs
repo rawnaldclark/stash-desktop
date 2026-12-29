@@ -243,6 +243,44 @@ fn two_computers_mirror_likes_plays_and_playlists_both_ways_and_a_delete_goes_fr
 }
 
 #[test]
+fn the_delete_question_hears_whether_the_other_devices_can_be_told_now() {
+    let standin = Standin::new();
+    let (_, a, sid) = made("reach", &standin, "mirror_reach", |d| seeded(d, &[], &[("Road trip", &["Alpha"])], &[]));
+    synced(&a);
+    let space = format!("/spaces/{sid}");
+    let reach = || get(&a, "/api/mirror/reach").1;
+    assert_eq!(reach(), json!({ "reached": true }));
+    // The mirror's own runs ask the same path: when one took what was set up, it is set up again.
+    let failing = |set: &dyn Fn()| {
+        for _ in 0..10 {
+            let before = standin.calls("GET", &space).len();
+            set();
+            let answer = reach();
+            if standin.calls("GET", &space).len() == before + 1 {
+                return answer;
+            }
+            standin.world().lost.clear();
+            standin.world().queued.clear();
+        }
+        panic!("a run came between every time");
+    };
+    assert_eq!(failing(&|| standin.lose("GET", &space)), json!({ "reached": false }), "no network");
+    assert_eq!(failing(&|| standin.queue("GET", &space, 503, "unavailable", json!({}))), json!({ "reached": false }), "the service is down");
+    assert_eq!(failing(&|| standin.queue("GET", &space, 429, "slow_down", json!({}))), json!({ "reached": true }), "it answered");
+    // A network that swallows the request: said after three seconds.
+    standin.world().slow.push(("GET".into(), space.clone(), 8_000));
+    let asked = std::time::Instant::now();
+    assert_eq!(reach(), json!({ "reached": false }));
+    assert!(asked.elapsed() < std::time::Duration::from_secs(7), "it waited for the answer: {:?}", asked.elapsed());
+    standin.world().slow.clear();
+    // Set to work offline: nothing is asked.
+    post(&a, "/api/offline", json!({ "offline": true }));
+    let before = standin.calls("GET", &space).len();
+    assert_eq!(reach(), json!({ "reached": false }));
+    assert_eq!(standin.calls("GET", &space).len(), before);
+}
+
+#[test]
 fn a_computer_s_own_new_playlist_and_a_play_reach_the_other() {
     let standin = Standin::new();
     let (a_dir, a, _) = made("new-a", &standin, "mirror_new", |d| seeded(d, &["One"], &[], &[]));

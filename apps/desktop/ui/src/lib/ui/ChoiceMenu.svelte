@@ -106,7 +106,7 @@
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 	<div class="menu" role="menu" aria-label={c.label} aria-describedby={c.note ? 'choices-note' : undefined} tabindex="-1" bind:this={el} style="left:{pos.x}px;top:{pos.y}px" onkeydown={onkey}>
 		{#if c.title}<p class="mh">{c.title}</p>{/if}
-		{#if c.note}<p class="mn" id="choices-note">{c.note}</p>{/if}
+		{#if c.note}<p class="mn" id="choices-note" aria-live="polite">{c.note}</p>{/if}
 		{#each c.choices as choice, i (i)}
 			{#if choice.head}<p class="mh" class:mh-sep={i > 0}>{choice.head}</p>{/if}
 			{#if asking === i && choice.ask}

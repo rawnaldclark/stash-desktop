@@ -89,9 +89,11 @@ export function removalLine(r: Removal | null, followed: boolean): string | null
 	return followed ? 'Stops following it on every device signed in to your Stash.' : 'Deletes it on every device signed in to your Stash.';
 }
 /** What it adds while Stash can't tell the other devices: they hear of it later. `local`: Stash is set to the listener's own files
- * only (Settings › How Stash runs), which is offline for good. null: nothing to add. */
-export function removalWait(r: Removal | null, o: { offline: boolean; local: boolean }): string | null {
-	if (r?.how !== 'allDevices' || !r.send || !o.offline) return null;
+ * only (Settings › How Stash runs), which is offline for good. `reached` false: it is set to work online, and the network isn't there
+ * (`askReached`). null: nothing to add. */
+export function removalWait(r: Removal | null, o: { offline: boolean; local: boolean }, reached = true): string | null {
+	if (r?.how !== 'allDevices' || !r.send) return null;
+	if (!o.offline) return reached ? null : 'Stash can’t reach your other devices right now, so they keep it until it’s back online.';
 	return o.local ? 'Stash is set to My own music files, so your other devices keep it until you change that.' : 'Stash is offline, so your other devices keep it until it’s back online.';
 }
 
