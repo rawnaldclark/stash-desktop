@@ -1,7 +1,11 @@
 //! Playing a song while its file comes in (spec §11.5; Lokal `morneye_live_playback.dart`): only a single-file
-//! download whose length the server told, once 64 KiB are in and they begin a FLAC file (STREAMINFO first) or a
-//! fast-start MP4 (`moov` before `mdat`, `mp4a` or `alac`, nothing encrypted). Then the file is read as it grows: a
-//! read waits for its bytes (100 ms at a time), and fails after 45 s with none.
+//! download, once 64 KiB are in and they begin a FLAC file (STREAMINFO first) or a fast-start MP4 (`moov` before
+//! `mdat`, `mp4a` or `alac`, nothing encrypted). Then the file is read as it grows: a read waits for its bytes (100 ms
+//! at a time), and fails after 45 s with none.
+//!
+//! Unlike Lokal, the server need not have told the file's length (Apple Music's lossless songs are made as they are
+//! sent, so theirs is known only once the last byte is in): the end is then where the finished download ends, and a
+//! reader at the front waits until more is in or the download is over.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -10,18 +14,52 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// What the first bytes of a growing file are, when it can be played as it comes in: `audio/flac` (with its sample
-/// rate and bit depth) or `audio/mp4`.
+/// rate and bit depth) or `audio/mp4`, holding AAC or ALAC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Playable {
-    Flac { sample_rate: u32, bit_depth: u32 },
+    Flac {
+        sample_rate: u32,
+        bit_depth: u32,
+    },
+    /// A fast-start MP4 with AAC in it.
     Mp4,
+    /// A fast-start MP4 with ALAC in it, and what its cookie says of the sound (`None` for a cookie that says nothing
+    /// usable: it is ALAC all the same, by its sample entry).
+    Alac {
+        sample_rate: Option<u32>,
+        bit_depth: Option<u32>,
+    },
 }
 
 impl Playable {
     pub fn content_type(&self) -> &'static str {
         match self {
             Playable::Flac { .. } => "audio/flac",
-            Playable::Mp4 => "audio/mp4",
+            Playable::Mp4 | Playable::Alac { .. } => "audio/mp4",
+        }
+    }
+
+    /// The codec, by the names [`crate::probe`] uses.
+    pub fn codec(&self) -> &'static str {
+        match self {
+            Playable::Flac { .. } => "flac",
+            Playable::Mp4 => "aac",
+            Playable::Alac { .. } => "alac",
+        }
+    }
+
+    /// Its sample rate and bit depth, as far as its head says them.
+    pub fn sound(&self) -> (Option<u32>, Option<u32>) {
+        match self {
+            Playable::Flac {
+                sample_rate,
+                bit_depth,
+            } => (Some(*sample_rate), Some(*bit_depth)),
+            Playable::Mp4 => (None, None),
+            Playable::Alac {
+                sample_rate,
+                bit_depth,
+            } => (*sample_rate, *bit_depth),
         }
     }
 }
@@ -52,7 +90,7 @@ pub fn playable(head: &[u8]) -> Option<Playable> {
         });
     }
     if &head[4..8] == b"ftyp" {
-        return fast_start_mp4(head).then_some(Playable::Mp4);
+        return fast_start_mp4(head);
     }
     None
 }
@@ -103,22 +141,40 @@ fn child<'a>(data: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
     None
 }
 
-/// A complete, unencrypted audio `moov` right after `ftyp` (live.dart:73-135).
-fn fast_start_mp4(head: &[u8]) -> bool {
+/// The rate and depth an ALAC sample entry's cookie states (`entry`: the entry's body, after its size and name). The
+/// entry's own fields are not asked: 24-bit songs say 16 there, and rates over 65,535 Hz do not fit.
+fn alac_sound(entry: &[u8]) -> (Option<u32>, Option<u32>) {
+    // 28 bytes of fields, then the cookie's box: 4 bytes of version and flags, then frame length (4), version (1), bit
+    // depth (1), ..., sample rate (the last 4 of 24).
+    let Some(cookie) = entry
+        .get(28..)
+        .and_then(|boxes| child(boxes, b"alac"))
+        .filter(|cookie| cookie.len() >= 28)
+    else {
+        return (None, None);
+    };
+    let depth = u32::from(cookie[4 + 5]);
+    let rate = word(cookie, 4 + 20) as u32;
+    (
+        (8_000..=768_000).contains(&rate).then_some(rate),
+        (8..=32).contains(&depth).then_some(depth),
+    )
+}
+
+/// What a complete, unencrypted audio `moov` right after `ftyp` holds (live.dart:73-135).
+fn fast_start_mp4(head: &[u8]) -> Option<Playable> {
     if head.len() < 16 || &head[4..8] != b"ftyp" {
-        return false;
+        return None;
     }
     let ftyp = word(head, 0);
     if ftyp < 8 || ftyp > head.len() {
-        return false;
+        return None;
     }
     let rest = &head[ftyp..];
-    let Some(moov) = child(rest, b"moov") else {
-        return false;
-    };
+    let moov = child(rest, b"moov")?;
     // `mdat` (or anything) before `moov` is not fast-start.
     if rest.len() < 8 || word(rest, 0) < 8 || &rest[4..8] != b"moov" {
-        return false;
+        return None;
     }
     let audio = (|| {
         let mdia = child(child(moov, b"trak")?, b"mdia")?;
@@ -134,16 +190,26 @@ fn fast_start_mp4(head: &[u8]) -> bool {
         if entry < 8 || entry > stsd.len() - 8 {
             return None;
         }
-        matches!(&stsd[12..16], b"mp4a" | b"alac").then_some(())
-    })();
-    audio.is_some()
-        && !PROTECTION
-            .iter()
-            .any(|marker| moov.windows(4).any(|window| window == &marker[..]))
+        match &stsd[12..16] {
+            b"mp4a" => Some(Playable::Mp4),
+            b"alac" => {
+                let (sample_rate, bit_depth) = alac_sound(&stsd[16..8 + entry]);
+                Some(Playable::Alac {
+                    sample_rate,
+                    bit_depth,
+                })
+            }
+            _ => None,
+        }
+    })()?;
+    let protected = PROTECTION
+        .iter()
+        .any(|marker| moov.windows(4).any(|window| window == &marker[..]));
+    (!protected).then_some(audio)
 }
 
-/// A file coming in: where it is written (`part`), what it becomes (`file`), its whole length, and how much is in.
-/// Shared between the download (which moves it on) and the reader.
+/// A file coming in: where it is written (`part`), what it becomes (`file`), its whole length when the server told it
+/// (0 when not), and how much is in. Shared between the download (which moves it on) and the reader.
 pub struct Growing {
     part: PathBuf,
     file: PathBuf,
@@ -153,6 +219,12 @@ pub struct Growing {
     moved: Condvar,
     /// One open handle, kept across the `.part` → final rename.
     reader: Mutex<Option<File>>,
+}
+
+struct Available {
+    upto: u64,
+    end: Option<u64>,
+    all_in: bool,
 }
 
 struct State {
@@ -190,14 +262,37 @@ impl Growing {
         })
     }
 
-    pub fn total(&self) -> u64 {
-        self.total
+    /// The whole length: what the server told, else what came once it is all in; `None` until then.
+    pub fn total(&self) -> Option<u64> {
+        self.end(&lock(&self.state))
+    }
+
+    fn end(&self, state: &State) -> Option<u64> {
+        if self.total > 0 {
+            Some(self.total)
+        } else {
+            (state.done && state.failed.is_none()).then_some(state.written)
+        }
+    }
+
+    /// What can be read now: nothing more (`Err`: the download failed), up to where, and whether that is the end.
+    fn available(&self) -> std::io::Result<Available> {
+        let state = lock(&self.state);
+        if let Some(error) = &state.failed {
+            return Err(std::io::Error::other(error.clone()));
+        }
+        let end = self.end(&state);
+        Ok(Available {
+            upto: if state.done { end.unwrap_or(0) } else { state.written },
+            end,
+            all_in: state.done,
+        })
     }
 
     /// More is in (`written` never shrinks: a smaller one fails the file with `Audio transfer restarted`).
     pub fn wrote(&self, written: u64) {
         let mut state = lock(&self.state);
-        if state.failed.is_some() || state.done || written > self.total {
+        if state.failed.is_some() || state.done || (self.total > 0 && written > self.total) {
             return;
         }
         if written < state.written {
@@ -226,48 +321,11 @@ impl Growing {
     /// Reads `buf.len()` bytes or fewer from `offset`, waiting for them to come in: 0 at the end; fails when the
     /// download failed, ended short, or brought nothing for 45 s (`Mornye stream stalled`).
     pub fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
-        if offset >= self.total || buf.is_empty() {
-            return Ok(0);
-        }
-        let end = self.total.min(offset.saturating_add(buf.len() as u64));
         loop {
-            let (available, all_in) = {
-                let state = lock(&self.state);
-                if let Some(error) = &state.failed {
-                    return Err(std::io::Error::other(error.clone()));
-                }
-                if state.done {
-                    (self.total, true)
-                } else {
-                    (state.written, false)
-                }
-            };
-            if offset < available {
-                let want = (end.min(available) - offset) as usize;
-                let read = self.read_file(offset, &mut buf[..want])?;
-                if read > 0 {
-                    return Ok(read);
-                }
+            // No limit of its own: the stall ends it.
+            if let Some(read) = self.read_at_for(offset, buf, POLL)? {
+                return Ok(read);
             }
-            let state = lock(&self.state);
-            if let Some(error) = &state.failed {
-                return Err(std::io::Error::other(error.clone()));
-            }
-            // All of it was said to be in, yet the file has nothing more.
-            if all_in {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    "Mornye stream ended before the declared length",
-                ));
-            }
-            if state.last_movement.elapsed() > self.stall {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "Mornye stream stalled",
-                ));
-            }
-            // Woken early when more comes in.
-            let _ = self.moved.wait_timeout(state, POLL);
         }
     }
 
@@ -280,25 +338,18 @@ impl Growing {
         buf: &mut [u8],
         wait: Duration,
     ) -> std::io::Result<Option<usize>> {
-        if offset >= self.total || buf.is_empty() {
+        // Past the end the server told: the end, whatever became of the download.
+        if buf.is_empty() || (self.total > 0 && offset >= self.total) {
             return Ok(Some(0));
         }
         let until = Instant::now() + wait;
-        let end = self.total.min(offset.saturating_add(buf.len() as u64));
         loop {
-            let (available, all_in) = {
-                let state = lock(&self.state);
-                if let Some(error) = &state.failed {
-                    return Err(std::io::Error::other(error.clone()));
-                }
-                if state.done {
-                    (self.total, true)
-                } else {
-                    (state.written, false)
-                }
-            };
-            if offset < available {
-                let want = (end.min(available) - offset) as usize;
+            let Available { upto, end, all_in } = self.available()?;
+            if end.is_some_and(|end| offset >= end) {
+                return Ok(Some(0));
+            }
+            if offset < upto {
+                let want = (upto - offset).min(buf.len() as u64) as usize;
                 let read = self.read_file(offset, &mut buf[..want])?;
                 if read > 0 {
                     return Ok(Some(read));
@@ -308,6 +359,7 @@ impl Growing {
             if let Some(error) = &state.failed {
                 return Err(std::io::Error::other(error.clone()));
             }
+            // All of it was said to be in, yet the file has nothing more.
             if all_in {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::UnexpectedEof,
@@ -454,8 +506,50 @@ mod tests {
         let head = mp4(&[ftyp(), moov(b"soun", b"mp4a", b"esds"), mdat.clone()]);
         assert_eq!(playable(&head), Some(Playable::Mp4));
         assert_eq!(playable(&head).unwrap().content_type(), "audio/mp4");
-        let alac = mp4(&[ftyp(), moov(b"soun", b"alac", &[]), mdat]);
-        assert_eq!(playable(&alac), Some(Playable::Mp4));
+        assert_eq!(playable(&head).unwrap().codec(), "aac");
+        assert_eq!(playable(&head).unwrap().sound(), (None, None));
+    }
+
+    /// An ALAC sample entry's cookie: version and flags, then its 24 bytes.
+    fn alac_cookie(rate: u32, bits: u8) -> Vec<u8> {
+        let mut cookie = vec![0u8; 4];
+        cookie.extend(4096u32.to_be_bytes());
+        cookie.extend([0, bits, 40, 10, 14, 2]);
+        cookie.extend(255u16.to_be_bytes());
+        cookie.extend([0u8; 8]);
+        cookie.extend(rate.to_be_bytes());
+        mp4_box(b"alac", &cookie)
+    }
+
+    #[test]
+    fn a_fast_start_mp4_with_alac_in_it_is_told_from_aac() {
+        let mdat = mp4_box(b"mdat", &[1u8; 1000]);
+        let head = |cookie: &[u8]| mp4(&[ftyp(), moov(b"soun", b"alac", cookie), mdat.clone()]);
+        let hi_res = playable(&head(&alac_cookie(96_000, 24))).unwrap();
+        assert_eq!(
+            hi_res,
+            Playable::Alac {
+                sample_rate: Some(96_000),
+                bit_depth: Some(24)
+            }
+        );
+        assert_eq!(hi_res.codec(), "alac");
+        assert_eq!(hi_res.content_type(), "audio/mp4");
+        assert_eq!(hi_res.sound(), (Some(96_000), Some(24)));
+        // No cookie, one cut short, and one that says nonsense: ALAC all the same, with nothing said of its sound.
+        for cookie in [
+            Vec::new(),
+            alac_cookie(96_000, 24)[..20].to_vec(),
+            alac_cookie(1, 0),
+        ] {
+            assert_eq!(
+                playable(&head(&cookie)),
+                Some(Playable::Alac {
+                    sample_rate: None,
+                    bit_depth: None
+                })
+            );
+        }
     }
 
     #[test]
@@ -542,7 +636,7 @@ mod tests {
                 growing.finished(true);
             })
         };
-        assert_eq!(growing.total(), data.len() as u64);
+        assert_eq!(growing.total(), Some(data.len() as u64));
         let read = read_all(&growing).unwrap();
         writer.join().unwrap();
         assert_eq!(read, data);
@@ -552,6 +646,59 @@ mod tests {
         assert_eq!(growing.read_at(5, &mut buf).unwrap(), 10);
         assert_eq!(&buf, &data[5..15]);
         drop(growing);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_of_unknown_length_is_read_to_where_its_download_ends() {
+        let dir = folder("no-length");
+        let (part, file) = (dir.join("audio.m4a.part"), dir.join("audio.m4a"));
+        let data: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+        let growing = Growing::new(part.clone(), file.clone(), 0);
+        assert_eq!(growing.total(), None);
+        let writer = {
+            let (growing, data, part, file) =
+                (growing.clone(), data.clone(), part.clone(), file.clone());
+            std::thread::spawn(move || {
+                let mut out = std::fs::File::create(&part).unwrap();
+                for chunk in data.chunks(3_000) {
+                    std::thread::sleep(Duration::from_millis(30));
+                    out.write_all(chunk).unwrap();
+                    out.flush().unwrap();
+                    growing.wrote(out.stream_position().unwrap());
+                }
+                drop(out);
+                std::fs::rename(&part, &file).unwrap();
+                // The reader has all there is by now and must not take that for the end by itself.
+                std::thread::sleep(Duration::from_millis(150));
+                growing.finished(true);
+            })
+        };
+        // Ahead of what is in: not the end, only not yet.
+        let mut buf = [0u8; 10];
+        assert_eq!(
+            growing
+                .read_at_for(1_000_000, &mut buf, Duration::from_millis(5))
+                .unwrap(),
+            None
+        );
+        assert_eq!(read_all(&growing).unwrap(), data);
+        writer.join().unwrap();
+        assert_eq!(growing.total(), Some(data.len() as u64));
+        assert_eq!(growing.read_at(1_000_000, &mut buf).unwrap(), 0);
+        assert_eq!(growing.read_at(5, &mut buf).unwrap(), 10);
+        assert_eq!(&buf, &data[5..15]);
+
+        // A download that fails is a failure for the reader, never an end.
+        let broken = Growing::new(dir.join("b.m4a.part"), dir.join("b.m4a"), 0);
+        std::fs::write(dir.join("b.m4a.part"), vec![1u8; 100]).unwrap();
+        broken.wrote(100);
+        let mut most = [0u8; 200];
+        assert_eq!(broken.read_at(0, &mut most).unwrap(), 100);
+        broken.finished(false);
+        assert_eq!(broken.total(), None);
+        assert!(broken.read_at(100, &mut most).is_err());
+        drop((growing, broken));
         let _ = std::fs::remove_dir_all(dir);
     }
 

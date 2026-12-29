@@ -535,6 +535,8 @@ impl Mornye {
         let transfer = {
             let (tx, growing) = (tx.clone(), Arc::clone(&growing));
             move |t: &Transfer| {
+                // The player here is served over HTTP and is told the whole length first: a song whose server tells
+                // none (Apple Music's lossless ones) starts once it is all in.
                 if t.total == 0 || !live::playable_name(&t.file) {
                     return;
                 }
@@ -608,24 +610,15 @@ impl Mornye {
         });
         match came {
             Came::Live(g, playable) => {
-                let total = g.total();
-                let mut info = match &playable {
-                    Playable::Flac {
-                        sample_rate,
-                        bit_depth,
-                    } => {
-                        json!({ "sample_rate": sample_rate, "bit_depth": bit_depth })
-                    }
-                    Playable::Mp4 => json!({}),
-                };
-                info["duration_ms"] = json!(known_ms);
-                let codec = match playable {
-                    Playable::Flac { .. } => "flac",
-                    // A fast-start MP4: AAC or ALAC; told apart once it is whole.
-                    Playable::Mp4 => "aac",
-                };
+                let total = g.total().unwrap_or(0);
+                let (sample_rate, bit_depth) = playable.sound();
+                let info = json!({
+                    "sample_rate": sample_rate,
+                    "bit_depth": bit_depth,
+                    "duration_ms": known_ms,
+                });
                 let url = self.hand(Body::Growing(g), total, playable.content_type());
-                Ok(self.stream_of(url, codec, &info, total, None))
+                Ok(self.stream_of(url, playable.codec(), &info, total, None))
             }
             Came::Whole(downloaded) => {
                 if downloaded.decryption_key.is_some() {
