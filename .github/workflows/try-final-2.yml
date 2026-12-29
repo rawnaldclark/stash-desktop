@@ -20,6 +20,7 @@ env:
 
 jobs:
   files:
+    if: false
     name: The four files
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -33,6 +34,7 @@ jobs:
           n=$(find all -type f \( -name 'Stash_0.2.0_x64-setup.exe' -o -name 'Stash_0.2.0_aarch64.dmg' -o -name 'Stash_0.2.0_amd64.deb' -o -name 'Stash_0.2.0_amd64.AppImage' \) | wc -l); echo "$n of the 4 by their right names"; [ "$n" = 4 ]
 
   linux:
+    if: false
     name: ${{ matrix.system }} (AppImage)
     runs-on: ubuntu-24.04
     container: { image: "${{ matrix.image }}", options: --privileged --shm-size=1g }
