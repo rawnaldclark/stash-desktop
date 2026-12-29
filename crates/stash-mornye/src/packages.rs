@@ -1109,7 +1109,11 @@ impl Packages {
         else {
             return Ok(None);
         };
-        self.remember(key, std::slice::from_ref(&track));
+        // An add-on that finds nothing may still answer with a made-up name ("Amazon Track B0..."): that never replaces what
+        // the search said of the song.
+        if track.duration_ms.is_some() && !track.artists.trim().is_empty() {
+            self.remember(key, std::slice::from_ref(&track));
+        }
         Ok(Some(track))
     }
 
