@@ -2,8 +2,7 @@
 name: Try the final files
 
 on:
-  push:
-    branches: ['claude/linux-try-*']
+  workflow_dispatch:
 
 permissions:
   contents: read
