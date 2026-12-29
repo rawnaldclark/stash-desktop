@@ -20,6 +20,7 @@ env:
 
 jobs:
   files:
+    if: ${{ contains(github.event.head_commit.message, '[mac]') }}
     name: The four files
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -33,6 +34,7 @@ jobs:
           n=$(find all -type f \( -name 'Stash_0.2.0_x64-setup.exe' -o -name 'Stash_0.2.0_aarch64.dmg' -o -name 'Stash_0.2.0_amd64.deb' -o -name 'Stash_0.2.0_amd64.AppImage' \) | wc -l); echo "$n of the 4 by their right names"; [ "$n" = 4 ]
 
   ubuntu:
+    if: ${{ !contains(github.event.head_commit.message, '[mac]') }}
     name: Ubuntu 24.04 (.deb, over beta 4)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -63,6 +65,7 @@ jobs:
         with: { name: pictures-ubuntu, path: "*.png", retention-days: 14 }
 
   linux:
+    if: ${{ !contains(github.event.head_commit.message, '[mac]') }}
     name: ${{ matrix.system }} (AppImage)
     runs-on: ubuntu-24.04
     container: { image: "${{ matrix.image }}", options: --privileged --shm-size=1g }
@@ -115,6 +118,7 @@ jobs:
         with: { name: "pictures-${{ matrix.system }}", path: "*.png", retention-days: 14 }
 
   windows:
+    if: ${{ !contains(github.event.head_commit.message, '[mac]') }}
     name: Windows (installer, over beta 4)
     runs-on: windows-latest
     timeout-minutes: 25
@@ -140,6 +144,7 @@ jobs:
         with: { name: pictures-windows, path: "*.png", retention-days: 14 }
 
   mac:
+    if: ${{ contains(github.event.head_commit.message, '[mac]') }}
     name: ${{ matrix.image }} (.dmg, over beta 4)
     runs-on: ${{ matrix.image }}
     timeout-minutes: 40
