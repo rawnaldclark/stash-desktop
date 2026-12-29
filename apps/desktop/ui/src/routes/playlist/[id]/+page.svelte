@@ -19,6 +19,7 @@
 	import { songs, totalLength } from '../../../lib/ui/format';
 	import { describe } from '../../../lib/desktop/smart';
 	import { folderHref, playlistMenu, under } from '../../../lib/desktop/playlist-folders';
+	import { Settle } from '../../../lib/ui/settle.svelte';
 	import * as acct from '../../../lib/account/account-client';
 	import type { Removal } from '../../../lib/account/account-client';
 	import { removalLine } from '../../../lib/account/words';
@@ -43,12 +44,16 @@
 	let editing = $state(false);
 	let draft = $state('');
 	let confirmDelete = $state(false);
+	/** "Delete this playlist" shows where the bin was pressed: the second click of a double click isn't the answer. */
+	const settle = new Settle();
+	$effect(() => () => settle.end());
 	/** What the delete does here, asked when the question opens (in a Stash account's space it goes from every device signed
 	 *  in to it, or waits while this computer catches up): null until the core said, or without accounts. */
 	let removal = $state<Removal | null>(null);
 	async function ask() {
 		removal = null;
 		confirmDelete = true;
+		settle.begin();
 		if (!ui.accounts || !pl) return;
 		const asked = pl.id;
 		try {
@@ -164,7 +169,7 @@
 			<button type="button" class="act-ib" aria-label="Save as a playlist file" title="Save as a playlist file (.m3u8)" onclick={() => void savePlaylistFile(pl.id)}><Icon name="ios_share" /></button>
 			{#if canPost()}<button type="button" class="act-ib" aria-label="Post {pl.name} to Community" title="Post to Community" aria-haspopup="dialog" onclick={() => void composer.post({ kind: 'playlist', id: pl.id })}><Icon name="groups" /></button>{/if}
 			{#if confirmDelete}
-				<button type="button" class="btn danger" disabled={removal?.how === 'notYet'} onclick={remove}>Delete this playlist</button>
+				<button type="button" class="btn danger" disabled={!settle.ready || removal?.how === 'notYet'} onclick={(e) => settle.answers(e) && void remove()}>Delete this playlist</button>
 				<button type="button" class="btn ghost" onclick={() => (confirmDelete = false)}>Keep it</button>
 				{#if removalSaid}<span class="del-where" role={removal?.how === 'notYet' ? 'status' : undefined}>{removalSaid}</span>{/if}
 			{:else}
