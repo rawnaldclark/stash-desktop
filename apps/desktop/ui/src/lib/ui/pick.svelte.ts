@@ -134,6 +134,7 @@ export function pickedMenu(): { item: LibraryItem; extra: Partial<MenuState> } |
 	const list = P.list;
 	if (!list || P.count === 0) return null;
 	const { places, items } = P.sorted();
-	const extra = { ...list.extra?.(places), picks: places };
+	// A sorted playlist supplies the original positions for removal.
+	const extra = { picks: places, ...list.extra?.(places) };
 	return items.length > 1 ? { item: items[0], extra: { ...extra, group: items } } : { item: items[0], extra };
 }

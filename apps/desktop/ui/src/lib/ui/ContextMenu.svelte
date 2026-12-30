@@ -338,7 +338,7 @@
 				{@render entry('close', 'Remove from Up next', () => run(() => player.removeAt(m.queueIndex!)))}
 			{/if}
 			{#if m.playlistId !== undefined && m.playlistIndex !== undefined}
-				{#if m.playlistIndex > 0}{@render entry('arrow_upward', 'Move up', () => run(() => library.moveInPlaylist(m.playlistId!, m.playlistIndex!, m.playlistIndex! - 1)))}{/if}
+				{#if m.playlistLength !== undefined && m.playlistIndex > 0}{@render entry('arrow_upward', 'Move up', () => run(() => library.moveInPlaylist(m.playlistId!, m.playlistIndex!, m.playlistIndex! - 1)))}{/if}
 				{#if m.playlistLength !== undefined && m.playlistIndex < m.playlistLength - 1}{@render entry('arrow_downward', 'Move down', () => run(() => library.moveInPlaylist(m.playlistId!, m.playlistIndex!, m.playlistIndex! + 1)))}{/if}
 				{@render entry('delete', 'Remove from this playlist', () => run(() => library.removeFromPlaylist(m.playlistId!, m.playlistIndex!)))}
 			{/if}
