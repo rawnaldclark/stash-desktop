@@ -154,3 +154,5 @@ export const answer = (choice: Choice, q: Question) =>
 export const release = (send: boolean) => call<MirrorView>('POST', '/api/mirror/release', { send });
 /** What deleting the playlist `id` does here. */
 export const removal = (id: string | number) => call<Removal>('GET', `/api/mirror/removal/${encodeURIComponent(String(id))}`);
+/** Whether the account's other devices can be told now: asked of the service itself, so it takes a moment (three seconds at most). */
+export const reached = async (): Promise<boolean> => (await call<{ reached: boolean }>('GET', '/api/mirror/reach')).reached;

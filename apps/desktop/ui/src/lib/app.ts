@@ -9,6 +9,7 @@ import { loadMixes } from './desktop/mixes.svelte';
 import { hearted } from './desktop/liked-origins';
 import { get, writable, type Readable } from 'svelte/store';
 import * as core from './core';
+import { playlistKey, playlistOrder } from './desktop/playlist-order';
 import { Refused, said } from './core';
 import { sessionActive } from './sessions/active';
 import { mergePatch } from './ui/eq/curve';
@@ -885,6 +886,7 @@ function syncPlaylists(rows: core.PlaylistRow[], force: number[] = []): Promise<
 						if (r.follows_checked_ms) p.followsCheckedAt = r.follows_checked_ms;
 					}
 					if (r.rules) p.rules = r.rules;
+					else if (fresh && !r.followed) playlistOrder(playlistKey(p), items, true);
 					if (r.download) p.download = true;
 					if (r.folder) p.folder = r.folder;
 					if (r.external_id) p.external = r.external_id;
@@ -949,17 +951,36 @@ export async function playlistFromFile(): Promise<core.Brought | null> {
 	return c.brought;
 }
 
-/** The library's row of a song; an add-on's track is made a song of the library first. */
-async function rowOf(item: LibraryItem): Promise<number> {
-	const id = libIdOf(item);
-	if (id !== null) return id;
+/** A song known by what it is alone (a Community post's), or by YouTube's name for it too: the core takes these together. */
+function isTold(item: LibraryItem): boolean {
 	const a = addonRefOf(item);
-	if (!a) throw new Refused('That song cannot be kept in your library', 400);
-	const kept = await core.keepFound(a.addon, a.track);
-	counts.set(kept.counts);
-	if (kept.id === undefined) throw new Refused('That song was not kept in your library', 500);
-	return kept.id;
+	const art = item.artwork?.[0]?.url;
+	return !a || (a.addon === core.YOUTUBE && (!art || art.startsWith('https://')));
 }
+
+/** The library's rows of songs, in their order. One that isn't in the library yet (an add-on's track, a song of a Community post) is made one first. */
+async function rowsOf(items: LibraryItem[]): Promise<number[]> {
+	const rows = items.map(libIdOf);
+	const told = items.flatMap((it, i) => (rows[i] === null && isTold(it) ? [i] : []));
+	for (let at = 0; at < told.length; at += PLAY_CHUNK) {
+		const part = told.slice(at, at + PLAY_CHUNK);
+		const kept = await core.keepTold(part.map((i) => describedOf(items[i]!)));
+		counts.set(kept.counts);
+		part.forEach((i, n) => (rows[i] = kept.ids[n] ?? null));
+	}
+	for (const [i, item] of items.entries()) {
+		const a = rows[i] === null && !isTold(item) ? addonRefOf(item) : null;
+		if (!a) continue;
+		const kept = await core.keepFound(a.addon, a.track);
+		counts.set(kept.counts);
+		rows[i] = kept.id ?? null;
+	}
+	return rows.map((id) => {
+		if (id === null) throw new Refused('That song was not kept in your library', 500);
+		return id;
+	});
+}
+const rowOf = async (item: LibraryItem): Promise<number> => (await rowsOf([item]))[0]!;
 
 // ------------------------------------------------------------------------------------------------ saving songs (desktop)
 
@@ -971,8 +992,7 @@ function savedWords(queued: number, asked: number): string {
 /** Saves songs to this computer (an add-on's track is kept in the library first). Answers the words to say. */
 export function saveSongs(items: LibraryItem[]): Promise<string> {
 	return change(async () => {
-		const ids: number[] = [];
-		for (const it of items) ids.push(await rowOf(it));
+		const ids = await rowsOf(items);
 		const queued = (await core.saveSongs({ ids })).queued ?? 0;
 		// Put on the list, but none of the listener's sources can save songs (or Stash is offline): said, not promised.
 		const savers = get(addonStore).some((a) => a.enabled && !a.problem && a.resources.includes('download'));
@@ -1170,8 +1190,7 @@ const library: LibraryAPI = {
 	},
 	addToPlaylist: (id, items) =>
 		change(async () => {
-			const ids: number[] = [];
-			for (const it of items) ids.push(await rowOf(it));
+			const ids = await rowsOf(items);
 			await took(await core.addToPlaylist(pid(id), ids), [pid(id)]);
 		}),
 	removeFromPlaylist: (id, index) =>

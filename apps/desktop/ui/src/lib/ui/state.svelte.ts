@@ -146,8 +146,9 @@ export type Choice = {
 	/** A heading over this entry: it starts a part of the menu ("View as"). */
 	head?: string;
 };
-/** A menu of choices (a playlist's, a folder's): `label` names it for a screen reader, `title` heads it. */
-export type ChoicesState = { x: number; y: number; label: string; title?: string; choices: Choice[]; anchor?: HTMLElement | null; up?: boolean };
+/** A menu of choices (a playlist's, a folder's): `label` names it for a screen reader, `title` heads it, `note` says more under it.
+ * `asks`: it is a question whose answer can't be taken back, so a press right after it opened answers nothing (`settle.svelte.ts`). */
+export type ChoicesState = { x: number; y: number; label: string; title?: string; note?: string; asks?: boolean; choices: Choice[]; anchor?: HTMLElement | null; up?: boolean };
 
 const LS = {
 	get(k: string): string | null {

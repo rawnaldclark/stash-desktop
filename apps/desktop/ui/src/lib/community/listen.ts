@@ -32,6 +32,8 @@ type Snap = Pick<PlayerState, 'current' | 'playing' | 'buffering' | 'positionMs'
 export type ListenDeps = {
 	state: Readable<Snap>;
 	onHeard: (postId: string) => void;
+	/** How much of a post has played, each time it changes (Front row's line under the votes). Not told once it is heard. */
+	onProgress?: (postId: string, playedMs: number) => void;
 	/** A monotonic clock in ms (tests). */
 	now?: () => number;
 };
@@ -69,6 +71,7 @@ export function createListenCounter(deps: ListenDeps) {
 					deps.onHeard(x.postId);
 					return;
 				}
+				deps.onProgress?.(x.postId, total);
 			}
 		}
 		last = { qid: cur.qid, pos: s.positionMs, at: t };

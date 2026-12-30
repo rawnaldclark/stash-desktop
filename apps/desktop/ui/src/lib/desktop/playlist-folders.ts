@@ -4,6 +4,9 @@
  */
 import { importPlaylistFile } from './playlist-files';
 import { goto } from '$app/navigation';
+import { page } from '$app/state';
+import { reached, removal } from '../account/account-client';
+import { removalLine, removalWait } from '../account/words';
 import { library } from '../app';
 import type { Playlist, PlaylistFolder } from '../api';
 import { L, ui, type Choice } from '../ui/state.svelte';
@@ -39,8 +42,42 @@ export function moveTo(p: Pick<Playlist, 'id' | 'name' | 'folder'>, folder: numb
 	);
 }
 
-/** A playlist's menu: the folder it is in (or none), and a new folder for it. `pin`: with "Pin to Home" first (a right-click's menu;
- * the folder button's menu is only about folders). */
+/** Deletes a playlist from its menu, without leaving another playlist's page, once the listener says so: it can't be undone. The
+ * core is always asked first where it goes from. With Stash on the listener's own files only, the window shows no account
+ * (`ui.accounts`), but a delete there still goes to every device signed in to it. */
+async function deleteFromMenu(p: Playlist, at: At): Promise<void> {
+	async function remove() {
+		if (!L.playlists.some((x) => x.id === p.id && x.createdAt === p.createdAt)) return;
+		try {
+			await library.deletePlaylist(p.id);
+			ui.toast(`Deleted ${p.name}`);
+			if (page.url.pathname === `/playlist/${p.id}`) await goto('/library?tab=playlists');
+		} catch {
+			// The shell reports the core's error.
+		}
+	}
+	const scope = await removal(p.id).catch(() => null);
+	if (!scope) return ui.toast('Could not check sync status. Try again.');
+	if (scope.how === 'notYet') return ui.toast(scope.message);
+	const everywhere = p.followed ? 'Unfollow on all devices' : 'Delete on all devices';
+	const said = (there: boolean) => [removalLine(scope, !!p.followed), removalWait(scope, ui, there)].filter(Boolean).join(' ') || undefined;
+	ui.openChoices({
+		...at, label: `Delete ${p.name}?`, title: `Delete ${p.name}?`, note: said(true), asks: true,
+		choices: [
+			{ icon: 'close', label: 'Keep it', run: () => {} },
+			{ icon: 'delete', label: scope.how === 'allDevices' ? everywhere : 'Delete this playlist', danger: true, run: () => void remove() }
+		]
+	});
+	// Set to work online, and the network may still not be there: the other devices would hear of it later. Asked once the question shows.
+	if (scope.how !== 'allDevices' || !scope.send || ui.offline) return;
+	const asked = ui.choices;
+	const there = await reached().catch(() => true);
+	// Asked again with more to say: its answers have moved, so they take no press for a moment, as when it was new.
+	if (!there && asked && ui.choices === asked) ui.openChoices({ ...asked, note: said(false) });
+}
+
+/** A playlist's menu: the folder it is in (or none), and a new folder for it. `pin`: with "Pin to Home" first and "Delete playlist"
+ * last (a right-click's menu; the folder button's menu is only about folders). */
 export function playlistMenu(p: Playlist, at: At, pin = false): void {
 	const choices: Choice[] = pin ? [...pinChoices({ kind: 'playlist', id: p.id }), ...postChoice({ kind: 'playlist', id: p.id })] : [];
 	choices.push(...L.folders.map((f): Choice => ({ icon: 'folder', label: f.name, checked: p.folder === f.id, run: () => moveTo(p, f.id) })));
@@ -54,6 +91,7 @@ export function playlistMenu(p: Playlist, at: At, pin = false): void {
 			make: (name) => void library.createFolder(name, p.id).then(() => ui.toast(`Moved ${p.name} to ${name}`), () => {})
 		}
 	});
+	if (pin) choices.push({ icon: 'delete', label: 'Delete playlist', danger: true, run: () => void deleteFromMenu(p, at) });
 	ui.openChoices({ ...at, label: pin ? `Options for ${p.name}` : `Folder for ${p.name}`, title: pin ? p.name : 'Move to folder', choices });
 }
 
