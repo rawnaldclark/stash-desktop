@@ -2,14 +2,12 @@
 //!
 //! YouTube's apps are asked in turn (the one that last gave a stream first) until one names a file of sound by a plain
 //! address that also gives the file's last byte: an app can answer with addresses that play a megabyte (a minute) and
-//! then refuse, or send nothing more, and only asking for the end tells. YouTube does that to some visitors, by the id it
-//! gave them: the app asked first is asked once more as someone new. Scrambled addresses (the web's) are never taken: unscrambling them
-//! is a moving target that Stash leaves alone, as Stash for Android does (`InnerTubeClient.playerForAudio`,
-//! `PreviewUrlExtractor`, `AudioUrlTailProbe`).
+//! then refuse, or send nothing more, and only asking for the end tells. Scrambled addresses (the web's) are never
+//! taken: unscrambling them is a moving target that Stash leaves alone, as Stash for Android does
+//! (`InnerTubeClient.playerForAudio`, `PreviewUrlExtractor`, `AudioUrlTailProbe`).
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -20,9 +18,6 @@ use crate::identity::clean_text;
 
 /// How long the end of a file is waited for.
 const PROBE: Duration = Duration::from_secs(4);
-/// How long a visitor id got in place of one whose streams YouTube cut is kept, whatever YouTube does then: where it cuts
-/// everyone's (a network it does not trust), a new id for each song would change nothing.
-const SAME_VISITOR: Duration = Duration::from_secs(30 * 60);
 /// The longest address taken.
 const URL_CAP: usize = 4_096;
 /// Lossy at 256 kbps or more is the higher tier.
@@ -166,8 +161,6 @@ fn expiry(url: &str) -> Option<i64> {
 pub(crate) struct Players {
     winner: AtomicUsize,
     prober: ureq::Agent,
-    /// When the visitor id was last let go because a stream was cut.
-    new_visitor: Mutex<Option<Instant>>,
 }
 
 impl Default for Players {
@@ -179,7 +172,6 @@ impl Default for Players {
         Self {
             winner: AtomicUsize::new(0),
             prober: config.into(),
-            new_visitor: Mutex::default(),
         }
     }
 }
@@ -202,18 +194,6 @@ impl Players {
         }
     }
 
-    /// Lets go of the visitor id, one of a visitor whose streams YouTube cuts, so that the next question is a new
-    /// visitor's. False when that was done a short while ago already.
-    pub(crate) fn as_someone_new(&self, line: &InnerTube) -> bool {
-        let mut last = self.new_visitor.lock().unwrap();
-        if last.is_some_and(|at| at.elapsed() < SAME_VISITOR) {
-            return false;
-        }
-        *last = Some(Instant::now());
-        line.forget_visitor();
-        true
-    }
-
     /// Where the video `id` plays from; or (`keep`) the file of it to keep.
     pub(crate) fn stream(
         &self,
@@ -225,9 +205,7 @@ impl Players {
             return Err(trouble(Code::NotFound, "that is not a YouTube video"));
         };
         let first = self.winner.load(Ordering::Relaxed) % PLAYERS.len();
-        let mut order: std::collections::VecDeque<usize> = std::iter::once(first)
-            .chain((0..PLAYERS.len()).filter(|n| *n != first))
-            .collect();
+        let order = std::iter::once(first).chain((0..PLAYERS.len()).filter(|n| *n != first));
         // What is said when no app gives a stream: the video's own trouble before the line's.
         let mut not_here: Option<String> = None;
         let mut failed: Option<AddonError> = None;
@@ -236,7 +214,7 @@ impl Players {
         let mut bot_checks = 0;
         // An app named a file that stops after its start.
         let mut cut = false;
-        while let Some(n) = order.pop_front() {
+        for n in order {
             let client: &Client = &PLAYERS[n];
             let answer = match line.call(
                 client,
@@ -273,10 +251,6 @@ impl Players {
             };
             if !self.gives_its_end(&format) {
                 cut = true;
-                // The app that serves most visitors whole files, with Opus: it may well serve the next one.
-                if n == first && self.as_someone_new(line) {
-                    order.push_front(n);
-                }
                 continue;
             }
             if client.opus {
@@ -304,6 +278,8 @@ impl Players {
         // No app gave a stream, and none said why the video would not play: it may be this visitor YouTube won't serve
         // (it has refused some by their id, whatever the video). The id would be kept for good, so it is let go: the next
         // song is asked for as someone new.
+        // Not where a file was cut: that comes and goes with the same id, and a new visitor is asked by most apps whether
+        // they are a bot (16 of 16 by VISIONOS, 2026-12-30).
         if not_here.is_none() && !cut {
             line.forget_visitor();
         }
