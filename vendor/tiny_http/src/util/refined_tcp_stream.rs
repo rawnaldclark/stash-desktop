@@ -121,6 +121,23 @@ impl RefinedTcpStream {
     pub(crate) fn peer_addr(&mut self) -> IoResult<Option<SocketAddr>> {
         self.stream.peer_addr()
     }
+
+    /// What closes the connection, both ways, whoever still reads or writes it.
+    pub(crate) fn hang_up(&self) -> HangUp {
+        HangUp(std::sync::Arc::new(std::sync::Mutex::new(self.stream.clone())))
+    }
+}
+
+/// Closes a connection (see `RefinedTcpStream::hang_up`).
+#[derive(Clone)]
+pub(crate) struct HangUp(std::sync::Arc<std::sync::Mutex<Stream>>);
+
+impl HangUp {
+    pub(crate) fn now(&self) {
+        if let Ok(mut stream) = self.0.lock() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
 }
 
 impl Drop for RefinedTcpStream {
