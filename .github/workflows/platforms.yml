@@ -171,8 +171,6 @@ jobs:
 
   macos:
     name: macOS (Apple Silicon)
-    # Not on this branch: GitHub's few Mac machines are for the release today.
-    if: false
     # The oldest macOS GitHub has: Homebrew's libraries, which go into the app, need the macOS they were built for or a newer one.
     runs-on: macos-15
     steps:
