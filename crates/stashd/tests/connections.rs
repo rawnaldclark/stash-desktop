@@ -61,3 +61,38 @@ fn two_connections_that_arrive_together_are_both_answered() {
         answers.join().unwrap();
     }
 }
+
+/// A body that gives a little of what was told, and then fails.
+struct BreaksOff(bool);
+
+impl Read for BreaksOff {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if std::mem::replace(&mut self.0, true) {
+            return Err(std::io::Error::other("the stream is gone"));
+        }
+        buf[..4].copy_from_slice(b"some");
+        Ok(4)
+    }
+}
+
+/// An answer that breaks off ends its connection. As published, the library left it open: a client that keeps its
+/// connections, as the engine on Windows does, waited for the rest for good, and the song stood still.
+#[test]
+fn an_answer_that_breaks_off_ends_its_connection() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    std::thread::spawn(move || {
+        for request in server.incoming_requests() {
+            let _ = request.respond(
+                tiny_http::Response::new(tiny_http::StatusCode(200), Vec::new(), BreaksOff(false), Some(100_000), None)
+                    .with_chunked_threshold(usize::MAX),
+            );
+        }
+    });
+    let mut connection = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    connection.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    connection.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+    let mut answer = Vec::new();
+    connection.read_to_end(&mut answer).expect("the connection to end, not to stay silent");
+    assert!(answer.ends_with(b"\r\n\r\nsome"), "{:?}", String::from_utf8_lossy(&answer));
+}

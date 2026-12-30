@@ -47,6 +47,11 @@ const ANSWERED_FOR: Duration = Duration::from_secs(12 * 3600);
 const MOST_LINKS: usize = 64;
 /// How many times a stream that broke off is picked up again.
 const PICK_UPS: u32 = 3;
+/// How much more of it has to come for a stream picked up again to count as going on: it may break off as often again.
+const GOES_ON: u64 = 256 * 1024;
+/// How long YouTube may send nothing of a stream that is being read before it counts as broken off. It cuts some files
+/// after their first megabyte and leaves the connection open: the song stood still at 1:04, without end.
+const YOUTUBE_SILENT: Duration = Duration::from_secs(12);
 /// How many servers the engine may be reaching through the relay at once (the oldest go first).
 const MOST_ORIGINS: usize = 256;
 /// The largest playlist the relay reads and rewrites.
@@ -109,6 +114,9 @@ struct Link {
     forget: Option<Forget>,
     /// A copy is being written from one of the link's answers (one at a time).
     copying: Arc<AtomicBool>,
+    /// From which byte on its server gives nothing more ([`YOUTUBE_SILENT`]): the engine, asking again from there, is
+    /// told so at once, and the song ends there. `u64::MAX` while nothing is known of it.
+    cut_at: Arc<AtomicU64>,
 }
 
 impl Relays {
@@ -311,6 +319,7 @@ impl Relays {
                 at: Instant::now(),
                 forget,
                 copying: Arc::new(AtomicBool::new(false)),
+                cut_at: Arc::new(AtomicU64::new(u64::MAX)),
             }),
         );
         Located {
@@ -371,7 +380,14 @@ impl Relays {
             .iter()
             .find(|h| h.field.equiv("Range"))
             .map(|h| h.value.as_str().to_string());
-        let mut upstream = match downloads::open_stream(&link.url, link.reach, range.as_deref()) {
+        let from = range.as_deref().and_then(asked_from).unwrap_or(0);
+        if from >= link.cut_at.load(Ordering::Acquire) {
+            let _ = request.respond(plain(410, "the stream gives nothing from there on"));
+            return;
+        }
+        let silence = (link.addon.as_deref() == Some(stash_core::youtube::ID)).then_some(YOUTUBE_SILENT);
+        let opened = downloads::open_stream_watched(&link.url, link.reach, range.as_deref(), silence);
+        let mut upstream = match opened {
             Ok(upstream) => upstream,
             Err(trouble) => {
                 if let Some(forget) = &link.forget {
@@ -467,10 +483,13 @@ impl Relays {
         let body = Resume {
             url: link.url.clone(),
             reach: link.reach,
+            silence,
             body: upstream.body,
             at,
             end,
             tries: 0,
+            picked_up_at: at,
+            cut_at: Arc::clone(&link.cut_at),
         };
         let respond = |body: Box<dyn Read + Send>| {
             let response = Response::new(status, headers, body, length, None);
@@ -628,6 +647,11 @@ impl Relays {
     }
 }
 
+/// The first byte a `Range` header asks for ("bytes=100-", "bytes=100-199").
+fn asked_from(range: &str) -> Option<u64> {
+    range.trim().strip_prefix("bytes=")?.split('-').next()?.trim().parse().ok()
+}
+
 /// Whether a server's `status` says the link it was asked at is no good any more (expired, refused, gone).
 fn gone_for_good(status: u16) -> bool {
     matches!(status, 401 | 403 | 404 | 410)
@@ -775,26 +799,43 @@ fn span(range: &str) -> Option<(u64, u64, Option<u64>)> {
 struct Resume {
     url: String,
     reach: Reach,
+    /// How long its server may send nothing before that counts as broken off.
+    silence: Option<Duration>,
     body: Box<dyn Read + Send>,
     /// Where the stream is in the whole of it.
     at: u64,
     /// Where it ends (after its last byte).
     end: Option<u64>,
+    /// How many times it was picked up again since it last went on, and where it was then.
     tries: u32,
+    picked_up_at: u64,
+    /// The link's: told where a watched stream ended for good.
+    cut_at: Arc<AtomicU64>,
 }
 
 impl Resume {
+    /// Whether the server still gives the stream's first byte: it is the rest that is kept back then, and not this
+    /// computer's line that is down (the engine asks again, and the song goes on once the line is back).
+    fn gives_its_start(&self) -> bool {
+        downloads::open_stream_watched(&self.url, self.reach, Some("bytes=0-0"), Some(Duration::from_secs(4)))
+            .is_ok_and(|answer| (200..300).contains(&answer.status))
+    }
+
     fn pick_up(&mut self) -> bool {
         let Some(end) = self.end else {
             return false;
         };
+        if self.at >= self.picked_up_at + GOES_ON {
+            self.tries = 0;
+        }
         if self.tries >= PICK_UPS || self.at >= end {
             return false;
         }
         self.tries += 1;
+        self.picked_up_at = self.at;
         std::thread::sleep(Duration::from_millis(400 * u64::from(self.tries)));
         let asked = format!("bytes={}-{}", self.at, end - 1);
-        match downloads::open_stream(&self.url, self.reach, Some(&asked)) {
+        match downloads::open_stream_watched(&self.url, self.reach, Some(&asked), self.silence) {
             Ok(upstream)
                 if upstream.status == 206
                     && !upstream.encoded
@@ -828,6 +869,9 @@ impl Read for Resume {
                 Err(e) => e,
             };
             if !self.pick_up() {
+                if self.silence.is_some() && self.gives_its_start() {
+                    self.cut_at.fetch_min(self.at, Ordering::AcqRel);
+                }
                 return Err(broke);
             }
         }
@@ -1073,6 +1117,9 @@ mod tests {
             at: 0,
             end: Some(data.len() as u64),
             tries: 0,
+            picked_up_at: 0,
+            cut_at: Arc::new(AtomicU64::new(u64::MAX)),
+            silence: None,
         };
         let mut got = Vec::new();
         stream.read_to_end(&mut got).unwrap();
@@ -1096,6 +1143,9 @@ mod tests {
             at: 0,
             end: Some(10),
             tries: PICK_UPS,
+            picked_up_at: 0,
+            cut_at: Arc::new(AtomicU64::new(u64::MAX)),
+            silence: None,
         };
         let mut got = Vec::new();
         let said = stream.read_to_end(&mut got);
@@ -1110,6 +1160,9 @@ mod tests {
             at: 0,
             end: Some(4),
             tries: PICK_UPS,
+            picked_up_at: 0,
+            cut_at: Arc::new(AtomicU64::new(u64::MAX)),
+            silence: None,
         };
         let mut got = Vec::new();
         assert_eq!(
