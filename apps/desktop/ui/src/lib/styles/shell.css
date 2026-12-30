@@ -342,7 +342,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .seg-i[aria-selected='true'] { background: var(--wp-field); color: var(--wp-text); }
 .pn-close { position: relative; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; color: var(--wp-text-2); transition: color var(--dur-short), background-color var(--dur-short); }
 @media (hover: hover) and (pointer: fine) { .pn-close:hover { color: var(--wp-text); background: var(--wp-hover); } }
-.pn-body { flex: 1; min-height: 0; overflow: hidden auto; }
+/* (the bar for picked songs floats over the main part, not over the panel) */
+.pn-body { --pick-clear: 0px; flex: 1; min-height: 0; overflow: hidden auto; }
 .pn-queue { padding: 4px 16px calc(var(--bar-clear) + 8px); }
 .pn-queue .caps { display: block; margin: 12px 0 8px; }
 .q-row { position: relative; display: flex; align-items: center; gap: 4px; height: 60px; margin: 0 -8px; padding: 0 8px; border-radius: 8px; transition: background-color 150ms var(--ease-standard); }
@@ -481,6 +482,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .rd-active > :not(.wrows), .rd-active > .wrows > * { will-change: transform; }
 .rd-active > :not(.rd-drag, .wrows), .rd-active > .wrows > :not(.rd-drag) { transition: transform 160ms var(--ease-standard); }
 .rd-drag { z-index: 5; background: var(--wp-field); box-shadow: 0 10px 28px -10px rgb(0 0 0 / .55); transition: none !important; }
+/* A song's row is solid while it is dragged, also under the pointer, picked or marked: the rows it passes don't show through it. */
+.trk-row.rd-drag.rd-drag, .q-row.rd-drag.rd-drag { background: var(--wp-field); }
 .rd-drag .rd-h { cursor: grabbing; }
 @media (prefers-reduced-motion: reduce) { .rd-active > :not(.rd-drag), .rd-active > .wrows > :not(.rd-drag) { transition: none; } }
 

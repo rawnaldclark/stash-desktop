@@ -236,7 +236,7 @@
 				</div>
 			{:else}
 				<!-- Only its own order can be dragged; a sorted list has no handles. -->
-				<div class="trk-list" use:reorder={{ row: '.trk-row', handle: '.rd-h', disabled: !!positions, windowed: { count: items.length, rowHeight: 56, hold: (at) => (held = at) }, onmove: (a, b) => void library.moveInPlaylist(pl.id, a, b) }}>
+				<div class="trk-list" use:reorder={{ row: '.trk-row', handle: '.rd-h', disabled: !!positions, windowed: { count: items.length, rowHeight: 56, hold: (at) => (held = at), key: (at) => items[at]?.key }, onmove: (a, b) => library.moveInPlaylist(pl.id, a, b) }}>
 					<WindowRows {items} {held} key={(it, i) => it.key + i}>
 						{#snippet row(it, i)}
 							<TrackRow item={it} num={i + 1} album handle={!positions} {pick} at={i} onplay={() => play(items, i)} extra={rowMenu([i])} />

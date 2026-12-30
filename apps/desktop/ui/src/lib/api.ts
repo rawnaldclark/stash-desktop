@@ -128,7 +128,8 @@ export interface PlayerAPI {
 	jumpTo(i: number): void;
 	enqueue(items: LibraryItem[], opts?: { next?: boolean }): void;
 	removeAt(i: number): void;
-	move(from: number, to: number): void;
+	/** Done once the queue has the song at its new place (or the move was refused). */
+	move(from: number, to: number): Promise<void>;
 	setShuffle(on: boolean): void;
 	setRepeat(m: RepeatMode): void;
 	setVolume(v: number): void;
