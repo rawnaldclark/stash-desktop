@@ -39,8 +39,13 @@ jobs:
       - name: libmpv
         shell: powershell
         run: ./scripts/fetch-mpv.ps1
-      - name: A song whose stream ends, as the engine takes it
-        run: cargo test -p stashd --test youtube_cut a_song_ends -- --nocapture
+      - name: UI tests
+        working-directory: apps/desktop/ui
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
       - name: Rust tests
         run: cargo test -p stash-core -p stashd --no-fail-fast
 

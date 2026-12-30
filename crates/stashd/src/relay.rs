@@ -381,7 +381,6 @@ impl Relays {
             .find(|h| h.field.equiv("Range"))
             .map(|h| h.value.as_str().to_string());
         let from = range.as_deref().and_then(asked_from).unwrap_or(0);
-        eprintln!("{:?} the engine asks for {range:?}, cut at {}", link.at.elapsed(), link.cut_at.load(Ordering::Acquire));
         if from >= link.cut_at.load(Ordering::Acquire) {
             let _ = request.respond(plain(410, "the stream gives nothing from there on"));
             return;
@@ -869,9 +868,7 @@ impl Read for Resume {
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(e) => e,
             };
-            let going_on = self.pick_up();
-            eprintln!("broke at {}: {broke}; goes on: {going_on}", self.at);
-            if !going_on {
+            if !self.pick_up() {
                 if self.silence.is_some() && self.gives_its_start() {
                     self.cut_at.fetch_min(self.at, Ordering::AcqRel);
                 }
