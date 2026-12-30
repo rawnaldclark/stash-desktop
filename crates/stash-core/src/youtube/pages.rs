@@ -67,16 +67,21 @@ pub struct Found {
     pub playlists: Vec<PlaylistCard>,
 }
 
-/// The kind of page a link opens ("ALBUM", "ARTIST", "PLAYLIST"), and the page.
+/// The kind of page a link opens ("ALBUM", "ARTIST", "PLAYLIST"), and the page. A link that does not say its kind is
+/// told by its id.
 fn link(holder: &Value) -> Option<(&str, String)> {
     let browse = holder.pointer("/navigationEndpoint/browseEndpoint")?;
-    let kind = browse
-        .pointer(
-            "/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType",
-        )?
-        .as_str()?
-        .strip_prefix("MUSIC_PAGE_TYPE_")?;
-    Some((kind, page_id(browse.get("browseId")?.as_str()?)?))
+    let id = browse.get("browseId")?.as_str()?;
+    let kind = match browse
+        .pointer("/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType")
+    {
+        Some(said) => said.as_str()?.strip_prefix("MUSIC_PAGE_TYPE_")?,
+        None if id.starts_with("VL") => "PLAYLIST",
+        None if id.starts_with("MPREb_") => "ALBUM",
+        None if id.starts_with("UC") => "ARTIST",
+        None => return None,
+    };
+    Some((kind, page_id(id)?))
 }
 
 /// The groups of a line of runs, split at its " • ": each group's runs.

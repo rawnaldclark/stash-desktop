@@ -4,7 +4,8 @@
 //!
 //! `GET /api/youtube/search?q=`, `/api/youtube/albums?q=` (what its "Albums" filter finds, the first ten),
 //! `/api/youtube/album?id=`, `/api/youtube/artist?id=`, `/api/youtube/playlist?id=`,
-//! `/api/youtube/home`, `/api/youtube/library?kind=playlists|albums|artists`, and
+//! `/api/youtube/home`, `/api/youtube/moods` (the tiles of its moods and genres), `/api/youtube/mood?params=` (the page
+//! a tile opens), `/api/youtube/library?kind=playlists|albums|artists`, and
 //! `/api/youtube/discography?id=&kind=albums|singles` (all of an artist's albums, or singles and EPs).
 //! Each asks YouTube once (a long playlist: once for every hundred songs; a discography: the artist's page, then the
 //! list). Not found when this core has no YouTube Music or the listener switched it off; refused while Stash is
@@ -14,7 +15,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use stash_core::addons::{AddonError, Code};
 use stash_core::youtube::Saved;
-use stash_core::youtube::home::Card;
+use stash_core::youtube::home::{Card, Shelf, Tile};
 use stash_core::youtube::pages::{AlbumCard, ArtistCard, PlaylistCard, Top};
 use stash_core::youtube::parse::Song;
 use tiny_http::{Method, Request};
@@ -70,6 +71,27 @@ fn cards(list: &[Card]) -> Vec<Value> {
         .filter(|c| !matches!(c, Card::Song(s) if s.artist.is_empty()))
         .map(card)
         .collect()
+}
+
+fn shelves(list: &[Shelf]) -> Vec<Value> {
+    list.iter()
+        .map(|shelf| {
+            json!({
+                "title": shelf.title,
+                "over": shelf.over,
+                "cards": cards(&shelf.cards),
+            })
+        })
+        .collect()
+}
+
+/// A tile of the moods and genres; its colour as the window writes colours.
+fn tile(tile: &Tile) -> Value {
+    json!({
+        "title": tile.title,
+        "params": tile.params,
+        "color": tile.color.map(|rgb| format!("#{rgb:06x}")),
+    })
 }
 
 fn songs(list: &[Song]) -> Vec<Value> {
@@ -186,15 +208,18 @@ pub(crate) fn route(
                 "more": page.more.is_some(),
             })
         }),
-        "/api/youtube/home" => youtube.home().map(|shelves| {
+        "/api/youtube/home" => youtube
+            .home()
+            .map(|list| json!({ "shelves": shelves(&list) })),
+        "/api/youtube/moods" => youtube.moods().map(|found| {
             json!({
-                "shelves": shelves.iter().map(|shelf| json!({
-                    "title": shelf.title,
-                    "over": shelf.over,
-                    "cards": cards(&shelf.cards),
-                })).collect::<Vec<_>>(),
+                "moods": found.moods.iter().map(tile).collect::<Vec<_>>(),
+                "genres": found.genres.iter().map(tile).collect::<Vec<_>>(),
             })
         }),
+        "/api/youtube/mood" => youtube
+            .mood(&param("params").unwrap_or_default())
+            .map(|(title, list)| json!({ "title": title, "shelves": shelves(&list) })),
         "/api/youtube/library" => {
             let which = match param("kind").as_deref() {
                 Some("playlists") => Saved::Playlists,

@@ -1,5 +1,6 @@
 //! YouTube Music's home and, for a listener who signed in, their library: the shelves of the home page (each a title
-//! and its cards), the cards of a library page (their playlists, their albums, their artists), and who they are.
+//! and its cards), the cards of a library page (their playlists, their albums, their artists), and who they are. And its
+//! moods and genres: the tiles ("Chill", "Focus", "Jazz"), and the page a tile opens, which is shelves too.
 //!
 //! These pages change shape more than search does (a grid one year, a shelf the next), so their cards are taken from
 //! wherever in the answer they are, and every field is read in each of the forms YouTube writes it.
@@ -9,7 +10,9 @@ use serde_json::Value;
 use super::pages::{
     AlbumCard, ArtistCard, Opens, PlaylistCard, episode, opening_card, opening_row,
 };
-use super::parse::{Song, explicit, kind, page_id, picture, row, second_line, text, video_id};
+use super::parse::{
+    Kind, Song, explicit, kind, page_id, picture, row, second_line, text, video_id,
+};
 
 /// A card of a shelf or of the library: a song plays, the rest open a page.
 #[derive(Debug, Clone, PartialEq)]
@@ -205,47 +208,152 @@ pub fn cards(answer: &Value) -> (Vec<Card>, Option<String>) {
     (found, continuation(answer))
 }
 
+/// The sections of a page of one column (the home page, moods and genres).
+const SECTIONS: &str =
+    "/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer";
+
+fn sections(list: &Value) -> impl Iterator<Item = &Value> {
+    list.get("contents")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+/// A section that is a shelf; nothing when it is none, has no title, or holds no card Stash shows.
+fn shelf(section: &Value) -> Option<Shelf> {
+    let shelf = section
+        .get("musicCarouselShelfRenderer")
+        .or_else(|| section.get("musicShelfRenderer"))?;
+    let header = shelf
+        .pointer("/header/musicCarouselShelfBasicHeaderRenderer")
+        .unwrap_or(shelf);
+    let title = words(header.get("title"))?;
+    let mut cards = Vec::new();
+    cards_in(shelf.get("contents").unwrap_or(&Value::Null), &mut cards);
+    (!cards.is_empty()).then(|| Shelf {
+        title,
+        over: words(header.get("strapline")),
+        cards,
+    })
+}
+
 /// The shelves of the home page's answer (the first, or one of "the rest"), and the token for the rest.
 pub fn shelves(answer: &Value) -> (Vec<Shelf>, Option<String>) {
     let list = answer
-        .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer")
+        .pointer(SECTIONS)
         .or_else(|| answer.pointer("/continuationContents/sectionListContinuation"));
     let Some(list) = list else {
         return (Vec::new(), None);
     };
-    let mut shelves = Vec::new();
-    for section in list
-        .get("contents")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(shelf) = section
-            .get("musicCarouselShelfRenderer")
-            .or_else(|| section.get("musicShelfRenderer"))
-        else {
-            continue;
-        };
-        let header = shelf
-            .pointer("/header/musicCarouselShelfBasicHeaderRenderer")
-            .unwrap_or(shelf);
-        let Some(title) = words(header.get("title")) else {
-            continue;
-        };
-        let mut cards = Vec::new();
-        cards_in(shelf.get("contents").unwrap_or(&Value::Null), &mut cards);
-        if !cards.is_empty() {
-            shelves.push(Shelf {
-                title,
-                over: words(header.get("strapline")),
-                cards,
-            });
-        }
-    }
+    let shelves = sections(list).filter_map(shelf).collect();
     let more = list
         .get("continuations")
         .and_then(|value| continuation(&serde_json::json!({ "c": value })));
     (shelves, more)
+}
+
+/// The page of YouTube Music's moods and genres, and the page each of its tiles opens (with the tile's params).
+pub const MOODS: &str = "FEmusic_moods_and_genres";
+pub const MOOD: &str = "FEmusic_moods_and_genres_category";
+
+/// A tile of the moods and genres page: "Chill", "Focus", "Jazz".
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tile {
+    pub title: String,
+    /// What picks its page.
+    pub params: String,
+    /// The colour YouTube gives it, as 0xRRGGBB.
+    pub color: Option<u32>,
+}
+
+/// YouTube Music's moods and its genres, each in its order. One the page did not show is empty.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Moods {
+    pub moods: Vec<Tile>,
+    pub genres: Vec<Tile>,
+}
+
+/// What a tile opens its page with, when it is written as YouTube writes it.
+pub(super) fn mood_params(text: &str) -> Option<&str> {
+    let fits = !text.is_empty()
+        && text.len() <= 256
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'%' | b'='));
+    fits.then_some(text)
+}
+
+fn tile(item: &Value) -> Option<Tile> {
+    let button = item.get("musicNavigationButtonRenderer")?;
+    let opens = button.pointer("/clickCommand/browseEndpoint")?;
+    if opens.get("browseId")?.as_str()? != MOOD {
+        return None;
+    }
+    Some(Tile {
+        title: words(button.get("buttonText"))?,
+        params: mood_params(opens.get("params")?.as_str()?)?.to_string(),
+        color: button
+            .pointer("/solid/leftStripeColor")
+            .and_then(Value::as_u64)
+            .map(|argb| (argb & 0xff_ffff) as u32),
+    })
+}
+
+/// The tiles of the moods and genres page. Its grids look the same and are told apart by their titles (in English, as
+/// Stash always asks), never by their place: signed in, a "For you" grid stands above them. A page whose moods go by
+/// another title still gives them when one grid alone is neither genres nor "For you"; genres are never shown as moods.
+pub fn moods(answer: &Value) -> Moods {
+    let grids: Vec<(String, Vec<Tile>)> = answer
+        .pointer(SECTIONS)
+        .into_iter()
+        .flat_map(sections)
+        .filter_map(|section| {
+            let grid = section.get("gridRenderer")?;
+            let title = words(grid.pointer("/header/gridHeaderRenderer/title"))
+                .unwrap_or_default()
+                .to_lowercase();
+            let mut tiles: Vec<Tile> = Vec::new();
+            for tile in grid.get("items")?.as_array()?.iter().filter_map(tile) {
+                if !tiles.iter().any(|known| known.params == tile.params) {
+                    tiles.push(tile);
+                }
+            }
+            (!tiles.is_empty()).then_some((title, tiles))
+        })
+        .collect();
+    let named = |word: &str| grids.iter().find(|(title, _)| title.contains(word));
+    let only_other = || {
+        let mut others = grids
+            .iter()
+            .filter(|(title, _)| !title.contains("genre") && !title.contains("for you"));
+        others.next().filter(|_| others.next().is_none())
+    };
+    let tiles = |grid: Option<&(String, Vec<Tile>)>| grid.map(|(_, t)| t.clone());
+    Moods {
+        moods: tiles(named("mood").or_else(only_other)).unwrap_or_default(),
+        genres: tiles(named("genre")).unwrap_or_default(),
+    }
+}
+
+/// The page a tile opens: its title, and its shelves in YouTube's order (a mood's are playlists; a genre's are songs,
+/// playlists and albums). A genre's shelf of music videos is left out, as on the phone.
+pub fn mood(answer: &Value) -> (Option<String>, Vec<Shelf>) {
+    let shelves = answer
+        .pointer(SECTIONS)
+        .into_iter()
+        .flat_map(sections)
+        .filter_map(shelf)
+        .filter(|shelf| {
+            !shelf
+                .cards
+                .iter()
+                .all(|card| matches!(card, Card::Song(song) if song.kind != Some(Kind::Song)))
+        })
+        .collect();
+    (
+        words(answer.pointer("/header/musicHeaderRenderer/title")),
+        shelves,
+    )
 }
 
 /// Who signed in, from the answer to `account/accounts_list` (or the account menu): the account picked, else the
