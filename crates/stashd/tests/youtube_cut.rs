@@ -309,20 +309,20 @@ fn parts(client: &Client) -> usize {
 const THE_CUT: i64 = 5_943;
 
 #[test]
-fn a_visitor_whose_files_are_cut_is_asked_for_as_someone_new() {
+fn a_cut_file_is_passed_over_and_the_visitor_stays_who_they_are() {
     let Some(engine) = engine() else { return };
-    let (api, asked) = youtube(|app, visitor| match (app, visitor) {
-        ("VISIONOS", "FIRST") => Some(Served::Refused),
-        ("VISIONOS", _) => Some(Served::Whole),
-        _ => Some(Served::Silent),
+    let (api, asked) = youtube(|app, _| match app {
+        "VISIONOS" => Some(Served::Refused),
+        _ => Some(Served::Whole),
     });
-    let client = playing("new", &api, engine);
+    let client = playing("over", &api, engine);
     let state = until(&client, "the song past its first megabyte", 20, |s| at(s) > THE_CUT + 1_500);
     assert_eq!((state["served_by"].as_str(), state["error"].is_null()), (Some("youtube"), true), "{state}");
+    // Not asked again as a new visitor: YouTube asks those whether they are a bot.
     let asked = asked.lock().unwrap();
     assert_eq!(asked[0], "VISIONOS as \"FIRST\"", "{asked:?}");
     assert!(asked[1].starts_with("refused bytes="), "{asked:?}");
-    assert_eq!(asked[2], "VISIONOS as \"\"", "{asked:?}");
+    assert_eq!(asked[2], "IOS_PRODUCER as \"FIRST\"", "{asked:?}");
     assert!(asked[3..].iter().all(|a| a.starts_with("whole bytes=")), "{asked:?}");
 }
 
@@ -344,21 +344,15 @@ fn a_file_whose_end_never_comes_is_not_taken() {
     let said = asked.lock().unwrap().clone();
     assert!(said.contains(&"silent bytes=0-0".to_string()), "{said:?}");
     assert!(!said.contains(&"silent bytes=0-".to_string()), "{said:?}");
-    // The next song is not asked for as someone new again: a new visitor each time would change nothing.
-    asked.lock().unwrap().clear();
-    client.post("/api/player/play", json!({ "liked": true }));
-    until(&client, "every app asked again", 20, |_| {
-        asked.lock().unwrap().iter().any(|a| a.starts_with("IOS as"))
-    });
-    let said = asked.lock().unwrap().clone();
-    let apps: Vec<&String> = said.iter().filter(|a| a.contains(" as ")).take(4).collect();
+    // The visitor stays who they are, also when no app gives the song whole.
+    let apps: Vec<&String> = said.iter().filter(|a| a.contains(" as ")).collect();
     assert_eq!(
         apps,
         [
-            "VISIONOS as \"ANOTHER\"",
-            "IOS_PRODUCER as \"ANOTHER\"",
-            "ANDROID_VR as \"ANOTHER\"",
-            "IOS as \"ANOTHER\""
+            "VISIONOS as \"FIRST\"",
+            "IOS_PRODUCER as \"FIRST\"",
+            "ANDROID_VR as \"FIRST\"",
+            "IOS as \"FIRST\""
         ]
     );
 }
