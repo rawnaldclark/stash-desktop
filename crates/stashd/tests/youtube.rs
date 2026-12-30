@@ -142,6 +142,10 @@ fn youtube() -> (String, Asked) {
                     "album_live.json"
                 } else if page.starts_with("UC") {
                     "artist_live.json"
+                } else if page == "FEmusic_moods_and_genres" {
+                    "moods_live.json"
+                } else if page == "FEmusic_moods_and_genres_category" {
+                    "genre_rock_live.json"
                 } else {
                     "playlist_live.json"
                 };
@@ -646,5 +650,49 @@ fn yt_dlp_is_found_beside_the_library_and_switched_by_the_listener() {
     assert_eq!((status, &said["on"]), (200, &json!(false)), "{said}");
     let again = core(&dir.join("library.db"), &api, None);
     assert_eq!(again.get("/api/youtube/ytdlp").1["on"], false);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_window_is_told_the_moods_and_genres_and_what_a_tile_opens() {
+    let dir = std::env::temp_dir().join(format!("stash-youtube-moods-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (base, asked) = youtube();
+    let client = core(
+        &dir.join("library.db"),
+        &format!("{base}/youtubei/v1"),
+        None,
+    );
+
+    let (status, tiles) = client.get("/api/youtube/moods");
+    assert_eq!(status, 200, "{tiles}");
+    assert_eq!(tiles["moods"].as_array().unwrap().len(), 13);
+    assert_eq!(tiles["genres"].as_array().unwrap().len(), 27);
+    assert_eq!(
+        tiles["moods"][5],
+        json!({ "title": "Focus", "params": tiles["moods"][5]["params"], "color": "#cccccc" })
+    );
+
+    let params = tiles["genres"][0]["params"].as_str().unwrap();
+    let (status, page) = client.get(&format!("/api/youtube/mood?params={params}"));
+    assert_eq!(status, 200, "{page}");
+    let kinds: Vec<_> = page["shelves"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["cards"][0]["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["song", "playlist", "playlist", "album"]);
+    assert_eq!(client.get("/api/youtube/mood").0, 404);
+
+    // Offline, or with YouTube Music switched off, YouTube is not asked.
+    let before = asked.lock().unwrap().len();
+    client.post(
+        "/api/addons/enabled",
+        json!({ "id": "youtube", "enabled": false }),
+    );
+    assert_eq!(client.get("/api/youtube/moods").0, 404);
+    assert_eq!(asked.lock().unwrap().len(), before);
     let _ = std::fs::remove_dir_all(&dir);
 }

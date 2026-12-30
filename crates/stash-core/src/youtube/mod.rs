@@ -22,7 +22,7 @@ use serde_json::json;
 
 use crate::addons::{Addon, AddonError, Artwork, BuiltIn, Code, Manifest, StreamInfo, Tier, Track};
 use crate::reach::Reach;
-use home::{Account, Card, Shelf};
+use home::{Account, Card, Moods, Shelf};
 use innertube::{InnerTube, Signed, WEB_REMIX, trouble};
 use login::Login;
 use pages::{AlbumCard, AlbumPage, ArtistPage, Found, PlaylistPage};
@@ -164,6 +164,34 @@ impl YouTube {
             more = after;
         }
         Ok(shelves)
+    }
+
+    /// YouTube Music's moods and genres: the tiles.
+    pub fn moods(&self) -> Result<Moods, AddonError> {
+        let answer = self.line.call_as(
+            &WEB_REMIX,
+            "browse",
+            json!({ "browseId": home::MOODS }),
+            Signed::IfAny,
+        )?;
+        Ok(home::moods(&answer))
+    }
+
+    /// The page the tile with these params opens: its title (when the page says it) and its shelves.
+    pub fn mood(&self, params: &str) -> Result<(Option<String>, Vec<Shelf>), AddonError> {
+        let Some(params) = home::mood_params(params) else {
+            return Err(trouble(
+                Code::NotFound,
+                "that is not a page of YouTube Music",
+            ));
+        };
+        let answer = self.line.call_as(
+            &WEB_REMIX,
+            "browse",
+            json!({ "browseId": home::MOOD, "params": params }),
+            Signed::IfAny,
+        )?;
+        Ok(home::mood(&answer))
     }
 
     /// A page of the listener's library: their playlists, the albums they saved, or the artists of their songs.

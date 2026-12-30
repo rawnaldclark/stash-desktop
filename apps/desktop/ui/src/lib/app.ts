@@ -604,7 +604,7 @@ const player: PlayerAPI = {
 			void command(() => ('entries' in run ? core.enqueue(run.entries, next) : core.enqueueSongs(run.songs, next)));
 	},
 	removeAt: (i) => void (refusedWhileListening('queue') || command(() => core.removeFromQueue(i))),
-	move: (from, to) => void (refusedWhileListening('queue') || command(() => core.moveInQueue(from, to))),
+	move: (from, to) => (refusedWhileListening('queue') ? Promise.resolve() : command(() => core.moveInQueue(from, to))),
 	setShuffle: (on) => void (refusedWhileListening('queue') || command(() => core.setShuffle(on))),
 	setRepeat: (m) => void (refusedWhileListening('queue') || command(() => core.setRepeat(m))),
 	setVolume(v) {
