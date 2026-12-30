@@ -17,8 +17,6 @@ class MoodTiles {
 	tiles = $state.raw<core.TubeMoods>(book.saved());
 	covers = $state.raw<Record<string, string[]>>(book.savedCovers());
 	#off = $state(LS.get(MOODS_OFF_KEY) === '1');
-	/** How far down the Search page was when a tile was opened: Back lands there again. */
-	at: number | null = null;
 	#onScreen = new Set<string>();
 	#asked = new Set<string>();
 	#failed = new Map<string, number>();
