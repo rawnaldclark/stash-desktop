@@ -310,7 +310,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 @keyframes pop { 0% { transform: scale(1); } 40% { transform: scale(1.2); } 70% { transform: scale(.95); } 100% { transform: scale(1); } }
 
 /* ----- main + the wash behind the views */
-.main { position: relative; container: main / inline-size; min-width: 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; }
+/* What the keyboard reaches is scrolled clear of the bars floating over the column's end, not to under them. */
+.main { position: relative; container: main / inline-size; min-width: 0; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; scroll-padding-bottom: calc(var(--bar-clear) + var(--pick-clear, 0px) + var(--take-clear, 0px) + 12px); }
 .main-in { position: relative; min-height: 100%; }
 .wash { position: absolute; left: 0; right: 0; top: 0; height: 360px; pointer-events: none; }
 .wsh {
