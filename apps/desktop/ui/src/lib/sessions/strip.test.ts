@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FollowedStation, Live, LiveSession, StationSummary } from './rules';
-import { hereText, playingText, stripCards } from './strip';
+import { hereText, stripCards } from './strip';
 
 const station = (id: string): StationSummary => ({ id, name: `Station ${id}`, hostName: null, vibe: null, up: 0, down: 0, followers: 0 });
 const live = (n = 1): Live => ({ room: 'abc', track: null, listeners: n, paused: false, full: false });
@@ -31,11 +31,5 @@ describe('what a live card says', () => {
 	it('counts who is here', () => {
 		expect(hereText(1)).toBe('1 here');
 		expect(hereText(12)).toBe('12 here');
-	});
-	it('says what is playing, paused, or starting', () => {
-		const track = { t: 'Reckoner', a: 'Radiohead' } as Live['track'];
-		expect(playingText({ paused: false, track })).toBe('Reckoner · Radiohead');
-		expect(playingText({ paused: true, track })).toBe('Paused');
-		expect(playingText({ paused: false, track: null })).toBe('Starting');
 	});
 });

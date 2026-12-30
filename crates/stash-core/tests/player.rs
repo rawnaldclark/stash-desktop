@@ -76,11 +76,12 @@ fn a_queue_plays_through_and_the_controls_do_what_they_say() {
         (3, Some((Some(1), "One")))
     );
     assert_eq!(first.duration_ms, 1500);
-    // What the sound is: the file's own rate all the way through, on the silent output.
+    // What the sound is: the file's own rate all the way through, on the silent output. The engine is asked for the two
+    // ends one after the other, so while a track starts one answer can name the output and not yet what goes into it.
     let path = until(&player, "the signal path", |s| {
         s.signal
             .as_ref()
-            .is_some_and(|g| g.output.sample_rate.is_some())
+            .is_some_and(|g| g.decoded.sample_rate.is_some() && g.output.sample_rate.is_some())
     })
     .signal
     .unwrap();
