@@ -18,6 +18,7 @@ use stash_core::link::mirror::engine::{Ask, Engine, Host, Member, OFFLINE, Outco
 use stash_core::link::mirror::library::MirroredPlay;
 use stash_core::link::mirror::record::{Choice, LikesAnswer, Record};
 use stash_core::link::mirror::wire::{Dir, Kind};
+use stash_core::link::transport::{SyncError, SyncRequest};
 
 use crate::link::Link;
 use crate::serve::{Reply, State, refuse, reply_json};
@@ -321,6 +322,31 @@ pub(crate) enum Deleted {
 /// up" instead.
 const DELETE_WAIT: Duration = Duration::from_secs(3);
 
+/// How long the delete's question waits to hear that the sync service is there.
+const REACH_WAIT: Duration = Duration::from_secs(3);
+
+/// Whether the sync service answers now. A delete for every device goes out with the next run; without the network it waits
+/// here, and the question says so. The last run can't tell: it may be five minutes old. Asked outside the mirror's and the link's
+/// locks, so a delete pressed meanwhile never waits for it. No answer within [`REACH_WAIT`] counts as none.
+fn reached(state: &State) -> bool {
+    if crate::serve::offline(state) {
+        return false;
+    }
+    let Some((device, space)) = state.link.linked() else { return false };
+    let client = state.link.client();
+    let (said, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let path = format!("/spaces/{}", space.id);
+        let there = match client.call(&SyncRequest::new("GET", &path).auth(&device.auth())) {
+            Ok(_) => true,
+            Err(SyncError::Refused(r)) => r.is_answer(),
+            Err(SyncError::Unreached(_)) => false,
+        };
+        let _ = said.send(there);
+    });
+    heard.recv_timeout(REACH_WAIT).unwrap_or(false)
+}
+
 /// What removing playlist `id` does, read from `library` (the caller's hold of it): never waits for a run in progress. While
 /// what the link keeps couldn't be read (a passing lock as the core started), a playlist the mirror maps waits ("still
 /// catching up"): deleted from here alone, the next start would let it go and every other device would keep it.
@@ -484,7 +510,8 @@ fn outcome_json(o: &Outcome) -> Value {
 
 /// `/api/mirror/*`: `GET /api/mirror`; `POST /api/mirror/sync` (`{front: true}`: the window came to the front, a run at most
 /// every 30 s, answered at once; else a run now, answered when it ends); `POST /api/mirror/answer {choice, since, here, there,
-/// both}`; `POST /api/mirror/release {send}`; `GET /api/mirror/removal/{playlist}`.
+/// both}`; `POST /api/mirror/release {send}`; `GET /api/mirror/removal/{playlist}`; `GET /api/mirror/reach` (whether the other
+/// devices can be told now: `{reached}`, within 3 s).
 pub(crate) fn route(state: &State, request: &mut tiny_http::Request, path: &str) -> anyhow::Result<Option<Reply>> {
     if path != "/api/mirror" && !path.starts_with("/api/mirror/") {
         return Ok(None);
@@ -524,6 +551,7 @@ pub(crate) fn route(state: &State, request: &mut tiny_http::Request, path: &str)
             let body = crate::serve::body_json(request)?;
             answered(run_once(state, Some(Ask::Release(body["send"] == true))))
         }
+        (tiny_http::Method::Get, "/api/mirror/reach") => reply_json(200, json!({ "reached": reached(state) })),
         (tiny_http::Method::Get, p) if p.starts_with("/api/mirror/removal/") => {
             let Ok(id) = p["/api/mirror/removal/".len()..].parse::<i64>() else { return Ok(Some(refuse(400, "a playlist id"))) };
             // From the library alone: a run in progress never holds the question up.
