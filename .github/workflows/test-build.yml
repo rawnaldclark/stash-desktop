@@ -1,0 +1,50 @@
+# The tests on Windows, and no build. Only for test/** branches; it isn't meant for main.
+# Like every test build it carries no private value: no Last.fm key, no service addresses (platforms.yml says the same).
+name: Test build (Windows)
+
+on:
+  push:
+    branches: ['test/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # No phone transfer while the tests run.
+      STASH_NO_PHONE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/ui/package-lock.json
+      - name: libmpv
+        shell: powershell
+        run: ./scripts/fetch-mpv.ps1
+      - name: UI tests
+        working-directory: apps/desktop/ui
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+      - name: Rust tests
+        run: cargo test -p stash-core -p stashd --no-fail-fast
+
