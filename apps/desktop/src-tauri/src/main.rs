@@ -224,7 +224,14 @@ fn main() -> Result<()> {
                 if in_tray && tray::keeps_playing() {
                     api.prevent_close();
                     let _ = window.hide();
+                    windows::tell_shown(window.app_handle());
                 }
+            }
+            // Minimized (Windows says that as a size of nothing), or back.
+            if let WindowEvent::Resized(_) | WindowEvent::Focused(_) = event
+                && window.label() == windows::MAIN
+            {
+                windows::tell_shown(window.app_handle());
             }
         })
         .build(tauri::generate_context!())

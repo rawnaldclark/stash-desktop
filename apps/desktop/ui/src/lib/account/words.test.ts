@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MirrorView, Question } from './account-client';
-import { accountsLikes, deviceLine, fineLine, heldWords, likesLead, moveWords, nameSay, playedOn, removalLine, statusLine, syncLine, TAKEN, TAKEN_MAYBE_MINE, when } from './words';
+import { accountsLikes, deviceLine, fineLine, heldWords, likesLead, moveWords, nameSay, playedOn, removalLine, removalWait, statusLine, syncLine, TAKEN, TAKEN_MAYBE_MINE, when } from './words';
 
 const q = (o: Partial<Question> = {}): Question => ({ kind: 'likes', oneWay: false, here: 230, there: 1284, both: 18, combined: 1496, since: 812, changedSinceAnswer: false, ...o });
 const mirror = (o: Partial<MirrorView> = {}): MirrorView => ({ on: true, busy: false, problem: null, syncedAt: 0, question: null, waiting: false, joined: [], heldRemovals: 0, ...o });
@@ -75,6 +75,24 @@ describe('a playlist delete', () => {
 		expect(removalLine({ how: 'allDevices', send: true }, false)).toBe('Deletes it on every device signed in to your Stash.');
 		expect(removalLine({ how: 'allDevices', send: false }, true)).toBe('Stops following it on every device signed in to your Stash.');
 		expect(removalLine({ how: 'notYet', message: 'x' }, false)).toBe('Your Stash is still catching up on this computer. Try again in a moment.');
+	});
+	it('says when the other devices hear of it later', () => {
+		const all = { how: 'allDevices', send: true } as const;
+		expect(removalWait(all, { offline: false, local: false })).toBeNull();
+		expect(removalWait(all, { offline: true, local: false })).toBe('Stash is offline, so your other devices keep it until it’s back online.');
+		expect(removalWait(all, { offline: true, local: true })).toBe('Stash is set to My own music files, so your other devices keep it until you change that.');
+		// Nowhere else yet, only here, or not deleted at all: nothing waits.
+		expect(removalWait({ how: 'allDevices', send: false }, { offline: true, local: true })).toBeNull();
+		expect(removalWait({ how: 'here' }, { offline: true, local: true })).toBeNull();
+		expect(removalWait({ how: 'notYet', message: 'x' }, { offline: true, local: false })).toBeNull();
+		expect(removalWait(null, { offline: true, local: false })).toBeNull();
+		// Set to work online, but the network isn't there.
+		const online = { offline: false, local: false };
+		expect(removalWait(all, online, false)).toBe('Stash can’t reach your other devices right now, so they keep it until it’s back online.');
+		expect(removalWait(all, online, true)).toBeNull();
+		expect(removalWait({ how: 'allDevices', send: false }, online, false)).toBeNull();
+		expect(removalWait({ how: 'here' }, online, false)).toBeNull();
+		expect(removalWait(all, { offline: true, local: true }, false)).toBe('Stash is set to My own music files, so your other devices keep it until you change that.');
 	});
 });
 

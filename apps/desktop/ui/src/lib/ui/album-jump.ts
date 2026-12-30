@@ -5,7 +5,7 @@
  * only the one album of exactly that name by that very artist will do. A song that names no album goes to the album a search says
  * that very song is on. No such album, or no answer in time, is null, and the caller searches for the words instead.
  */
-import { fold, LIBRARY_SOURCE, type BrowseLink } from '../identity';
+import { fold, LIBRARY_SOURCE, nameWords as key, type BrowseLink } from '../identity';
 import { primaryArtist } from './artist-jump';
 
 export type AlbumSong = { title: string; artist: string; album?: string; isrc?: string; durationMs?: number };
@@ -26,9 +26,6 @@ export const ALBUM_WAIT_MS = 6_000;
 const MAX_OPENED = 4;
 /** A release this short is a single or its B-sides: one named like the album isn't the album. */
 const SINGLE_SONGS = 3;
-
-/** Words as they are compared; a name that is only signs ("=", "÷", "!!!") by its signs, or every such name would be the same. */
-const key = (s: string) => fold(s) || s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
 
 const EDITION = /^(?:deluxe|super|expanded|extended|remaster(?:ed)?|anniversary|bonus|special|collectors?|limited|legacy|reissue|edition|version|tracks?|dis[ck]|cd|digital|explicit|clean|mono|stereo|single|ep|the|original|years?|\d{1,4}(?:st|nd|rd|th)?)$/;
 const EDITION_MARK = /\b(?:deluxe|expanded|extended|remaster(?:ed)?|anniversary|bonus|special|collectors?|limited|legacy|reissue|edition|dis[ck]|cd|explicit|clean|mono|stereo|single|ep)\b/;

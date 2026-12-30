@@ -11,9 +11,11 @@
 		rowHeight?: number;
 		/** What tells one row from another, as in a keyed each. */
 		key: (item: T, index: number) => string | number;
+		/** The place of a row that stays in the page however far the list scrolls (one being dragged: `reorder.ts`). */
+		held?: number | null;
 		row: Snippet<[T, number]>;
 	};
-	let { items, rowHeight = 56, key, row }: Props = $props();
+	let { items, rowHeight = 56, key, held = null, row }: Props = $props();
 
 	/** Rows kept above and below what shows, so a quick scroll does not outrun them. */
 	const OVERSCAN = 14;
@@ -48,10 +50,18 @@
 
 	const first = $derived(Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN));
 	const last = $derived(Math.min(items.length, Math.ceil((scrollTop + height) / rowHeight) + OVERSCAN));
-	const shown = $derived(items.slice(first, last).map((item, k) => ({ item, index: first + k })));
+	/** Scrolled out of sight, the held row is drawn right before the first row shown, or right after the last; `reorder.ts` puts it where it goes. */
+	const above = $derived(held !== null && held >= 0 && held < first && held < items.length);
+	const below = $derived(held !== null && held >= last && held < items.length);
+	const shown = $derived.by(() => {
+		const rows = items.slice(first, last).map((item, k) => ({ item, index: first + k }));
+		if (above) rows.unshift({ item: items[held!]!, index: held! });
+		else if (below) rows.push({ item: items[held!]!, index: held! });
+		return rows;
+	});
 </script>
 
-<div class="wrows" bind:this={box} style:height="{items.length * rowHeight}px" style:padding-top="{first * rowHeight}px">
+<div class="wrows" bind:this={box} style:height="{items.length * rowHeight}px" style:padding-top="{(above ? first - 1 : first) * rowHeight}px">
 	{#each shown as s (key(s.item, s.index))}
 		{@render row(s.item, s.index)}
 	{/each}

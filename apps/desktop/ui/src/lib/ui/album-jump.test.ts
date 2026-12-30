@@ -58,6 +58,12 @@ describe('go to album, for a song that doesn’t know its album’s page', () =>
 		await not('x', 'Paper Moons', '1989', al('A9', "1989 (Taylor's Version)", 'Paper Moons', 'x', ...others));
 	});
 
+	it('an album named with a sign and an edition is never another sign’s', async () => {
+		const c = catalogue([al('A1', '- (Deluxe)', 'Paper Moons', ...others), al('A2', '÷ (Deluxe)', 'Paper Moons', ...others)]);
+		// the song is on neither (written otherwise there): the album of that very name, not one of two alike
+		expect(await to({ title: 'x', artist: 'Paper Moons', album: '÷ [Deluxe]' }, c)).toBe('A2');
+	});
+
 	it('an album whose name is only signs is found by its signs', async () => {
 		const c = catalogue([al('A1', '+', 'Ed Sheeran', 'The A Team', ...others), al('A2', '=', 'Ed Sheeran', 'Shivers', ...others), al('A3', '÷ (Deluxe)', 'Ed Sheeran', 'Perfect', ...others)]);
 		expect(await to({ title: 'Shivers', artist: 'Ed Sheeran', album: '=' }, c)).toBe('A2');

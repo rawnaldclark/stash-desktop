@@ -11,15 +11,16 @@
  * for Android does (relevance, below): the albums (and a loose one dropped when another has every word), the songs of each
  * source before they are merged, and the names the card at the top and the artists are read by.
  */
-import { fold } from '../identity';
+import { fold, nameWords } from '../identity';
 import type { LibraryItem } from '../identity';
 import { TOP_LIMIT, mergeTop } from './search';
 import type { SearchAlbum, SearchArtist, SearchSection, TopPick } from './search';
 
 /** A name as it is compared: folded, and without a leading article ("lanterns" names The Lanterns). */
-export const bare = (s: string) => fold(s).replace(/^(?:the|a|an)\s+(?=\S)/, '');
-/** One album: the same title by the same artist. A name that is only signs ("+", "=", "÷") goes by its signs, or all of them would be one. */
-const albumKey = (a: SearchAlbum) => [a.title, a.artist].map((s) => bare(s) || s.normalize('NFKC').trim().toLowerCase()).join('|');
+const ARTICLE = /^(?:the|a|an)\s+(?=\S)/;
+export const bare = (s: string) => fold(s).replace(ARTICLE, '');
+/** One album: the same title by the same artist, its signs counted ("÷ (Deluxe)" is not "- (Deluxe)": identity.ts nameWords). */
+const albumKey = (a: SearchAlbum) => [a.title, a.artist].map((s) => nameWords(s).replace(ARTICLE, '')).join('|');
 const wordsOf = (s: string) => bare(s).split(' ').filter(Boolean);
 
 /** The last word typed may still be being typed: it counts as the start of a word from this many letters on. */

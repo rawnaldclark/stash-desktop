@@ -9,6 +9,8 @@
  * - Near the top or bottom edge of the scrolling ancestor the list scrolls by itself, faster the closer the pointer is to the edge.
  * - Escape (or a cancelled pointer) puts everything back with no change.
  * - Keyboard: ArrowUp / ArrowDown on a focused handle moves that row by one (the menus have Move up / Move down too).
+ * - A long list draws only the rows that show (`WindowRows.svelte`, `windowed`): rows come and go under a drag that scrolls, so each one's
+ *   place is read off it (`data-at`), and the dragged one is held in the page however far the list scrolls.
  */
 import { tick } from 'svelte';
 
@@ -20,6 +22,9 @@ export interface ReorderOptions {
 	/** Called once per completed move; `from` and `to` are positions among the rows. */
 	onmove: (from: number, to: number) => void;
 	disabled?: boolean;
+	/** The rows are a `WindowRows`': `count` in all, each `rowHeight` tall and with its place in `data-at`. `hold` keeps the row at a place
+	 *  in the page (its `held`); null lets it go. */
+	windowed?: { count: number; rowHeight: number; hold: (at: number | null) => void };
 }
 
 /** Pixels the pointer must travel before a press on the handle becomes a drag. */
@@ -37,6 +42,18 @@ export function targetIndex(mids: number[], from: number, centre: number): numbe
 	for (let j = from - 1; j >= 0; j--) if (centre < mids[j]!) to = j;
 	for (let j = from + 1; j < mids.length; j++) if (centre > mids[j]!) to = j;
 	return to;
+}
+
+/**
+ * Which place of a windowed list the `k`th row drawn sits at, before any transform: its own, but for a held row the list has scrolled
+ * away from, which is drawn next to the nearest row that shows. `at`: the places of the rows drawn, in the page's order.
+ */
+export function sitsAt(at: number[], k: number): number {
+	const own = at[k]!;
+	const [before, after] = [at[k - 1], at[k + 1]];
+	if (k === 0 && after !== undefined) return after - 1;
+	if (k === at.length - 1 && before !== undefined) return before + 1;
+	return own;
 }
 
 /** Autoscroll speed (px per frame, signed) for a pointer at `y` with the scroller spanning [top, bottom]. */
@@ -59,6 +76,8 @@ export function reorder(node: HTMLElement, initial: ReorderOptions) {
 	let cleanup: (() => void) | null = null;
 
 	const rowsOf = () => [...node.querySelectorAll<HTMLElement>(o.row)];
+	/** A row's place in the whole list. */
+	const placeOf = (r: HTMLElement, rows: HTMLElement[]) => (o.windowed ? Number(r.dataset.at) : rows.indexOf(r));
 
 	function start(e: PointerEvent) {
 		if (o.disabled || cleanup || (e.pointerType === 'mouse' && e.button !== 0)) return;
@@ -66,8 +85,9 @@ export function reorder(node: HTMLElement, initial: ReorderOptions) {
 		if (!h || !node.contains(h)) return;
 		const rows = rowsOf();
 		const row = h.closest<HTMLElement>(o.row);
-		const from = row ? rows.indexOf(row) : -1;
-		if (!row || from < 0) return;
+		const from = row ? placeOf(row, rows) : -1;
+		if (!row || !(from >= 0)) return;
+		const w = o.windowed;
 		e.preventDefault(); // no text selection, no focus jump, no emulated mouse events
 		const scroller = scrollParent(node);
 		const startScroll = scroller.scrollTop;
@@ -75,10 +95,12 @@ export function reorder(node: HTMLElement, initial: ReorderOptions) {
 		const maxScroll = Math.max(startScroll, scroller.scrollHeight - scroller.clientHeight);
 		const startY = e.clientY;
 		// Row geometry in content coordinates (viewport top + scrollTop), measured once: nothing else moves while dragging.
-		const geo = rows.map((r) => {
+		const boxOf = (r: HTMLElement) => {
 			const b = r.getBoundingClientRect();
 			return { top: b.top + startScroll, h: b.height };
-		});
+		};
+		const own = boxOf(row);
+		const geo = w ? Array.from({ length: w.count }, (_, j) => ({ top: own.top + (j - from) * w.rowHeight, h: w.rowHeight })) : rows.map(boxOf);
 		const mids = geo.map((g) => g.top + g.h / 2);
 		const size = geo[from]!.h;
 		let y = startY;
@@ -89,10 +111,16 @@ export function reorder(node: HTMLElement, initial: ReorderOptions) {
 
 		const paint = () => {
 			const off = y - startY + (scroller.scrollTop - startScroll);
-			row.style.transform = `translate3d(0, ${off}px, 0)`;
 			to = targetIndex(mids, from, mids[from]! + off);
-			rows.forEach((r, j) => {
-				if (j === from) return;
+			const shown = w ? rowsOf() : rows;
+			const at = shown.map((r, j) => (w ? Number(r.dataset.at) : j));
+			shown.forEach((r, k) => {
+				const j = at[k]!;
+				if (j === from) {
+					const aside = w ? (from - sitsAt(at, k)) * size : 0;
+					r.style.transform = `translate3d(0, ${off + aside}px, 0)`;
+					return;
+				}
 				const shift = to > from && j > from && j <= to ? -size : to < from && j < from && j >= to ? size : 0;
 				r.style.transform = shift ? `translate3d(0, ${shift}px, 0)` : '';
 			});
@@ -115,7 +143,7 @@ export function reorder(node: HTMLElement, initial: ReorderOptions) {
 		const clear = () => {
 			cancelAnimationFrame(raf);
 			node.classList.remove('rd-active');
-			for (const r of rows) {
+			for (const r of w ? new Set([...rows, ...rowsOf()]) : rows) {
 				r.classList.remove('rd-drag');
 				r.style.transform = '';
 			}
@@ -149,6 +177,7 @@ export function reorder(node: HTMLElement, initial: ReorderOptions) {
 				setTimeout(() => window.removeEventListener('click', swallow, true), 0);
 			}
 			const move = commit && wasActive && to !== from ? to : -1;
+			w?.hold(null);
 			if (move >= 0) o.onmove(from, move);
 			// Rows that survive the re-render drop their transforms only after it, so nothing flashes back to the old place.
 			if (move >= 0) void tick().then(clear);
@@ -164,6 +193,7 @@ export function reorder(node: HTMLElement, initial: ReorderOptions) {
 				finish(false);
 			}
 		};
+		w?.hold(from);
 		h.setPointerCapture(e.pointerId);
 		h.addEventListener('pointermove', onMove);
 		h.addEventListener('pointerup', onUp);
@@ -178,14 +208,17 @@ export function reorder(node: HTMLElement, initial: ReorderOptions) {
 		const h = (e.target as Element | null)?.closest<HTMLElement>(o.handle);
 		if (!h) return;
 		const rows = rowsOf();
-		const from = rows.indexOf(h.closest<HTMLElement>(o.row)!);
+		const from = placeOf(h.closest<HTMLElement>(o.row)!, rows);
 		const to = from + (e.key === 'ArrowUp' ? -1 : 1);
 		e.preventDefault();
 		e.stopPropagation();
-		if (from < 0 || to < 0 || to >= rows.length) return;
+		if (!(from >= 0) || to < 0 || to >= (o.windowed?.count ?? rows.length)) return;
 		o.onmove(from, to);
 		// the moved row may be a new element after the re-render: keep the keyboard where it was
-		void tick().then(() => rowsOf()[to]?.querySelector<HTMLElement>(o.handle)?.focus());
+		void tick().then(() => {
+			const now = rowsOf();
+			now.find((r) => placeOf(r, now) === to)?.querySelector<HTMLElement>(o.handle)?.focus();
+		});
 	}
 
 	node.addEventListener('pointerdown', start);

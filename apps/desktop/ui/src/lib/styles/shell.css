@@ -419,6 +419,10 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .trk-ck.on { background: var(--acc); border-color: var(--acc); }
 .trk-row:hover .trk-ck, .trk-row.picking .trk-ck, .trk-row.pk .trk-ck, .trk-ck:focus-visible { opacity: 1; }
 @media (hover: none) { .trk-row .trk-ck { opacity: 0; } .trk-row.picking .trk-ck, .trk-row.pk .trk-ck { opacity: 1; } }
+/* A number of four digits is wider than the box: it goes while the box shows, so half of it doesn't stick out. */
+.trk-ck + .trk-main .tr-n { transition: opacity 120ms; }
+.trk-row.picking .trk-ck + .trk-main .tr-n, .trk-row.pk .trk-ck + .trk-main .tr-n, .trk-ck:focus-visible + .trk-main .tr-n { opacity: 0; }
+@media (hover: hover) { .trk-row:hover .trk-ck + .trk-main .tr-n { opacity: 0; } }
 .trk-main { position: relative; display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; height: 100%; text-align: left; }
 /* The row plays on a click anywhere; the invisible button gives keyboard and screen readers the same action (it never takes the mouse). */
 .trk-main { cursor: pointer; }
@@ -449,8 +453,13 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .mi:hover, .mi:focus-visible { background: var(--acc-wash); outline: none; }
 .mi-danger, .mi-danger .ic { color: var(--red); }
 .mi-on .ic { color: var(--acc-text); }
+/* a question that was just asked: its answers take no press yet */
+.mi { transition: opacity var(--dur-short); }
+.mi-new { opacity: .45; }
 .mh { padding: 8px 10px 6px; font: 600 11px/1.2 var(--font-body); letter-spacing: .08em; text-transform: uppercase; color: var(--wp-text-2); }
 .mh-sep { margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--wp-line); }
+/* what a question says under its title */
+.mn { padding: 0 10px 8px; font: 400 13px/1.4 var(--font-body); color: var(--wp-text-2); }
 .mnew { display: flex; gap: 8px; padding: 6px; }
 .mnew input { flex: 1; min-width: 0; height: 36px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--wp-line-2); background: var(--wp-main); color: var(--wp-text); font: 400 14px/1 var(--font-body); }
 .mnew button { height: 36px; padding: 0 12px; border-radius: 8px; background: var(--acc); color: var(--acc-ink); font: 600 13px/1 var(--font-body); }
@@ -468,11 +477,12 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 @media (hover: none) { .rd-h { opacity: .8; } }
 @media (hover: hover) and (pointer: fine) { .rd-h:hover { color: var(--wp-text); } }
 .rd-active { user-select: none; -webkit-user-select: none; cursor: grabbing; }
-.rd-active > * { will-change: transform; }
-.rd-active > :not(.rd-drag) { transition: transform 160ms var(--ease-standard); }
+/* the rows are the list's own children, or a long list's (WindowRows) one level down */
+.rd-active > :not(.wrows), .rd-active > .wrows > * { will-change: transform; }
+.rd-active > :not(.rd-drag, .wrows), .rd-active > .wrows > :not(.rd-drag) { transition: transform 160ms var(--ease-standard); }
 .rd-drag { z-index: 5; background: var(--wp-field); box-shadow: 0 10px 28px -10px rgb(0 0 0 / .55); transition: none !important; }
 .rd-drag .rd-h { cursor: grabbing; }
-@media (prefers-reduced-motion: reduce) { .rd-active > :not(.rd-drag) { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .rd-active > :not(.rd-drag), .rd-active > .wrows > :not(.rd-drag) { transition: none; } }
 
 /* Sessions (lib/sessions/): the Room tab, the player bar while tuned in or live, Request on song rows */
 .pn-room { padding: 8px 16px calc(var(--bar-clear) + 12px); min-height: 100%; }
