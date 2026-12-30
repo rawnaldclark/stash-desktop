@@ -49,6 +49,19 @@ export const fold = (s: string) =>
 		.replace(/[^\p{L}\p{N}]+/gu, ' ')
 		.trim();
 
+/** Where a name's own words end: at a bracket, or a " - ". */
+const TAIL = /\s[-–—]\s|[([]/;
+/**
+ * A title or a credit as two catalogues' albums are compared: its words (`fold`); and when all it has before a bracket is signs ("+",
+ * "÷ (Deluxe)", "!!!"), those too, or every such name would be the same one. "×" is read as the letter x: catalogues write either.
+ */
+export function nameWords(s: string): string {
+	const text = s.replace(/×/g, 'x').trim();
+	const at = text.search(TAIL);
+	const own = at > 0 ? text.slice(0, at) : text;
+	return (fold(own) ? '' : own.normalize('NFKC').toLowerCase().replace(/\s+/g, '')) + fold(text);
+}
+
 /** Normalised "title|artist" (ISRC wins when present). Used for de-duplication, likes and ref caches. */
 export function descriptorKey(d: Pick<Descriptor, 'title' | 'artist' | 'isrc'>): string {
 	if (d.isrc) return `isrc:${d.isrc.toUpperCase()}`;

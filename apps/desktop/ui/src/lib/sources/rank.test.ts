@@ -95,6 +95,9 @@ describe('mergeAlbums', () => {
 	it('tells albums named with signs alone apart, also in YouTube Music’s own list and for the card at the top', () => {
 		const signs = ['+', '=', '÷', '×'];
 		const yts = signs.map((s) => album('youtube', s, s, 'Ed Sheeran'));
+		const deluxe = ['÷ (Deluxe)', '- (Deluxe)', '÷', '-'];
+		expect(mergeTubeAlbums([], deluxe.map((s) => album('youtube', s, s, 'Ed Sheeran'))).map((a) => a.title)).toEqual(deluxe);
+		expect(mergeAlbums([album('library', '1', 'x (Deluxe)', 'Ed Sheeran')], [album('youtube', 'M', '× (Deluxe)', 'Ed Sheeran')])).toHaveLength(1); // catalogues write either
 		const mine = [album('library', '1', '=', 'Ed Sheeran')];
 		expect(mergeTubeAlbums(yts.slice(0, 1), yts).map((a) => a.title)).toEqual(signs);
 		expect(mergeAlbums(mine, yts).map((a) => `${a.sourceId}:${a.title}`)).toEqual(['library:=', 'youtube:+', 'youtube:÷', 'youtube:×']);
