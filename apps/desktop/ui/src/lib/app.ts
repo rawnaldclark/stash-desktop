@@ -1325,7 +1325,7 @@ const search: SearchAPI = {
 			// Each source's songs best first before they are merged: the merge still starts with the library's.
 			const ranked = byTube ? sections.map((s) => ({ ...s, items: rankSongs(s.items, query) })) : sections;
 			const top = mergeSongs(ranked, (it) => uploads.has(it.key), undefined, topPick.kind === 'artist' ? topPick.artist.name : undefined);
-			return { top, artists, albums: byTube ? rankAlbums(albums, theirAlbums, query) : mergeAlbums(albums, theirAlbums), topPick };
+			return { top, artists, albums: byTube ? rankAlbums(albums, theirAlbums, query) : mergeAlbums(albums, theirAlbums), catalogueAlbums: theirAlbums, topPick };
 		};
 		if (!asked.length) return { ...answer([lib], [], [], null), playlists: [], bySource: [lib], failed: [], pending: [] };
 		opts?.onLibrary?.({ ...answer([lib], [], [], null, true), playlists: [], bySource: [lib], failed: [], pending: asked.map((a) => a.name) });

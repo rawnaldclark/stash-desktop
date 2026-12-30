@@ -100,7 +100,8 @@
 	}
 </script>
 
-<svelte:window onpointerdown={(e) => { if (c && settle.ready && el && !el.contains(e.target as Node)) close(false); }} onresize={() => c && close(false)} />
+<!-- a press outside closes it; a mouse's Back and Forward buttons (3 and 4) are for ui/back.ts -->
+<svelte:window onpointerdown={(e) => { if (e.button < 3 && c && settle.ready && el && !el.contains(e.target as Node)) close(false); }} onresize={() => c && close(false)} />
 
 {#if c}
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->

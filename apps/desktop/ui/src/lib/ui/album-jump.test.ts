@@ -58,6 +58,12 @@ describe('go to album, for a song that doesn’t know its album’s page', () =>
 		await not('x', 'Paper Moons', '1989', al('A9', "1989 (Taylor's Version)", 'Paper Moons', 'x', ...others));
 	});
 
+	it('an album named with a sign and an edition is never another sign’s', async () => {
+		const c = catalogue([al('A1', '- (Deluxe)', 'Paper Moons', ...others), al('A2', '÷ (Deluxe)', 'Paper Moons', ...others)]);
+		// the song is on neither (written otherwise there): the album of that very name, not one of two alike
+		expect(await to({ title: 'x', artist: 'Paper Moons', album: '÷ [Deluxe]' }, c)).toBe('A2');
+	});
+
 	it('an album whose name is only signs is found by its signs', async () => {
 		const c = catalogue([al('A1', '+', 'Ed Sheeran', 'The A Team', ...others), al('A2', '=', 'Ed Sheeran', 'Shivers', ...others), al('A3', '÷ (Deluxe)', 'Ed Sheeran', 'Perfect', ...others)]);
 		expect(await to({ title: 'Shivers', artist: 'Ed Sheeran', album: '=' }, c)).toBe('A2');
@@ -100,6 +106,23 @@ describe('go to album, for a song that doesn’t know its album’s page', () =>
 		expect(await to(s, catalogue([single, al('A4', 'Lilac Hours', 'Paper Moons', 'Tide (Part 2)', ...others)]))).toBe('A4');
 		// its page doesn't answer: the album of that name by that artist is still the one the song names
 		expect(await to(s, { ...catalogue([al('A5', 'Lilac Hours', 'Paper Moons')]), songsOn: async () => Promise.reject(new Error('busy')) })).toBe('A5');
+	});
+
+	it('an album the library has a few songs of, but not this one: the catalogue’s page of it', async () => {
+		const c = catalogue([al('L1', 'Lilac Hours', 'Paper Moons', 'One', 'Two'), al('A1', 'Lilac Hours', 'Paper Moons', 'x', ...others)]);
+		const search = async (q: string) => {
+			const r = await c.search(q);
+			return { ...r, albums: r.albums.map((a) => (a.id === 'L1' ? { ...a, sourceId: 'library' } : a)) };
+		};
+		const s = { title: 'x', artist: 'Paper Moons', album: 'Lilac Hours' };
+		expect(await albumPage(s, { ...c, search })).toEqual({ sourceId: 'youtube', id: 'A1' });
+		// the title is written otherwise there: still that page, never the library's three songs, which might be a single's
+		expect(await albumPage({ ...s, title: 'y' }, { ...c, search })).toEqual({ sourceId: 'youtube', id: 'A1' });
+		// most of the album is in the library: its own copy, as before
+		const most = catalogue([al('L1', 'Lilac Hours', 'Paper Moons', ...others), al('A1', 'Lilac Hours', 'Paper Moons', 'x', ...others)]);
+		const mine = async (q: string) => ({ ...(await most.search(q)), albums: (await most.search(q)).albums.map((a) => (a.id === 'L1' ? { ...a, sourceId: 'library' } : a)) });
+		expect(await albumPage({ ...s, title: 'y' }, { ...most, search: mine })).toEqual({ sourceId: 'library', id: 'L1' });
+		expect(await albumPage(s, { ...most, search: mine })).toEqual({ sourceId: 'youtube', id: 'A1' });
 	});
 
 	it('takes a compilation only when this artist’s song is on it', async () => {
