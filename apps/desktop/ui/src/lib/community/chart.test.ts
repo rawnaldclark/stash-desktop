@@ -5,7 +5,6 @@ import {
 	chartPosts,
 	coverUrls,
 	daysLeft,
-	homeShelves,
 	listUi,
 	needsListen,
 	nextVote,
@@ -145,32 +144,6 @@ describe('the lists', () => {
 	it('a list still from another source reads as loading, so Your posts never flashes the chart', () => {
 		expect(listUi(feed(hot), 'mine', now)).toEqual({ kind: 'loading' });
 		expect(listUi({ source: 'mine', posts: [a], failed: false }, 'top', now)).toEqual({ kind: 'loading' });
-	});
-});
-
-describe('Home’s shelves', () => {
-	const song = (id: string, o: Partial<PostSummary> & { age?: number } = {}) => post(id, { kind: 'song', artist: 'Death Plus', count: 1, ...o });
-
-	it('split the chart, then Earlier, into playlists and mixes, and songs', () => {
-		const m = post('MMMMMMMM', { kind: 'mix', age: 2 * day, up: 9 });
-		const s1 = song('SSSSSSS1', { age: day, up: 5 });
-		const s2 = song('SSSSSSS2', { age: 25 * day, up: 7 });
-		const older = post('PPPPPPPP', { age: 30 * day, up: 8 });
-		const shelves = homeShelves([older, s2, ...week, m, s1], now);
-		// This week: m 8, s1 4... ordered by score, newer first; then Earlier: older (7) , s2 (6)
-		expect(shelves.lists.map((p) => p.id)).toEqual([m.id, b.id, a.id, f.id, e.id, d.id, older.id]);
-		expect(shelves.songs.map((p) => p.id)).toEqual([s1.id, s2.id]);
-	});
-
-	it('are the whole chart when it isn’t this week’s, and keep at most `per` each', () => {
-		expect(homeShelves([a, b, c], now).lists.map((p) => p.id)).toEqual([c.id, b.id, a.id]);
-		const many = Array.from({ length: 20 }, (_, i) => post(`LLLLLL${String(i).padStart(2, '0')}`, { age: hour * (i + 1) }));
-		expect(homeShelves(many, now).lists.length).toBe(12);
-		expect(homeShelves(many, now, 5).lists.length).toBe(5);
-	});
-
-	it('are empty for no posts', () => {
-		expect(homeShelves([], now)).toEqual({ lists: [], songs: [] });
 	});
 });
 

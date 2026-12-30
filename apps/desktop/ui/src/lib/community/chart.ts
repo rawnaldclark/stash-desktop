@@ -11,8 +11,6 @@ import type { Post, PostSummary, Vote } from './rules';
 export const WEEK_MS = 7 * 86_400_000;
 /** Fewer posts than this in the last week, and Top shows every live post instead (and stops saying "this week"). */
 export const TOP_WEEK_MIN = 5;
-/** About how many posts a Home shelf shows. */
-export const HOME_SHELF = 12;
 
 /** The chart's order: score (up - down) high to low, the newer first between equals (then the feed's own order, for a stable sort). */
 const byScore = (a: PostSummary, b: PostSummary): number => b.up - b.down - (a.up - a.down) || b.createdAt - a.createdAt;
@@ -81,20 +79,6 @@ export function listUi(state: { source: Source; posts: readonly PostSummary[] | 
 
 /** The chart in its order, hero first (not the Earlier posts). */
 export const chartPosts = (ui: Extract<ListUi, { kind: 'ready' }>): PostSummary[] => [...(ui.hero ? [ui.hero] : []), ...ui.rows.map((r) => r.post)];
-
-/**
- * Home's two shelves, from one feed: the chart's posts first, then Earlier (when the chart is this week's), split into playlists and
- * mixes ("lists") and songs. Each holds at most `per` posts.
- */
-export function homeShelves(posts: readonly PostSummary[], now: number, per = HOME_SHELF): { lists: PostSummary[]; songs: PostSummary[] } {
-	const chart = topChart(posts, now);
-	const charted = new Set(chart.posts.map((p) => p.id));
-	const ordered = chart.thisWeek ? [...chart.posts, ...sorted(posts.filter((p) => !charted.has(p.id)))] : chart.posts;
-	return {
-		lists: ordered.filter((p) => p.kind !== 'song').slice(0, per),
-		songs: ordered.filter((p) => p.kind === 'song').slice(0, per)
-	};
-}
 
 // ---- Votes
 

@@ -168,7 +168,7 @@
 .ss-fld { display: grid; gap: 6px; font: 600 13px/1.3 var(--font-body); color: var(--wp-text); }
 .ss-fld input { height: 40px; padding: 0 12px; border-radius: 10px; background: var(--wp-field); border: 1px solid var(--wp-line-2); color: var(--wp-text); font: 500 14px/1 var(--font-body); }
 .ss-fld small { color: var(--wp-text-2); font-weight: 400; font-size: 12px; }
-.ss-note { padding: 12px 14px; border-radius: 14px; background: rgb(34 211 238 / .08); color: var(--cyan-light); font-size: 13px; line-height: 1.45; }
+.ss-note { padding: 12px 14px; border-radius: 14px; background: rgb(34 211 238 / .1); color: var(--wp-text); font-size: 13px; line-height: 1.45; }
 .ss-err { color: #f87171; font-size: 13px; }
 .ss-dlg-acts { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
 .ss-warn { color: #f87171; }

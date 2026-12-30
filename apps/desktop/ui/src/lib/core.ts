@@ -350,6 +350,8 @@ export type Changed = {
 export const likeTrack = (id: number, liked: boolean) => post<Changed>('/api/tracks/like', { id, liked });
 /** Makes a track an add-on found a song of the library; the answer's `id` is its row. */
 export const keepFound = (addon: string, track: KeptTrack) => post<Changed>('/api/tracks/keep', { addon, track });
+/** Makes songs told by what they are (a Community post's) songs of the library, at most 100 at once: `ids` has each one's row, in order. */
+export const keepTold = (songs: DescribedSong[]) => post<Changed & { ids: number[] }>('/api/tracks/keep', { songs });
 /** Which of a source's songs (by what it calls them) the library has: each one's row, or null. */
 export const knownRows = (addon: string, ids: string[]) => post<{ rows: (number | null)[] }>('/api/tracks/known', { addon, ids });
 /** Takes songs out of the library (a saved one's file goes too). A song in a playlist, and a file of the music folders, stay: the answer counts them. */

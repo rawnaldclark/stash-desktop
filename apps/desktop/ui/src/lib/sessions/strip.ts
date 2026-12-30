@@ -1,12 +1,12 @@
 /**
- * The live strip on Home: the sessions on the air as cards, the stations this computer follows first, then the rest in the service's
+ * The stations on the air as Front row takes them (Home and /community): the stations this computer follows first, then the rest in the service's
  * order (most voted and listened to first). A followed station that is also in the directory shows once.
  */
 import type { FollowedStation, Live, LiveSession, StationSummary } from './rules';
 
 export type StripCard = { station: StationSummary; live: Live };
 
-/** How many live cards the strip holds before its last "Go live" and "All sessions" cards. */
+/** How many are kept at most. */
 export const STRIP_MAX = 12;
 
 export function stripCards(following: readonly FollowedStation[] | null, live: readonly LiveSession[] | null, max = STRIP_MAX): StripCard[] {
@@ -27,6 +27,3 @@ export function stripCards(following: readonly FollowedStation[] | null, live: r
 
 /** "3 here", "1 here". */
 export const hereText = (n: number): string => `${n} here`;
-
-/** What a live card says is playing. */
-export const playingText = (l: Pick<Live, 'paused' | 'track'>): string => (l.paused ? 'Paused' : l.track ? `${l.track.t} · ${l.track.a}` : 'Starting');

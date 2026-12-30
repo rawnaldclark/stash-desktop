@@ -3339,6 +3339,29 @@ fn lists_route(state: &State, request: &mut Request, path: &str) -> Result<Optio
                 "liked_on": like.flatten().map(|o| o.names()),
             });
         }
+        // Songs told by what they are (`songs`, as `/api/player/songs` has them: a Community post's) become the library's own: each
+        // one's row, in their order.
+        ("/api/tracks/keep", _) if body.get("songs").is_some_and(|v| !v.is_null()) => {
+            let songs = match crate::sessions::read_songs(&body) {
+                Ok(songs) => songs,
+                Err(why) => return Ok(Some(refuse(400, &why))),
+            };
+            let songs: Vec<Song> = songs
+                .into_iter()
+                .map(|song| Song {
+                    title: song.title,
+                    artist: song.artist,
+                    album: song.album,
+                    duration_ms: song.duration_ms,
+                    isrc: song.isrc,
+                    refs: song.youtube.map(|id| (stash_core::youtube::ID.to_string(), id)).into_iter().collect(),
+                    art_url: song.art,
+                    added_at_ms: Some(now),
+                    ..Song::default()
+                })
+                .collect();
+            answer = json!({ "ids": library.adopt_songs(&songs)? });
+        }
         // A track an add-on found becomes the library's own: the row it has for that song, or a new one.
         ("/api/tracks/keep", _) => {
             let addon = body
