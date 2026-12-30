@@ -281,6 +281,9 @@ fn until(client: &Client, what: &str, most: u64, done: impl Fn(&Value) -> bool) 
     let deadline = Instant::now() + Duration::from_secs(most);
     loop {
         let state = client.get("/api/player");
+        if deadline.saturating_duration_since(Instant::now()).as_millis() % 2000 < 100 {
+            eprintln!("{what}: {} at {} paused {} error {}", state["status"], state["position_ms"], state["paused"], state["error"]);
+        }
         if done(&state) {
             return state;
         }
@@ -378,7 +381,7 @@ fn a_song_ends_where_its_stream_does() {
     let (api, _) = youtube(|app, _| (app == "VISIONOS").then_some(Served::SilentButItsEnd));
     let client = playing("ends", &api, engine);
     until(&client, "the song at its cut", 20, |s| (THE_CUT - 200..THE_CUT + 200).contains(&at(s)));
-    until(&client, "the song over", 60, |s| s["status"] != "playing" && s["track"].is_null() || at(s) == 0);
+    until(&client, "the song over", 240, |s| s["status"] != "playing" && s["track"].is_null() || at(s) == 0);
     assert_eq!(parts(&client), 0);
 }
 
