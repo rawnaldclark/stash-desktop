@@ -271,6 +271,8 @@ fn playing(name: &str, api: &str, engine: PathBuf) -> Client {
         .header("Content-Type", "application/octet-stream")
         .send(file.to_string().as_bytes())
         .unwrap();
+    // Only YouTube's apps are asked here: a computer that has yt-dlp (GitHub's Macs do) would ask it too, and say so.
+    client.post("/api/youtube/ytdlp", json!({ "on": false }));
     client.post("/api/player/volume", json!({ "percent": 0 }));
     client.post("/api/player/play", json!({ "liked": true }));
     client
