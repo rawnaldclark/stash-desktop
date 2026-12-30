@@ -73,8 +73,7 @@ pub(crate) const WEB_REMIX: Client = Client {
 ///
 /// - VISIONOS, as yt-dlp asks: whole files, with Opus, for most visitor ids; no videos "made for kids". Its older version
 ///   (0.1) is refused (HTTP 400) for about one visitor id in ten, whatever the video, for as long as the id is kept.
-///   Since November 2026 other players say that some visitors get only a file's first megabyte from it, by their id
-///   (see `player.rs`).
+///   Since November 2026 it gives some files only their first megabyte, and comes and goes with that (see `player.rs`).
 /// - IOS_PRODUCER, as yt-dlp asks: whole files for every visitor id, AAC only.
 /// - ANDROID_VR: asks most label music's listeners whether they are a bot.
 /// - IOS: files that stop after a megabyte.
