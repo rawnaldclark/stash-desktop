@@ -387,7 +387,18 @@ pub struct Upstream {
 /// only (http on this computer), redirects followed to https only and only as near as `reach`, no file larger than a
 /// song can be.
 pub fn open_stream(url: &str, reach: Reach, range: Option<&str>) -> Result<Upstream, Trouble> {
-    open_stream_within(url, reach, range, None)
+    open_stream_as(url, reach, range, None, None)
+}
+
+/// The same, given up on once its server has sent nothing for `silence` while more was waited for: the answer's body then
+/// ends in an error. (A pause of the reader's own counts for nothing.)
+pub fn open_stream_watched(
+    url: &str,
+    reach: Reach,
+    range: Option<&str>,
+    silence: Option<Duration>,
+) -> Result<Upstream, Trouble> {
+    open_stream_as(url, reach, range, None, silence)
 }
 
 /// As [`open_stream`], with the whole request (its answer's body read included) given up on after `limit`, when one is
@@ -397,6 +408,16 @@ pub fn open_stream_within(
     reach: Reach,
     range: Option<&str>,
     limit: Option<Duration>,
+) -> Result<Upstream, Trouble> {
+    open_stream_as(url, reach, range, limit, None)
+}
+
+fn open_stream_as(
+    url: &str,
+    reach: Reach,
+    range: Option<&str>,
+    limit: Option<Duration>,
+    silence: Option<Duration>,
 ) -> Result<Upstream, Trouble> {
     crate::addons::checked_url(url, "the stream's link")
         .map_err(|e| Trouble::Failed(e.in_words()))?;
@@ -412,6 +433,7 @@ pub fn open_stream_within(
         // Only this computer's own server may be asked over http (the rest of the settings are the agent's).
         .https_only(!is_loopback(url))
         .timeout_global(limit)
+        .timeout_per_read(silence)
         .build()
         .header("Accept-Encoding", "identity");
     if let Some(range) = range {
