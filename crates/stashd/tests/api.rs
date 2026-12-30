@@ -740,6 +740,57 @@ fn a_library_file_is_imported_and_its_songs_play_through_an_add_on() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A Community post's songs come as title and artist alone: saving a copy or liking one makes them songs of the library.
+#[test]
+fn songs_only_described_are_kept_and_go_into_a_playlist() {
+    let dir = std::env::temp_dir().join(format!("stash-api-told-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let core = Core::bind(Options {
+        db: dir.join("library.db"),
+        ui: None,
+        port: 0,
+        bench_out: None,
+        audio: None,
+        mpv: None,
+        play_counts_between_seconds: None,
+    })
+    .unwrap();
+    let base = format!("http://127.0.0.1:{}", core.port());
+    std::thread::spawn(move || core.run());
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .into();
+    let client = Client { agent, base };
+    let bus = json!({ "title": "Night Bus", "artist": "Juniper Row", "album": "Lilac", "isrc": "usabc1234567", "duration_ms": 201_000,
+                      "youtube": "dQw4w9WgXcQ", "art": "https://i.scdn.co/image/x" });
+    let salt = json!({ "title": "Salt Air", "artist": "The Florists" });
+    let rows = |answer: &Value| -> Vec<i64> { answer["ids"].as_array().unwrap().iter().map(|id| id.as_i64().unwrap()).collect() };
+
+    // Each one's row, in their order, the same one for a song that comes twice.
+    let kept = client.post("/api/tracks/keep", json!({ "songs": [bus, salt, bus] }));
+    let ids = rows(&kept);
+    assert_eq!((ids[0], ids.len()), (ids[2], 3));
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(kept["counts"]["tracks"], 2);
+    // And again another day: the rows it has.
+    assert_eq!(rows(&client.post("/api/tracks/keep", json!({ "songs": [salt] }))), [ids[1]]);
+
+    let copy = client.post("/api/playlists", json!({ "name": "Late night drive" }))["id"].as_i64().unwrap();
+    assert_eq!(client.post(&format!("/api/playlists/{copy}/add"), json!({ "ids": ids[..2] }))["added"], 2);
+    let (_, songs) = client.get(&format!("/api/playlists/{copy}/tracks"));
+    let first = &songs["rows"][0];
+    assert_eq!((&first["title"], &first["artist"], &first["album"], &first["origin"]), (&json!("Night Bus"), &json!("Juniper Row"), &json!("Lilac"), &json!("described")));
+    assert_eq!(client.post("/api/tracks/like", json!({ "id": ids[1], "liked": true }))["counts"]["liked"], 1);
+
+    // A song with nothing to know it by is refused, and nothing is kept of what came with it.
+    let (status, _) = client.send("/api/tracks/keep", json!({ "songs": [{ "title": "One", "artist": "Two" }, { "title": "Alone" }] }));
+    assert_eq!((status, client.get("/api/counts").1["tracks"].as_i64()), (400, Some(2)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn what_is_done_here_goes_out_as_a_library_file() {
     let dir = std::env::temp_dir().join(format!("stash-api-lists-test-{}", std::process::id()));
