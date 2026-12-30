@@ -21,6 +21,8 @@ export type SearchResult = {
 	/** The library's artists and albums the text names. */
 	artists: SearchArtist[];
 	albums: SearchAlbum[];
+	/** Every album the catalogue found, the ones the library's own copy stands for in `albums` too (Go to album: ui/jump.ts). */
+	catalogueAlbums?: SearchAlbum[];
 	/** Playlists the text names, from YouTube Music. */
 	playlists: SearchPlaylist[];
 	topPick: TopPick;

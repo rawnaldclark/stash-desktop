@@ -102,6 +102,23 @@ describe('go to album, for a song that doesn’t know its album’s page', () =>
 		expect(await to(s, { ...catalogue([al('A5', 'Lilac Hours', 'Paper Moons')]), songsOn: async () => Promise.reject(new Error('busy')) })).toBe('A5');
 	});
 
+	it('an album the library has a few songs of, but not this one: the catalogue’s page of it', async () => {
+		const c = catalogue([al('L1', 'Lilac Hours', 'Paper Moons', 'One', 'Two'), al('A1', 'Lilac Hours', 'Paper Moons', 'x', ...others)]);
+		const search = async (q: string) => {
+			const r = await c.search(q);
+			return { ...r, albums: r.albums.map((a) => (a.id === 'L1' ? { ...a, sourceId: 'library' } : a)) };
+		};
+		const s = { title: 'x', artist: 'Paper Moons', album: 'Lilac Hours' };
+		expect(await albumPage(s, { ...c, search })).toEqual({ sourceId: 'youtube', id: 'A1' });
+		// the title is written otherwise there: still that page, never the library's three songs, which might be a single's
+		expect(await albumPage({ ...s, title: 'y' }, { ...c, search })).toEqual({ sourceId: 'youtube', id: 'A1' });
+		// most of the album is in the library: its own copy, as before
+		const most = catalogue([al('L1', 'Lilac Hours', 'Paper Moons', ...others), al('A1', 'Lilac Hours', 'Paper Moons', 'x', ...others)]);
+		const mine = async (q: string) => ({ ...(await most.search(q)), albums: (await most.search(q)).albums.map((a) => (a.id === 'L1' ? { ...a, sourceId: 'library' } : a)) });
+		expect(await albumPage({ ...s, title: 'y' }, { ...most, search: mine })).toEqual({ sourceId: 'library', id: 'L1' });
+		expect(await albumPage(s, { ...most, search: mine })).toEqual({ sourceId: 'youtube', id: 'A1' });
+	});
+
 	it('takes a compilation only when this artist’s song is on it', async () => {
 		const c = catalogue([al('A1', 'Summer Nights', 'Various Artists', { title: 'x', artist: 'Tribute Band' }), al('A2', 'Summer Nights', 'Various Artists', { title: 'x', artist: 'Paper Moons' })]);
 		expect(await to({ title: 'x', artist: 'Paper Moons', album: 'Summer Nights' }, c)).toBe('A2');

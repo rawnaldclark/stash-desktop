@@ -5,7 +5,7 @@
  * only the one album of exactly that name by that very artist will do. A song that names no album goes to the album a search says
  * that very song is on. No such album, or no answer in time, is null, and the caller searches for the words instead.
  */
-import { fold, type BrowseLink } from '../identity';
+import { fold, LIBRARY_SOURCE, type BrowseLink } from '../identity';
 import { primaryArtist } from './artist-jump';
 
 export type AlbumSong = { title: string; artist: string; album?: string; isrc?: string; durationMs?: number };
@@ -111,7 +111,8 @@ export async function albumPage(song: AlbumSong, { search, songsOn }: AlbumLooku
 		const own = key(name) === whole(song.artist);
 		const exact = maybe.filter((a, i) => a.by === 'same' && a.name > 1 && !(songs[i] && (own || songs[i].length <= SINGLE_SONGS)));
 		const best = exact.filter((a) => a.name === exact[0]!.name);
-		return best.length === 1 ? best[0]!.page : null;
+		const mine = best.filter((a) => a.page.sourceId === LIBRARY_SOURCE); // the library's copy, before the catalogue's page of the same album
+		return mine.length === 1 || best.length === 1 ? (mine[0] ?? best[0]!).page : null;
 	}
 	const byName = (name: string) => ask(name, (r) => pageIn(r, name));
 

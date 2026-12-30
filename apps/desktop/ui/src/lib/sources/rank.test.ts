@@ -92,6 +92,17 @@ describe('mergeAlbums', () => {
 		const got = mergeAlbums([album('library', '1', 'Curtains', 'John Frusciante')], [album('youtube', 'M1', 'Curtains', 'John Frusciante'), album('youtube', 'M2', 'The Empyrean', 'John Frusciante'), album('youtube', 'M3', 'Curtains', 'Somebody Else')]);
 		expect(got.map((a) => `${a.sourceId}:${a.title}`)).toEqual(['library:Curtains', 'youtube:The Empyrean', 'youtube:Curtains']);
 	});
+	it('tells albums named with signs alone apart, also in YouTube Music’s own list and for the card at the top', () => {
+		const signs = ['+', '=', '÷', '×'];
+		const yts = signs.map((s) => album('youtube', s, s, 'Ed Sheeran'));
+		const mine = [album('library', '1', '=', 'Ed Sheeran')];
+		expect(mergeTubeAlbums(yts.slice(0, 1), yts).map((a) => a.title)).toEqual(signs);
+		expect(mergeAlbums(mine, yts).map((a) => `${a.sourceId}:${a.title}`)).toEqual(['library:=', 'youtube:+', 'youtube:÷', 'youtube:×']);
+		expect(rankAlbums(mine, yts, 'ed sheeran').map((a) => a.title).sort()).toEqual([...signs].sort());
+		const top = (first: SearchAlbum) => pickTop('ed sheeran', [], mine, { firstAlbum: first }, inLibrary, byWords);
+		expect(top(yts[1]!)).toMatchObject({ album: { sourceId: 'library' } });
+		expect(top(yts[2]!)).toMatchObject({ album: { sourceId: 'youtube', title: '÷' } });
+	});
 });
 
 describe('pickTop', () => {

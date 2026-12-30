@@ -18,6 +18,8 @@ import type { SearchAlbum, SearchArtist, SearchSection, TopPick } from './search
 
 /** A name as it is compared: folded, and without a leading article ("lanterns" names The Lanterns). */
 export const bare = (s: string) => fold(s).replace(/^(?:the|a|an)\s+(?=\S)/, '');
+/** One album: the same title by the same artist. A name that is only signs ("+", "=", "÷") goes by its signs, or all of them would be one. */
+const albumKey = (a: SearchAlbum) => [a.title, a.artist].map((s) => bare(s) || s.normalize('NFKC').trim().toLowerCase()).join('|');
 const wordsOf = (s: string) => bare(s).split(' ').filter(Boolean);
 
 /** The last word typed may still be being typed: it counts as the start of a word from this many letters on. */
@@ -224,7 +226,7 @@ export function mergeTubeAlbums(found: SearchAlbum[], filtered: SearchAlbum[], c
 	const names = new Set<string>();
 	const out: SearchAlbum[] = [];
 	for (const a of [...found, ...filtered.slice(0, cap)]) {
-		const name = `${bare(a.title)}|${bare(a.artist)}`;
+		const name = albumKey(a);
 		if (ids.has(a.id) || names.has(name)) continue;
 		ids.add(a.id);
 		names.add(name);
@@ -306,12 +308,12 @@ export function rankArtists(mine: RankedArtist[], theirs: SearchArtist[], typed:
 
 /** The albums to show: the library's, then the catalogue's it does not already have (same title, same artist). */
 export function mergeAlbums(mine: SearchAlbum[], theirs: SearchAlbum[]): SearchAlbum[] {
-	const same = (a: SearchAlbum) => `${bare(a.title)}|${bare(a.artist)}`;
-	const seen = new Set(mine.map(same));
+	const seen = new Set(mine.map(albumKey));
 	const out = [...mine];
 	for (const a of theirs) {
-		if (seen.has(same(a))) continue;
-		seen.add(same(a));
+		const key = albumKey(a);
+		if (seen.has(key)) continue;
+		seen.add(key);
 		out.push(a);
 	}
 	return out;
@@ -349,7 +351,7 @@ export function pickTop(
 	}
 	if (catalogue?.firstAlbum && by.album(catalogue.firstAlbum, typed) > 0) {
 		const a = catalogue.firstAlbum;
-		const mine = mineAlbums.find((m) => bare(m.title) === bare(a.title) && bare(m.artist) === bare(a.artist));
+		const mine = mineAlbums.find((m) => albumKey(m) === albumKey(a));
 		return { kind: 'album', album: mine ?? a };
 	}
 	if (!catalogue) {
