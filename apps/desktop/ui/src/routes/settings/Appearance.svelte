@@ -1,8 +1,9 @@
-<!-- Settings › Appearance: the theme, pure black, Home's layout, and whether Stash keeps playing in the tray when its window is closed. -->
+<!-- Settings › Appearance: the theme, pure black, Home's layout, Search's moods and genres, and whether Stash keeps playing in the tray when its window is closed. -->
 <script lang="ts">
 	import * as core from '../../lib/core';
 	import { ui } from '../../lib/ui/state.svelte';
 	import { applyAppearance, readAppearance, saveAppearance, type Appearance, type ThemeChoice } from '../../lib/ui/theme';
+	import { MT } from '../../lib/desktop/moods.svelte';
 	import { prefs } from './prefs.svelte';
 
 	let look = $state<Appearance>(readAppearance());
@@ -45,6 +46,12 @@
 		<div class="set-lab"><span class="set-name" id="hl-l">Home layout</span><span class="set-sub">Put Home’s sections in the order you like, or hide the ones you don’t use</span></div>
 		<button type="button" class="btn ghost" aria-label="Edit Home layout" aria-haspopup="dialog" onclick={() => (ui.layout = true)}>Edit</button>
 	</div>
+	{#if !ui.local}
+		<div class="set-row">
+			<div class="set-lab"><span class="set-name" id="mg-l">Moods & genres in Search</span><span class="set-sub">Tiles to browse before you type, from YouTube Music</span></div>
+			<button type="button" class="sw" role="switch" aria-checked={MT.shown} aria-labelledby="mg-l" onclick={() => MT.show(!MT.shown)}><i></i></button>
+		</div>
+	{/if}
 	{#if !core.measuring}
 		<div class="set-row">
 			<div class="set-lab"><span class="set-name" id="tray-l">Keep playing when closed</span><span class="set-sub">Stash stays in the tray</span></div>

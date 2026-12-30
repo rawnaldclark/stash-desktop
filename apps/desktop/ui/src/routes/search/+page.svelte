@@ -15,6 +15,8 @@
 	import { requestSong } from '../../lib/ui/request';
 	import { goto } from '$app/navigation';
 	import LinkPanel from '../../lib/desktop/LinkPanel.svelte';
+	import MoodTiles from '../../lib/desktop/MoodTiles.svelte';
+	import { MT } from '../../lib/desktop/moods.svelte';
 	import { mayOpen, searchUrl } from '../../lib/desktop/link-open';
 
 	const q = $derived((page.url.searchParams.get('q') ?? '').trim());
@@ -158,27 +160,46 @@
 				<p class="caps">Recent searches</p>
 				<button type="button" class="rs-clear" onclick={clearAll}>Clear all</button>
 			</div>
-			<ul class="rs-list">
-				{#each recent as r (recentId(r))}
-					<li class="rs-row" use:songMenu={r.kind === 'song' ? { item: r.item } : null}>
-						{#if r.kind === 'query'}
-							<a class="rs-main" href="/search?q={encodeURIComponent(r.q)}">
-								<span class="rs-pic"><Icon name="history" /></span>
-								<span class="rs-txt"><b>{r.q}</b></span>
-							</a>
-						{:else}
-							<button type="button" class="rs-main" onclick={() => playRecent(r)}>
-								<span class="rs-pic"><Cover artwork={r.item.artwork} seed={r.item.title} min={100} class="cv" /></span>
-								<span class="rs-txt"><b>{r.item.title}</b><i>{r.item.artist}</i></span>
-							</button>
-						{/if}
-						<button type="button" class="rs-x" aria-label="Remove from recent searches" title="Remove" onclick={() => forget(r)}><Icon name="close" /></button>
-					</li>
-				{/each}
-			</ul>
+			{#if MT.any}
+				<!-- One row, so the moods and genres under it are in sight. -->
+				<div class="shelf-w" use:shelf>
+					<ul class="shelf rs-line">
+						{#each recent as r (recentId(r))}
+							<li class="rs-chip" use:songMenu={r.kind === 'song' ? { item: r.item } : null}>
+								{#if r.kind === 'query'}
+									<a class="rs-go" href="/search?q={encodeURIComponent(r.q)}"><span class="rs-dot"><Icon name="history" /></span><b>{r.q}</b></a>
+								{:else}
+									<button type="button" class="rs-go" aria-label="{S.v.listening ? 'Request' : 'Play'} {r.item.title} by {r.item.artist}" title="{r.item.title} · {r.item.artist}" onclick={() => playRecent(r)}><span class="rs-dot"><Cover artwork={r.item.artwork} seed={r.item.title} class="cv" /></span><b>{r.item.title}</b></button>
+								{/if}
+								<button type="button" class="rs-off" aria-label="Remove {r.kind === 'query' ? r.q : r.item.title} from recent searches" title="Remove" onclick={() => forget(r)}><Icon name="close" /></button>
+							</li>
+						{/each}
+					</ul>
+				</div>
+			{:else}
+				<ul class="rs-list">
+					{#each recent as r (recentId(r))}
+						<li class="rs-row" use:songMenu={r.kind === 'song' ? { item: r.item } : null}>
+							{#if r.kind === 'query'}
+								<a class="rs-main" href="/search?q={encodeURIComponent(r.q)}">
+									<span class="rs-pic"><Icon name="history" /></span>
+									<span class="rs-txt"><b>{r.q}</b></span>
+								</a>
+							{:else}
+								<button type="button" class="rs-main" onclick={() => playRecent(r)}>
+									<span class="rs-pic"><Cover artwork={r.item.artwork} seed={r.item.title} min={100} class="cv" /></span>
+									<span class="rs-txt"><b>{r.item.title}</b><i>{r.item.artist}</i></span>
+								</button>
+							{/if}
+							<button type="button" class="rs-x" aria-label="Remove from recent searches" title="Remove" onclick={() => forget(r)}><Icon name="close" /></button>
+						</li>
+					{/each}
+				</ul>
+			{/if}
 		{:else}
 			<p class="s-hint">{ui.offline ? 'Stash is offline: songs, albums and artists from your library.' : withAddons ? 'Songs, albums and artists from your library, and songs from every add-on you have.' : 'Songs, albums and artists from your library.'}</p>
 		{/if}
+		{#if MT.on}<MoodTiles />{/if}
 	{:else if loading && !result}
 		<p class="s-hint" role="status">Searching</p>
 	{:else if failedAll}
@@ -292,5 +313,15 @@
 	@media (hover: hover) and (pointer: fine) { .lk-open:hover { background: var(--wp-hover); } }
 	.lk-form { display: flex; align-items: center; gap: 12px; padding: 6px 8px; }
 	.lk-input { flex: 1 1 auto; min-width: 0; height: 40px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--wp-line-2); background: transparent; color: var(--wp-text); font: 400 14px/1 var(--font-body); }
+	.rs-line { gap: 8px; align-items: center; }
+	.rs-chip { flex: none; display: flex; align-items: center; max-width: 260px; height: 36px; border-radius: 999px; background: var(--wp-field); color: var(--wp-text); scroll-snap-align: start; }
+	.rs-go { display: flex; align-items: center; gap: 8px; min-width: 0; height: 100%; padding: 0 0 0 4px; border-radius: 999px; }
+	.rs-go b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/1.3 var(--font-body); }
+	.rs-dot { display: grid; place-items: center; flex: none; width: 28px; height: 28px; overflow: clip; border-radius: 50%; background: var(--wp-hover); color: var(--wp-text-2); }
+	.rs-dot :global(.cv) { width: 100%; height: 100%; }
+	.rs-dot :global(.ic) { width: 16px; height: 16px; }
+	.rs-off { display: grid; place-items: center; flex: none; width: 30px; height: 36px; margin-left: 2px; border-radius: 999px; color: var(--wp-text-2); }
+	.rs-off :global(.ic) { width: 16px; height: 16px; }
+	@media (hover: hover) and (pointer: fine) { .rs-off:hover { color: var(--wp-text); } .rs-go:hover b { text-decoration: underline; text-underline-offset: 2px; } }
 	.lk-input:focus-visible { outline: 2px solid var(--wp-accent, currentColor); outline-offset: 1px; }
 </style>
