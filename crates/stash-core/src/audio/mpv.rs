@@ -157,6 +157,22 @@ unsafe fn text(ptr: *const c_char) -> String {
     }
 }
 
+/// Has the C library write numbers with a point ("1.5"), whatever the listener's locale says. mpv reads and writes its
+/// options with it, and makes no player where it would write "1,5". On Linux the window's toolkit (GTK) takes the
+/// listener's whole locale as it starts, before the core does; only numbers are set back, so letters and dates stay
+/// theirs. Nothing is touched where numbers have a point already: `setlocale` may only change a locale while no other
+/// thread reads it, and the first player is made as the program starts, on the thread GTK started on.
+#[cfg(unix)]
+fn numbers_with_a_point() {
+    // Safety: a null locale only asks for the name of the one in use, which is read before the next call.
+    unsafe {
+        let now = libc::setlocale(libc::LC_NUMERIC, std::ptr::null());
+        if now.is_null() || CStr::from_ptr(now) != c"C" {
+            libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
+        }
+    }
+}
+
 impl Mpv {
     /// Loads libmpv from `library` (`libmpv-2.dll`, `libmpv.so.2`, `libmpv.2.dylib`), sets `options` and starts the
     /// player. Options are mpv's own, by name. Log lines of `log_level` and above arrive as [`Event::Log`].
@@ -206,6 +222,8 @@ impl Mpv {
                 version & 0xffff
             )));
         }
+        #[cfg(unix)]
+        numbers_with_a_point();
         let handle = unsafe { (api.create)() };
         if handle.is_null() {
             return Err(audio("libmpv could not create a player"));
