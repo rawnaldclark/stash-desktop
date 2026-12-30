@@ -296,7 +296,7 @@ class UIState {
 		if (this.panelOpen && this.panelTab === t) this.panelOpen = false;
 		else this.setTab(t);
 	}
-	toast(text: string, action: { label: string; run: () => void } | null = null) {
+	toast(text: string, action: { label: string; run: () => void } | null = null, ms = action ? 7000 : 3800) {
 		this.toastText = text;
 		this.toastAction = action;
 		clearTimeout(this.toastTimer);
@@ -304,7 +304,17 @@ class UIState {
 		this.toastTimer = setTimeout(() => {
 			this.toastText = null;
 			this.toastAction = null;
-		}, action ? 7000 : 3800);
+		}, ms);
+	}
+	/** What was under way (`toastWhile`) is over: its message goes. */
+	waited: () => void = () => {};
+	/** Says `text` until `waited` is called, or something else is said; for long enough to read when it's over at once. */
+	toastWhile(text: string, atLeastMs = 700) {
+		this.toast(text, null, 60_000);
+		const [mine, since] = [this.toastTimer, Date.now()];
+		this.waited = () => {
+			if (this.toastText && this.toastTimer === mine) this.toast(text, null, Math.max(0, since + atLeastMs - Date.now()));
+		};
 	}
 	openMenu(m: MenuState) {
 		this.choices = null;

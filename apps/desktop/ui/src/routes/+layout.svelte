@@ -6,10 +6,11 @@
 	import '../lib/styles/views.css';
 	import '../lib/styles/fullscreen.css';
 	import { onMount, type Component } from 'svelte';
-	import { afterNavigate, goto } from '$app/navigation';
+	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { player, problems, readOffline } from '../lib/app';
 	import { measuring, nativeFrame } from '../lib/core';
+	import { closeTop } from '../lib/ui/back';
 	import Header from '../lib/ui/Header.svelte';
 	import NowPlaying from '../lib/ui/NowPlaying.svelte';
 	import Panel from '../lib/ui/Panel.svelte';
@@ -77,6 +78,11 @@
 	// The scrolling column is <main>, not the window, so Kit's own scroll reset does not reach it: a new page starts at the top.
 	afterNavigate((nav) => {
 		if (nav.type !== 'popstate' && mainEl) mainEl.scrollTop = 0;
+		ui.waited(); // "Finding …" is over, or the listener has gone elsewhere
+	});
+	// Back with a sheet or a menu open closes it, and the page stays (ui/back.ts).
+	beforeNavigate((nav) => {
+		if (nav.type === 'popstate' && closeTop(ui)) nav.cancel();
 	});
 
 	const np = $derived(page.url.pathname === '/now');

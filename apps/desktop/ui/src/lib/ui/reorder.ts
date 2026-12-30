@@ -71,6 +71,8 @@ export function reorder(node: HTMLElement, initial: ReorderOptions) {
 		e.preventDefault(); // no text selection, no focus jump, no emulated mouse events
 		const scroller = scrollParent(node);
 		const startScroll = scroller.scrollTop;
+		// As far as the list itself reaches: the row being dragged makes the page longer, and would be scrolled after for ever.
+		const maxScroll = Math.max(startScroll, scroller.scrollHeight - scroller.clientHeight);
 		const startY = e.clientY;
 		// Row geometry in content coordinates (viewport top + scrollTop), measured once: nothing else moves while dragging.
 		const geo = rows.map((r) => {
@@ -100,7 +102,7 @@ export function reorder(node: HTMLElement, initial: ReorderOptions) {
 			if (!active) return;
 			const r = sRect();
 			const v = edgeSpeed(y, r.top, r.bottom);
-			if (v) scroller.scrollTop += v;
+			if (v) scroller.scrollTop = Math.min(maxScroll, scroller.scrollTop + v);
 			paint();
 			raf = requestAnimationFrame(loop);
 		};
