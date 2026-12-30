@@ -1,13 +1,15 @@
 //! Where a YouTube video's sound plays from.
 //!
 //! YouTube's apps are asked in turn (the one that last gave a stream first) until one names a file of sound by a plain
-//! address that also gives the file's last byte: an app can answer with addresses that play a megabyte and then
-//! refuse, and only asking for the end tells. Scrambled addresses (the web's) are never taken: unscrambling them
+//! address that also gives the file's last byte: an app can answer with addresses that play a megabyte (a minute) and
+//! then refuse, or send nothing more, and only asking for the end tells. YouTube does that to some visitors, by the id it
+//! gave them: the app asked first is asked once more as someone new. Scrambled addresses (the web's) are never taken: unscrambling them
 //! is a moving target that Stash leaves alone, as Stash for Android does (`InnerTubeClient.playerForAudio`,
 //! `PreviewUrlExtractor`, `AudioUrlTailProbe`).
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -18,6 +20,9 @@ use crate::identity::clean_text;
 
 /// How long the end of a file is waited for.
 const PROBE: Duration = Duration::from_secs(4);
+/// How long a visitor id got in place of one whose streams YouTube cut is kept, whatever YouTube does then: where it cuts
+/// everyone's (a network it does not trust), a new id for each song would change nothing.
+const SAME_VISITOR: Duration = Duration::from_secs(30 * 60);
 /// The longest address taken.
 const URL_CAP: usize = 4_096;
 /// Lossy at 256 kbps or more is the higher tier.
@@ -161,6 +166,8 @@ fn expiry(url: &str) -> Option<i64> {
 pub(crate) struct Players {
     winner: AtomicUsize,
     prober: ureq::Agent,
+    /// When the visitor id was last let go because a stream was cut.
+    new_visitor: Mutex<Option<Instant>>,
 }
 
 impl Default for Players {
@@ -172,23 +179,39 @@ impl Default for Players {
         Self {
             winner: AtomicUsize::new(0),
             prober: config.into(),
+            new_visitor: Mutex::default(),
         }
     }
 }
 
 impl Players {
-    /// Whether the file at `url` gives its last byte. Only a plain refusal counts as no: a file of unknown length,
-    /// a slow answer or a broken line passes, and the engine finds out.
+    /// Whether the file at `url` gives its last byte. No is a plain refusal, or no answer at all from a file whose first
+    /// byte comes at once: a cut file's rest is refused, or its connection stays open and silent. A file of unknown
+    /// length, a slow line (its first byte does not come either) or a broken one passes, and the engine finds out.
     fn gives_its_end(&self, format: &Format) -> bool {
         let Some(length) = format.length.filter(|length| *length > 0) else {
             return true;
         };
-        let asked = self
-            .prober
-            .get(&format.url)
-            .header("Range", format!("bytes={}-", length - 1))
-            .call();
-        !matches!(asked, Ok(answer) if matches!(answer.status().as_u16(), 401 | 403 | 410))
+        let ask = |range: String| self.prober.get(&format.url).header("Range", range).call();
+        match ask(format!("bytes={}-", length - 1)) {
+            Ok(answer) => !matches!(answer.status().as_u16(), 401 | 403 | 410),
+            Err(ureq::Error::Timeout(_)) => {
+                !ask("bytes=0-0".to_string()).is_ok_and(|answer| answer.status().is_success())
+            }
+            Err(_) => true,
+        }
+    }
+
+    /// Lets go of the visitor id, one of a visitor whose streams YouTube cuts, so that the next question is a new
+    /// visitor's. False when that was done a short while ago already.
+    pub(crate) fn as_someone_new(&self, line: &InnerTube) -> bool {
+        let mut last = self.new_visitor.lock().unwrap();
+        if last.is_some_and(|at| at.elapsed() < SAME_VISITOR) {
+            return false;
+        }
+        *last = Some(Instant::now());
+        line.forget_visitor();
+        true
     }
 
     /// Where the video `id` plays from; or (`keep`) the file of it to keep.
@@ -202,14 +225,18 @@ impl Players {
             return Err(trouble(Code::NotFound, "that is not a YouTube video"));
         };
         let first = self.winner.load(Ordering::Relaxed) % PLAYERS.len();
-        let order = std::iter::once(first).chain((0..PLAYERS.len()).filter(|n| *n != first));
+        let mut order: std::collections::VecDeque<usize> = std::iter::once(first)
+            .chain((0..PLAYERS.len()).filter(|n| *n != first))
+            .collect();
         // What is said when no app gives a stream: the video's own trouble before the line's.
         let mut not_here: Option<String> = None;
         let mut failed: Option<AddonError> = None;
         // How many apps asked whether the listener is a bot. One app asking is that app's trouble (the next is
         // tried); all of them asking is YouTube's word on this visitor, and it is left alone for a while.
         let mut bot_checks = 0;
-        for n in order {
+        // An app named a file that stops after its start.
+        let mut cut = false;
+        while let Some(n) = order.pop_front() {
             let client: &Client = &PLAYERS[n];
             let answer = match line.call(
                 client,
@@ -245,6 +272,11 @@ impl Players {
                 continue;
             };
             if !self.gives_its_end(&format) {
+                cut = true;
+                // The app that serves most visitors whole files, with Opus: it may well serve the next one.
+                if n == first && self.as_someone_new(line) {
+                    order.push_front(n);
+                }
                 continue;
             }
             if client.opus {
@@ -272,7 +304,7 @@ impl Players {
         // No app gave a stream, and none said why the video would not play: it may be this visitor YouTube won't serve
         // (it has refused some by their id, whatever the video). The id would be kept for good, so it is let go: the next
         // song is asked for as someone new.
-        if not_here.is_none() {
+        if not_here.is_none() && !cut {
             line.forget_visitor();
         }
         if bot_checks == PLAYERS.len() {
@@ -291,6 +323,10 @@ impl Players {
                 said("YouTube does not play this video without signing in", &why),
             ),
             (None, Some(e)) => e,
+            (None, None) if cut => trouble(
+                Code::Unavailable,
+                "YouTube gives only the first minute of this song at the moment",
+            ),
             (None, None) => trouble(
                 Code::Unavailable,
                 "YouTube gave no address its sound plays from",
@@ -401,5 +437,80 @@ mod tests {
             Some(1_794_900_000_000)
         );
         assert_eq!(expiry("https://r1.example/videoplayback?itag=251"), None);
+    }
+
+    /// What YouTube's apps give of a song today, to visitors it has not met: `STASH_TRY_VIDEO` names the video (a song of
+    /// two minutes or more), `STASH_TRY_VISITORS` how many visitors (8). Prints a line for each, and no address.
+    /// `cargo test -p stash-core --lib what_each_app_gives -- --ignored --nocapture`
+    #[test]
+    #[ignore = "asks the real YouTube"]
+    fn what_each_app_gives_of_a_song_past_its_first_megabyte() {
+        use std::io::Read;
+        const MEGABYTE: u64 = 1024 * 1024;
+        let video = std::env::var("STASH_TRY_VIDEO").unwrap_or_else(|_| "dQw4w9WgXcQ".into());
+        let visitors: usize = std::env::var("STASH_TRY_VISITORS").ok().and_then(|n| n.parse().ok()).unwrap_or(8);
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_per_read(Some(Duration::from_secs(8)))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        for visitor in 1..=visitors {
+            let line = InnerTube::default();
+            for client in &PLAYERS[..if visitor == 1 { PLAYERS.len() } else { 2 }] {
+                let name = client.name();
+                let more = json!({ "videoId": video, "contentCheckOk": true, "racyCheckOk": true });
+                let said = line.call(client, "player", more).map(|a| (refusal(&a), pick(&a, false)));
+                let format = match said {
+                    Ok((None, Some(format))) => format,
+                    Ok((refused, _)) => {
+                        println!("visitor {visitor}, {name}: no stream ({refused:?})");
+                        continue;
+                    }
+                    Err(e) => {
+                        println!("visitor {visitor}, {name}: {}", e.in_words());
+                        continue;
+                    }
+                };
+                let length = format.length.unwrap_or(0);
+                let byte = |at: u64| {
+                    let asked = agent.get(&format.url).header("Range", format!("bytes={at}-{at}")).call();
+                    match asked {
+                        Ok(answer) => answer.status().as_u16().to_string(),
+                        Err(ureq::Error::Timeout(_)) => "silent".into(),
+                        Err(_) => "broken".into(),
+                    }
+                };
+                let bytes = [0, MEGABYTE - 1, MEGABYTE, length / 2, length.saturating_sub(1)].map(byte);
+                // Read through, as the relay reads it.
+                let mut came = 0u64;
+                let how = match agent.get(&format.url).header("Range", "bytes=0-").call() {
+                    Ok(answer) => {
+                        let mut body = answer.into_body().into_reader();
+                        let mut buffer = [0u8; 64 * 1024];
+                        loop {
+                            match body.read(&mut buffer) {
+                                Ok(0) => break if came == length { "whole" } else { "ended early" },
+                                Ok(n) => came += n as u64,
+                                Err(e) if e.to_string().contains("timeout") => break "went silent",
+                                Err(_) => break "broke off",
+                            }
+                        }
+                    }
+                    Err(_) => "not opened",
+                };
+                println!(
+                    "visitor {visitor}, {name}: {} {} kbps, {length} bytes; first {}, last of the first megabyte {}, next {}, middle {}, last {}; read through: {came} bytes, {how}; believed: {}",
+                    format.codec,
+                    format.bitrate / 1000,
+                    bytes[0],
+                    bytes[1],
+                    bytes[2],
+                    bytes[3],
+                    bytes[4],
+                    Players::default().gives_its_end(&format)
+                );
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
     }
 }
