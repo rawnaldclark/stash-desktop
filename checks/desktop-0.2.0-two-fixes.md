@@ -1,24 +1,16 @@
-# Desktop 0.2.0 with two fixes: six checks
+# Second look at 0.2.0 with the two fixes
 
-For 0.2.0 only: the YouTube songs that stand still at 1:04 (issue 93). The other fix (issue 95) is for Linux, and GitHub tested it there.
+The six checks passed on 0bd1bab. Then one part of the YouTube fix was taken out (a10be64): when YouTube cut a song, Stash asked again as a new visitor and gave up the visitor id it had. Now it keeps that id and goes on to the next of YouTube's apps, as 0.1.3 does. Nothing else changed, so only this is left to look at.
 
-Testing only: no merge, push, tag, release or comment. Use a made-up library. Put no signed links, logins or addresses in the report.
+Testing only: no merge, push, tag, release or comment. Use a made-up library. Put no signed links, logins, addresses or visitor ids in the report.
 
-This build installs over the earlier Stash Test, which has main's newer look. The answer for 0.2.0 is needed by Thursday noon, so these six may go first; for the eight re-checks of commit 15e244d, install that build again after.
+The build: Stash Test 0.2.0, branch test/desktop-0.2.0-two-fixes, commit 8c62f09, run 52817434736, artifact Stash-Test-windows (until Jan 13), SHA-256 of the installer 27f5cae148c035aecf4503ea2bd90079e5a9ea6742c6c815e46931119fb53892. It installs over the last one.
 
-The build: Stash Test 0.2.0, branch test/desktop-0.2.0-two-fixes, commit 0bd1bab, run 52804938563, artifact Stash-Test-windows (until Jan 13), SHA-256 7ea7dbe17115eda59a94b12291c655659d94855d112dc0ef21cbef3e1536b201.
+Use songs that this library hasn't played yet, because a song that was played whole comes from its kept copy.
 
-1. In a checkout of that branch, on the real YouTube (it prints sizes and status numbers only):
-
-   ```powershell
-   $env:STASH_TRY_VIDEO="XDjB9E3YtUE"; cargo test -p stash-core --lib what_each_app_gives -- --ignored --nocapture
-   ```
-
-   Then with BE7vBk_zLA4. Copy the lines. What matters: VISIONOS cut two songs in the first run at 12:30 PM and none in the second. Does it cut them for some of the 8 new visitors here? And does IOS_PRODUCER ever say "went silent" or "ended early"?
-2. In Stash Test, signed out of YouTube, with no other source on: play those two songs and dQw4w9WgXcQ from YouTube, each past 1:30. The sound goes on past 1:05. Note Opus or AAC, and how long each took to start.
-3. In one of them, right after it starts, seek to 2:00, then back to 1:10: it plays from there both times.
-4. Pause a YouTube song at about 0:20 for five minutes, then play on: it goes on from there, past 1:05.
-5. Play five more songs from other sources you have in the test library, one after another: nothing is different from the released app.
-6. %LOCALAPPDATA%\Stash Test\Played holds no .part file once nothing plays.
+1. Signed out of YouTube, with no other source on: one song that plays in Opus (dQw4w9WgXcQ did), past 1:30.
+2. Right after it, one that plays in AAC (XDjB9E3YtUE or BE7vBk_zLA4, if they aren't Opus this time), past 1:30.
+3. Then another one in Opus: the AAC song before it didn't turn the next songs into AAC.
+4. The visitor id stays the same: close Stash Test, read the setting `youtube.visitor` in its library.db before check 1 and after check 3, and compare the two. Say only "same" or "changed".
 
 Report each as pass or fail, with what you saw.
