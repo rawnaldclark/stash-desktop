@@ -271,6 +271,8 @@ fn playing(name: &str, api: &str, engine: PathBuf) -> Client {
         .header("Content-Type", "application/octet-stream")
         .send(file.to_string().as_bytes())
         .unwrap();
+    // Only YouTube's apps are asked here: a computer that has yt-dlp (GitHub's Macs do) would ask it too, and say so.
+    client.post("/api/youtube/ytdlp", json!({ "on": false }));
     client.post("/api/player/volume", json!({ "percent": 0 }));
     client.post("/api/player/play", json!({ "liked": true }));
     client
@@ -371,7 +373,8 @@ fn a_song_ends_where_its_stream_does() {
     let Some(engine) = engine() else { return };
     let (api, _) = youtube(|app, _| (app == "VISIONOS").then_some(Served::SilentButItsEnd));
     let client = playing("ends", &api, engine);
-    until(&client, "the song at its cut", 20, |s| (THE_CUT - 200..THE_CUT + 200).contains(&at(s)));
+    // The engine's clock stands a little before the last sound it was given (220 ms on a Mac of GitHub's).
+    until(&client, "the song at its cut", 20, |s| (THE_CUT - 500..THE_CUT + 200).contains(&at(s)));
     until(&client, "the song over", 60, |s| s["status"] != "playing" && s["track"].is_null() || at(s) == 0);
     assert_eq!(parts(&client), 0);
 }
