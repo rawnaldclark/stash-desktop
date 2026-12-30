@@ -88,6 +88,8 @@ pub struct Access {
     /// `verification` (a signed session), `login` (an action that signs in), `settings`, or `none`.
     pub kind: String,
     pub verified: bool,
+    /// It was verified, and that has run out: its page has to be passed again.
+    pub ran_out: bool,
     /// The labels of required settings left empty.
     pub missing: Vec<String>,
     pub ready: bool,
@@ -1592,6 +1594,11 @@ impl Packages {
             kind: kind.to_string(),
             ready: verified && missing.is_empty(),
             verified,
+            ran_out: !verified
+                && link
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.ran_out()),
             missing,
         }
     }
@@ -1869,9 +1876,17 @@ pub(crate) fn sort_trouble(
     Trouble::Failed(message)
 }
 
-/// `verify_required|verification_required|needs.?verification|verify.*(?:required|access)` (lowercase text).
+/// `verify_required|verification.required|needs.?verification|verify.*(?:required|access)` (lowercase text). With a
+/// space it is Amazon Music's, which says "Verification required" in a song's failure.
 fn needs_verification(text: &str) -> bool {
-    if text.contains("verify_required") || text.contains("verification_required") {
+    if [
+        "verify_required",
+        "verification_required",
+        "verification required",
+    ]
+    .iter()
+    .any(|words| text.contains(words))
+    {
         return true;
     }
     let needs = text.match_indices("needs").any(|(at, word)| {
@@ -2284,6 +2299,7 @@ mod tests {
     #[test]
     fn failures_are_sorted() {
         assert!(needs_verification("verify_required"));
+        assert!(needs_verification("verification required"));
         assert!(needs_verification("this needs verification"));
         assert!(needs_verification("needs-verification"));
         assert!(needs_verification("please verify your access"));

@@ -144,13 +144,18 @@ struct Pending {
     created_ms: i64,
 }
 
+/// In the stored record: the gateway no longer takes this session, and wants a person at its page before it gives another.
+/// Kept there as it outlives the session in memory, which goes when a setting is saved or the app starts again: such an
+/// add-on said it was ready until its next song was refused.
+const LAPSED: &str = "lapsed";
+
 /// What lives in memory only.
 #[derive(Debug, Default)]
 struct State {
     pending: Option<Pending>,
     /// The grant the callback brought, until it is exchanged.
     grant: Option<String>,
-    /// The gateway asked for verification again (428).
+    /// The gateway asked for verification again (428). Also kept in the record ([`LAPSED`]).
     blocked: bool,
     /// Bumped by [`Session::clear`]: a flight that saw another one does not write back.
     generation: u64,
@@ -249,7 +254,7 @@ impl Session {
         let record = self.record();
         let state = self.state();
         json!({
-            "authenticated": usable(&record) && !state.blocked,
+            "authenticated": usable(&record) && !state.blocked && !lapsed(&record),
             "verification_required": state.pending.is_some(),
             "expires_at": field_or_empty(&record, "expires_at"),
             "session_id": field_or_empty(&record, "session_id"),
@@ -258,6 +263,24 @@ impl Session {
             "platform": self.config.platform,
             "auth_url": state.pending.as_ref().map(|pending| pending.url.clone()).unwrap_or_default(),
         })
+    }
+
+    /// Whether it was verified once and that has run out: never so before the first time, nor once it was forgotten
+    /// ([`Session::clear`]).
+    pub fn ran_out(&self) -> bool {
+        let record = self.record();
+        lapsed(&record)
+            || self.state().blocked
+            || (present(&record, "session_id") && !usable(&record))
+    }
+
+    /// The gateway takes this session no longer ([`LAPSED`]), until a bootstrap or a grant brings another.
+    fn lapse(&self) {
+        self.state().blocked = true;
+        let _records = lock(&self.records);
+        let mut record = self.store.read(&self.namespace, SESSION);
+        record.insert(LAPSED.into(), Value::Bool(true));
+        let _ = self.store.write(&self.namespace, SESSION, &record);
     }
 
     /// Forgets the session (keeps the install id): `{success: true}`.
@@ -435,6 +458,7 @@ impl Session {
         if SESSION_FIELDS.iter().all(|key| present(&body, key)) {
             let mut saved = record;
             saved.extend(body);
+            saved.remove(LAPSED);
             self.save(&saved)?;
             let mut state = self.state();
             state.pending = None;
@@ -520,6 +544,7 @@ impl Session {
             return Err("Session changed during authentication".to_string());
         }
         let mut saved = record;
+        saved.remove(LAPSED);
         for key in SESSION_FIELDS {
             if let Some(value) = issued.get(key) {
                 saved.insert(key.into(), value.clone());
@@ -560,7 +585,7 @@ impl Session {
     ) -> Result<Value, Fail> {
         self.rate_check()?;
         let mut record = self.record();
-        let blocked = self.state().blocked;
+        let blocked = self.state().blocked || lapsed(&record);
         if !usable(&record) || blocked {
             if !self.bootstrap()? {
                 return Ok(self.verification());
@@ -619,9 +644,8 @@ impl Session {
             if (reset || verify) && attempt < 2 {
                 if reset {
                     self.clear();
-                } else {
-                    self.state().blocked = true;
                 }
+                self.lapse();
                 if !self.bootstrap()? {
                     return Ok(self.verification());
                 }
@@ -701,12 +725,13 @@ impl Session {
         let Some(next) = body_object(&response) else {
             return;
         };
+        // As it is now, not as it was when this was asked for: another request may have been refused since.
+        let mut saved = self.record();
         if generation != self.state().generation
-            || self.record().get("session_id") != record.get("session_id")
+            || saved.get("session_id") != record.get("session_id")
         {
             return;
         }
-        let mut saved = record.clone();
         for key in SESSION_FIELDS {
             if let Some(value) = next.get(key).filter(|value| !value.is_null()) {
                 saved.insert(key.into(), value.clone());
@@ -898,6 +923,10 @@ fn usable(record: &Map<String, Value>) -> bool {
             .get("expires_at")
             .and_then(expiry_ms)
             .is_some_and(|expires| expires > crate::now_ms())
+}
+
+fn lapsed(record: &Map<String, Value>) -> bool {
+    record.get(LAPSED) == Some(&Value::Bool(true))
 }
 
 fn present(record: &Map<String, Value>, key: &str) -> bool {
@@ -1349,6 +1378,16 @@ mod tests {
             }
         }
 
+        /// Another session over what this one stored.
+        fn again(&self) -> Session {
+            Session::new(
+                self.session.config.clone(),
+                "0123456789",
+                Arc::clone(&self.network),
+                Arc::clone(&self.store),
+            )
+        }
+
         /// A session the gateway issued earlier, ending `ends_in` ms from now.
         fn signed_in(&self, ends_in: i64) {
             let record = json!({
@@ -1654,6 +1693,50 @@ mod tests {
         assert_eq!(answer["error"], "VERIFY_REQUIRED");
         assert_eq!(rig.session.status()["authenticated"], false);
         assert!(rig.session.pending_url().is_some());
+    }
+
+    #[test]
+    fn that_it_ran_out_outlives_the_session_in_memory() {
+        let rig = Rig::new(json!({}), |seen| match seen.path() {
+            "/search" => Reply::json(
+                428,
+                &json!({"origin": "gateway", "code": "VERIFY_REQUIRED", "action": "verify"}),
+            ),
+            _ => challenging(seen),
+        });
+        // Never verified: it needs its page, but nothing ran out.
+        assert!(!rig.session.ran_out());
+        rig.signed_in(DAY_MS);
+        assert!(!rig.session.ran_out());
+        let search = |session: &Session| {
+            session
+                .signed_fetch("GET", "/search", "", &[], &no_sleep)
+                .unwrap()
+        };
+        assert_eq!(search(&rig.session)["needsVerification"], true);
+
+        // A setting was saved, or the app started again: another session over the same store.
+        let again = rig.again();
+        assert_eq!(again.status()["authenticated"], false);
+        assert!(again.ran_out());
+        // The gateway is not asked with the session it refused: straight to its page.
+        assert_eq!(search(&again)["needsVerification"], true);
+        assert_eq!(rig.requests_to("/search").len(), 1);
+
+        // Its page passed: a session again, and nothing says it ran out.
+        let state = again.state().pending.as_ref().unwrap().state.clone();
+        again
+            .callback(&callback(&state, Some(("grant", "fresh"))))
+            .unwrap();
+        let after = rig.again();
+        assert_eq!(after.status()["authenticated"], true);
+        assert!(!after.ran_out());
+
+        // Its own end passed, and then forgotten by the person: that is no running out.
+        rig.signed_in(-1000);
+        assert!(rig.again().ran_out());
+        after.clear();
+        assert!(!rig.again().ran_out());
     }
 
     #[test]
