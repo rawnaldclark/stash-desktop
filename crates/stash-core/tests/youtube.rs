@@ -192,6 +192,10 @@ fn server() -> (String, Arc<Mutex<Vec<Asked>>>) {
                     (200, recorded("home_more_live.json").to_string())
                 } else if page == "FEmusic_home" {
                     (200, recorded("home_live.json").to_string())
+                } else if page == home::MOODS {
+                    (200, recorded("moods_live.json").to_string())
+                } else if page == home::MOOD {
+                    (200, recorded("mood_chill_live.json").to_string())
                 } else if page == "FEmusic_liked_playlists" && signed.contains("SAPISID=good") {
                     let card = |id: &str, title: &str| {
                         json!({ "musicTwoRowItemRenderer": {
@@ -1029,6 +1033,143 @@ fn the_home_page_is_read_shelf_by_shelf() {
     let (rest, after) = home::shelves(&recorded("home_more_live.json"));
     assert_eq!(rest.len(), 2);
     assert!(after.is_some());
+}
+
+#[test]
+fn the_tiles_of_the_moods_and_genres_are_read() {
+    let page = recorded("moods_live.json");
+    let tiles = home::moods(&page);
+    let titles = |tiles: &[home::Tile]| tiles.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
+    // Both grids whole, in YouTube's order, with its colours.
+    assert_eq!((tiles.moods.len(), tiles.genres.len()), (13, 27));
+    assert_eq!(
+        titles(&tiles.moods)[..6],
+        [
+            "Chill",
+            "Commute",
+            "Diwali",
+            "Energize",
+            "Feel good",
+            "Focus"
+        ]
+    );
+    assert_eq!(titles(&tiles.genres)[..3], ["African", "Arabic", "Blues"]);
+    assert_eq!(tiles.moods[0].params, "ggMPOg1uX1JOQWZFeDByc2Jm");
+    assert_eq!(tiles.moods[0].color, Some(0xa4c5ff));
+
+    // The grids are told apart by their titles, wherever they stand.
+    const AT: &str = "/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents";
+    let grids = page.pointer(AT).unwrap().as_array().unwrap().clone();
+    let named = |grid: &Value, title: &str| {
+        let mut grid = grid.clone();
+        *grid
+            .pointer_mut("/gridRenderer/header/gridHeaderRenderer/title/runs/0/text")
+            .unwrap() = json!(title);
+        grid
+    };
+    let holding = |grids: Vec<Value>| {
+        let mut page = page.clone();
+        *page.pointer_mut(AT).unwrap() = Value::from(grids);
+        home::moods(&page)
+    };
+    let (moods, genres) = (&grids[0], &grids[1]);
+    assert_eq!(holding(vec![genres.clone(), moods.clone()]), tiles);
+    // Signed in, "For you" stands above them: never taken for either, also when the moods go by another title.
+    let for_you = named(genres, "For you");
+    assert_eq!(
+        holding(vec![for_you.clone(), moods.clone(), genres.clone()]),
+        tiles
+    );
+    assert_eq!(
+        holding(vec![
+            for_you.clone(),
+            named(moods, "Moments"),
+            genres.clone()
+        ]),
+        tiles
+    );
+    let alone = holding(vec![for_you, genres.clone()]);
+    assert!(alone.moods.is_empty());
+    assert_eq!(alone.genres, tiles.genres);
+    // Genres by another title are left out: two grids could be the moods then, and only one says it is.
+    let unsaid = holding(vec![moods.clone(), named(genres, "Styles")]);
+    assert_eq!(unsaid.moods, tiles.moods);
+    assert!(unsaid.genres.is_empty());
+    assert_eq!(home::moods(&json!({})), home::Moods::default());
+}
+
+#[test]
+fn a_tile_opens_a_page_of_shelves() {
+    // A mood: rows of playlists.
+    let (title, shelves) = home::mood(&recorded("mood_chill_live.json"));
+    assert_eq!(title.as_deref(), Some("Chill"));
+    assert_eq!(
+        shelves.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
+        [
+            "Coffee shop blends",
+            "Unwind + explore",
+            "Mindfulness & meditation",
+            "Chilled"
+        ]
+    );
+    let Card::Playlist(first) = &shelves[0].cards[0] else {
+        panic!("{:?}", shelves[0].cards[0])
+    };
+    assert_eq!(first.id, "VLRDCLAK5uy_nBE4bLuBHUXWZrF59ZrkPEToKt8M_I3Vc");
+    assert_eq!(
+        (first.title.as_str(), first.author.as_str()),
+        ("Coffee Shop Blend", "YouTube Music")
+    );
+    assert!(shelves.iter().all(|s| {
+        s.cards.len() == 3
+            && s.cards
+                .iter()
+                .all(|c| matches!(c, Card::Playlist(p) if p.art.is_some()))
+    }));
+
+    // A genre: songs, playlists and albums; its music videos are left out.
+    let (_, shelves) = home::mood(&recorded("genre_rock_live.json"));
+    assert_eq!(
+        shelves.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
+        [
+            "Songs",
+            "Featured playlists",
+            "Community playlists",
+            "Albums"
+        ]
+    );
+    let Card::Song(song) = &shelves[0].cards[0] else {
+        panic!("{:?}", shelves[0].cards[0])
+    };
+    assert_eq!(song.artist, "Journey");
+    let Card::Album(album) = &shelves[3].cards[0] else {
+        panic!("{:?}", shelves[3].cards[0])
+    };
+    assert_eq!(
+        (album.title.as_str(), album.artist.as_str()),
+        ("Meteora", "Linkin Park")
+    );
+    assert_eq!(home::mood(&json!({})), (None, Vec::new()));
+
+    // Asked as YouTube Music's own page asks, with the tile's params; what no tile holds is not asked at all.
+    let (base, asked) = server();
+    let youtube = YouTube::at(
+        &format!("{base}/youtubei/v1"),
+        &format!("{base}/youtubei/v1"),
+    );
+    let tile = youtube.moods().unwrap().moods.remove(0);
+    let (title, shelves) = youtube.mood(&tile.params).unwrap();
+    assert_eq!((title.as_deref(), shelves.len()), (Some("Chill"), 4));
+    {
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked[0].body["browseId"], home::MOODS);
+        assert_eq!(asked[1].body["browseId"], home::MOOD);
+        assert_eq!(asked[1].body["params"], tile.params);
+    }
+    for params in ["", "a b", "x\"y"] {
+        assert_eq!(youtube.mood(params).unwrap_err().code, Code::NotFound);
+    }
+    assert_eq!(asked.lock().unwrap().len(), 2);
 }
 
 #[test]
