@@ -243,8 +243,14 @@
 			ui.palette = !ui.palette;
 			return;
 		}
-		// Ctrl+1 to Ctrl+6: Library's sections. Ctrl+,: Settings. Alt+Left and Alt+Right: back and forward.
+		// Ctrl+1 to Ctrl+6: Library's sections. Ctrl+,: Settings. Alt+Left and Alt+Right: back and forward; with something open over the
+		// page Alt+Left closes that, as Back does (in a box with text it moves by a word there).
 		const dialog = ui.palette || ui.keys || !!ui.smart || !!ui.editing || !!ui.deleting || ui.filling || ui.posting || ui.layout || !!ui.menu || !!ui.choices;
+		if (dialog && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === 'ArrowLeft' && !e.defaultPrevented && !typing(e.target)) {
+			e.preventDefault();
+			closeTop(ui);
+			return;
+		}
 		if (!mini && !dialog && !e.defaultPrevented) {
 			if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
 				const section = sectionForKey(e.key);

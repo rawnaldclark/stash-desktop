@@ -14,9 +14,9 @@
 		ui.keys = false;
 		if (refocus) void tick().then(() => before?.focus?.());
 	};
-	// While it is open the keys are the sheet's: Space does not pause the song behind it, Tab stays inside.
+	// While it is open the keys are the sheet's: Space does not pause the song behind it, Tab stays inside. (Alt+Left is Back, which closes it.)
 	function key(e: KeyboardEvent) {
-		e.stopPropagation();
+		if (!e.altKey) e.stopPropagation();
 		if (e.key === 'Escape' || e.key === '?') {
 			e.preventDefault();
 			close();

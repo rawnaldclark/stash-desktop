@@ -36,6 +36,14 @@ describe('Back with something open over the page', () => {
 			expect(u).toMatchObject({ [open]: { ids: [1] } });
 		}
 	});
+	it('gives the focus back to what opened the menu, when that is still there', () => {
+		const from = (isConnected: boolean) => ({ isConnected, focus: vi.fn() });
+		const [here, gone] = [from(true), from(false)];
+		expect(closeTop(ui({ menu: { anchor: here } } as never), [])).toBe(true);
+		expect(closeTop(ui({ choices: { anchor: gone } } as never), [])).toBe(true);
+		expect(here.focus).toHaveBeenCalledOnce();
+		expect(gone.focus).not.toHaveBeenCalled();
+	});
 	it('is Back’s own business when nothing is open, or Up next is docked beside the page', () => {
 		expect(closeTop(ui(), [])).toBe(false);
 		expect(closeTop(ui({ sheet: true }), [])).toBe(false);

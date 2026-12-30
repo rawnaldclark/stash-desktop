@@ -50,7 +50,8 @@
 	}
 </script>
 
-<!-- Keys pressed in the sheet stay in it: Space on a switch must not play or pause behind it (the layout's shortcuts listen on the window) -->
+<!-- Keys pressed in the sheet stay in it: Space on a switch must not play or pause behind it (the layout's shortcuts listen on the window).
+     Not Alt+Left, which is Back there and closes it. -->
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <dialog
 	class="hl"
@@ -58,7 +59,7 @@
 	aria-labelledby="hl-h"
 	aria-describedby="hl-d"
 	onclick={backdrop}
-	onkeydown={(e) => e.key !== 'Escape' && e.stopPropagation()}
+	onkeydown={(e) => e.key !== 'Escape' && !e.altKey && e.stopPropagation()}
 	onclose={() => {
 		ui.layout = false;
 		opener?.focus?.();

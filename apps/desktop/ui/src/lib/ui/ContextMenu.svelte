@@ -201,7 +201,8 @@
 	}
 </script>
 
-<svelte:window onpointerdown={(e) => { if (m && el && !el.contains(e.target as Node)) close(false); }} onresize={() => m && close(false)} />
+<!-- a press outside closes it; a mouse's Back and Forward buttons (3 and 4) are for ui/back.ts -->
+<svelte:window onpointerdown={(e) => { if (e.button < 3 && m && el && !el.contains(e.target as Node)) close(false); }} onresize={() => m && close(false)} />
 
 {#snippet entry(icon: IconName, label: string, fn: () => void, danger = false)}
 	<button type="button" role="menuitem" class="mi" class:mi-danger={danger} onclick={fn}><Icon name={icon} /><span>{label}</span></button>
