@@ -722,6 +722,13 @@ export type TubeAccount = {
 };
 export type TubeSaved = 'playlists' | 'albums' | 'artists';
 export const tubeHome = () => get<{ shelves: TubeShelf[] }>('/api/youtube/home').then((r) => r.shelves);
+/** A tile of YouTube Music's moods and genres: `params` picks the page it opens; `color` is YouTube's own ("#a4c5ff"). */
+export type TubeTile = { title: string; params: string; color: string | null };
+export type TubeMoods = { moods: TubeTile[]; genres: TubeTile[] };
+/** The page a tile opens: its title when the page says it, and its shelves. */
+export type TubeMood = { title: string | null; shelves: TubeShelf[] };
+export const tubeMoods = () => get<TubeMoods>('/api/youtube/moods');
+export const tubeMood = (params: string) => get<TubeMood>(`/api/youtube/mood?params=${encodeURIComponent(params)}`);
 export const tubeLibrary = (kind: TubeSaved) => get<{ cards: TubeCard[] }>(`/api/youtube/library?kind=${kind}`).then((r) => r.cards);
 export const tubeAccount = () => get<TubeAccount>('/api/youtube/account');
 /** Opens Google's sign-in in a window of its own; the account says when it is done (`signing` false). */
