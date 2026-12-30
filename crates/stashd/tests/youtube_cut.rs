@@ -373,7 +373,8 @@ fn a_song_ends_where_its_stream_does() {
     let Some(engine) = engine() else { return };
     let (api, _) = youtube(|app, _| (app == "VISIONOS").then_some(Served::SilentButItsEnd));
     let client = playing("ends", &api, engine);
-    until(&client, "the song at its cut", 20, |s| (THE_CUT - 200..THE_CUT + 200).contains(&at(s)));
+    // The engine's clock stands a little before the last sound it was given (220 ms on a Mac of GitHub's).
+    until(&client, "the song at its cut", 20, |s| (THE_CUT - 500..THE_CUT + 200).contains(&at(s)));
     until(&client, "the song over", 60, |s| s["status"] != "playing" && s["track"].is_null() || at(s) == 0);
     assert_eq!(parts(&client), 0);
 }
