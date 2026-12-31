@@ -29,16 +29,20 @@ let last = 0;
 async function lookUp(find: () => Promise<BrowseLink | null>, href: (l: BrowseLink) => string, otherwise: string, what: string): Promise<void> {
 	const mine = ++last;
 	const at = location.href;
-	const say = setTimeout(() => ui.toast(`Finding ${what}…`), SAY_AFTER_MS);
+	const say = setTimeout(() => ui.toastWhile(`Finding ${what}…`), SAY_AFTER_MS);
 	const to = await find().catch(() => null);
 	clearTimeout(say);
-	if (mine === last && location.href === at) await goto(to ? href(to) : otherwise);
+	if (mine !== last) return; // another page was asked for since: its lookup says so
+	if (location.href === at) await goto(to ? href(to) : otherwise);
+	ui.waited();
 }
 
 const lookup: AlbumLookup = {
 	search: async (q) => {
 		const r = await searchApi.search(q);
-		return { albums: r.albums, songs: r.bySource.flatMap((s) => s.items.map((i) => ({ title: i.title, artist: i.artist, album: i.album, isrc: i.isrc, durationMs: i.durationMs, page: albumLink(i) }))) };
+		// the catalogue's own page of an album the library has a few songs of, too: a search shows only the library's
+		const albums = [...r.albums, ...(r.catalogueAlbums ?? []).filter((a) => !r.albums.includes(a))];
+		return { albums, songs: r.bySource.flatMap((s) => s.items.map((i) => ({ title: i.title, artist: i.artist, album: i.album, isrc: i.isrc, durationMs: i.durationMs, page: albumLink(i) }))) };
 	},
 	songsOn: async (l) => (await browse.album(l.sourceId, l.id)).tracks
 };

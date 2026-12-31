@@ -416,7 +416,7 @@
 	.ps-seg button { height: 30px; padding: 0 12px; border-radius: 9px; color: var(--wp-text-2); font: 600 13px/1 var(--font-body); font-variant-numeric: tabular-nums; }
 	.ps-seg button.on { background: var(--wp-field); color: var(--wp-text); box-shadow: 0 1px 2px rgb(0 0 0 / .4); }
 	.ps-n { color: var(--wp-text-2); font: 400 13px/1.3 var(--font-body); font-variant-numeric: tabular-nums; }
-	.ps-r { display: grid; grid-template-columns: 20px 36px minmax(0, 1fr) 128px 64px; align-items: center; gap: 12px; min-height: 48px; padding: 4px 8px; border-radius: 8px; font: 400 13.5px/1.35 var(--font-body); cursor: pointer; content-visibility: auto; contain-intrinsic-size: auto 48px; scroll-margin: calc(var(--ps-head, 57px) + 15px) 0 calc(var(--bar-clear, 0px) + var(--take-clear, 0px) + 28px); }
+	.ps-r { display: grid; grid-template-columns: 20px 36px minmax(0, 1fr) 128px 64px; align-items: center; gap: 12px; min-height: 48px; padding: 4px 8px; border-radius: 8px; font: 400 13.5px/1.35 var(--font-body); cursor: pointer; content-visibility: auto; contain-intrinsic-size: auto 48px; scroll-margin: calc(var(--ps-head, 57px) + 15px) 0 16px; }
 	/* A narrow window (the rail, Up next open): the title keeps its room, the format goes first. The head wraps taller. */
 	@container main (max-width: 640px) {
 		.ps-r { grid-template-columns: 20px 36px minmax(0, 1fr) 56px; }

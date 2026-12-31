@@ -51,9 +51,11 @@
 		pasteBox?.select();
 	}
 
-	// Keep the header box in step with the address (back/forward).
+	// Keep the header box in step with the address (back/forward, a recent search). The address is read first, also while the listener is
+	// in the box: an effect that did not read it then would never run again.
 	$effect(() => {
-		if (document.activeElement?.id !== 'q') ui.q = q;
+		const now = q;
+		if (document.activeElement?.id !== 'q') ui.q = now;
 	});
 
 	$effect(() => {

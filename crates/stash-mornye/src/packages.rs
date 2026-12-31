@@ -88,6 +88,8 @@ pub struct Access {
     /// `verification` (a signed session), `login` (an action that signs in), `settings`, or `none`.
     pub kind: String,
     pub verified: bool,
+    /// It was verified, and that has run out: its page has to be passed again.
+    pub ran_out: bool,
     /// The labels of required settings left empty.
     pub missing: Vec<String>,
     pub ready: bool,
@@ -1074,6 +1076,49 @@ impl Packages {
         Ok(tracks)
     }
 
+    /// The song `id` as the add-on `key` describes it when asked for that one song (`getTrack`): what a search's row can
+    /// leave out, above all its length (Amazon Music's rows have none). `None` when the add-on cannot look one song up,
+    /// or names nothing under that id. The song keeps the id it was asked by, which is the one a search gave and a
+    /// download takes, though an add-on may name a twin of it (another country's). It is remembered, so a download of
+    /// it knows its length too.
+    pub fn details(&self, key: &str, id: &str) -> Result<Option<MTrack>, Trouble> {
+        let addon = self
+            .addon(key)
+            .filter(|addon| addon.enabled)
+            .ok_or_else(|| Trouble::Missing(OFF.into()))?;
+        let running = self.shared(key)?;
+        if !running.engine.has("getTrack") {
+            return Ok(None);
+        }
+        let setup = running.host.setup();
+        let session = setup.session.as_deref();
+        let mut song = invoke(&running, session, "getTrack", &[json!(id)], CALL).map_err(
+            |trouble| {
+                sort_trouble(
+                    trouble,
+                    &addon.manifest.display_name,
+                    &setup.network,
+                    session,
+                    false,
+                )
+            },
+        )?;
+        let Some(map) = song.as_object_mut() else {
+            return Ok(None);
+        };
+        map.insert("id".into(), json!(id));
+        let Some(track) = MTrack::of(&song, true).filter(|track| !track.name.trim().is_empty())
+        else {
+            return Ok(None);
+        };
+        // An add-on that finds nothing may still answer with a made-up name ("Amazon Track B0..."): that never replaces what
+        // the search said of the song.
+        if track.duration_ms.is_some() && !track.artists.trim().is_empty() {
+            self.remember(key, std::slice::from_ref(&track));
+        }
+        Ok(Some(track))
+    }
+
     /// Whether the add-on `key` keeps a catalogue: albums and artists can be asked of it ([`crate::catalogue`]).
     pub fn has_catalogue(&self, key: &str) -> bool {
         self.addon(key)
@@ -1549,6 +1594,11 @@ impl Packages {
             kind: kind.to_string(),
             ready: verified && missing.is_empty(),
             verified,
+            ran_out: !verified
+                && link
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.ran_out()),
             missing,
         }
     }
@@ -1826,9 +1876,17 @@ pub(crate) fn sort_trouble(
     Trouble::Failed(message)
 }
 
-/// `verify_required|verification_required|needs.?verification|verify.*(?:required|access)` (lowercase text).
+/// `verify_required|verification.required|needs.?verification|verify.*(?:required|access)` (lowercase text). With a
+/// space it is Amazon Music's, which says "Verification required" in a song's failure.
 fn needs_verification(text: &str) -> bool {
-    if text.contains("verify_required") || text.contains("verification_required") {
+    if [
+        "verify_required",
+        "verification_required",
+        "verification required",
+    ]
+    .iter()
+    .any(|words| text.contains(words))
+    {
         return true;
     }
     let needs = text.match_indices("needs").any(|(at, word)| {
@@ -2241,6 +2299,7 @@ mod tests {
     #[test]
     fn failures_are_sorted() {
         assert!(needs_verification("verify_required"));
+        assert!(needs_verification("verification required"));
         assert!(needs_verification("this needs verification"));
         assert!(needs_verification("needs-verification"));
         assert!(needs_verification("please verify your access"));

@@ -6,10 +6,11 @@
 	import '../lib/styles/views.css';
 	import '../lib/styles/fullscreen.css';
 	import { onMount, type Component } from 'svelte';
-	import { afterNavigate, goto } from '$app/navigation';
+	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { player, problems, readOffline } from '../lib/app';
 	import { measuring, nativeFrame } from '../lib/core';
+	import { closeTop } from '../lib/ui/back';
 	import Header from '../lib/ui/Header.svelte';
 	import NowPlaying from '../lib/ui/NowPlaying.svelte';
 	import Panel from '../lib/ui/Panel.svelte';
@@ -32,6 +33,7 @@
 	import Wash from '../lib/ui/Wash.svelte';
 	import { coverOf } from '../lib/ui/format';
 	import { hideBrokenPictures } from '../lib/ui/broken-pictures';
+	import { keepPlace } from '../lib/ui/keep-place';
 	import { NF } from '../lib/desktop/unfound.svelte';
 	import { DEFAULT_PALETTE, forScheme, loadPalette, paletteStyle, wordmarkInk, type Palette } from '../lib/ui/palette';
 	import { S, ui } from '../lib/ui/state.svelte';
@@ -74,9 +76,16 @@
 	});
 	let palette = $state<Palette>(DEFAULT_PALETTE);
 	let mainEl = $state<HTMLElement>();
-	// The scrolling column is <main>, not the window, so Kit's own scroll reset does not reach it: a new page starts at the top.
+	// The scrolling column is <main>, not the window, so Kit's own scroll reset does not reach it: Back and Forward land where the
+	// listener was (ui/keep-place.ts), and a new page starts at the top.
+	keepPlace(() => mainEl);
 	afterNavigate((nav) => {
 		if (nav.type !== 'popstate' && mainEl) mainEl.scrollTop = 0;
+		ui.waited(); // "Finding …" is over, or the listener has gone elsewhere
+	});
+	// Back with a sheet or a menu open closes it, and the page stays (ui/back.ts).
+	beforeNavigate((nav) => {
+		if (nav.type === 'popstate' && closeTop(ui)) nav.cancel();
 	});
 
 	const np = $derived(page.url.pathname === '/now');
@@ -237,8 +246,14 @@
 			ui.palette = !ui.palette;
 			return;
 		}
-		// Ctrl+1 to Ctrl+6: Library's sections. Ctrl+,: Settings. Alt+Left and Alt+Right: back and forward.
+		// Ctrl+1 to Ctrl+6: Library's sections. Ctrl+,: Settings. Alt+Left and Alt+Right: back and forward; with something open over the
+		// page Alt+Left closes that, as Back does (in a box with text it moves by a word there).
 		const dialog = ui.palette || ui.keys || !!ui.smart || !!ui.editing || !!ui.deleting || ui.filling || ui.posting || ui.layout || !!ui.menu || !!ui.choices;
+		if (dialog && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === 'ArrowLeft' && !e.defaultPrevented && !typing(e.target)) {
+			e.preventDefault();
+			closeTop(ui);
+			return;
+		}
 		if (!mini && !dialog && !e.defaultPrevented) {
 			if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
 				const section = sectionForKey(e.key);

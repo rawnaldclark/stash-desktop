@@ -63,8 +63,13 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: apps/desktop/ui/package-lock.json
+      # A listener whose numbers have a decimal comma: the audio engine starts for them too (tests/locale.rs).
+      - name: A locale with a decimal comma
+        run: sudo locale-gen fr_FR.UTF-8
       # A failing test fails the job, and the steps after it still run: the packages are built and checked all the same.
       - name: Rust tests, on the libmpv Stash carries
+        env:
+          STASH_COMMA_LOCALE: fr_FR.UTF-8
         run: |
           export STASH_MPV_LIBRARY="$PWD/apps/desktop/src-tauri/linux/libmpv.so.2"
           cargo test -p stash-core -p stashd --no-fail-fast
@@ -134,6 +139,7 @@ jobs:
           done
           none libpipewire < needs.txt
       # The installed package, on a virtual screen: still running after a while, and what its window shows (in the artifact).
+      # For a listener whose numbers have a decimal comma: mpv says so in the log when it makes no player.
       - name: It starts
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -149,7 +155,9 @@ jobs:
           pkill -x stash-desktop
           pkill -x openbox
           END
+          export LC_NUMERIC=fr_FR.UTF-8
           LIBGL_ALWAYS_SOFTWARE=1 timeout 120 xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- bash -e "$RUNNER_TEMP/start.sh"
+          if grep "Non-C locale" stash-linux.log; then echo "::error::the audio engine did not start"; exit 1; fi
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
@@ -180,7 +188,7 @@ jobs:
           cache-dependency-path: apps/desktop/ui/package-lock.json
       - name: Rust tests
         run: |
-          export STASH_MPV_LIBRARY="$(brew --prefix mpv)/lib/libmpv.2.dylib"
+          export STASH_MPV_LIBRARY="$(brew --prefix mpv)/lib/libmpv.2.dylib" STASH_COMMA_LOCALE=fr_FR.UTF-8
           cargo test -p stash-core -p stashd --no-fail-fast
       - name: UI tests
         if: ${{ !cancelled() }}

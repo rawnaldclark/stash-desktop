@@ -103,9 +103,6 @@
 			if (part && !isCat(part)) seek(part);
 			return;
 		}
-		// Back or forward to another category: it starts at its top (the layout does so for the other navigations).
-		const main = document.getElementById('main');
-		if (nav.type === 'popstate' && before !== picked && main && !part) main.scrollTop = 0;
 		if (part && !isCat(part)) seek(part);
 		// The link that was used is gone (a narrow column swaps the list and the category): focus goes where the eye does.
 		void tick().then(() => {

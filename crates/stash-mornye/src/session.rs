@@ -23,6 +23,10 @@ const CALLBACK_MAX_AGE_MS: i64 = 3 * 60 * 1000;
 const REFRESH_WITHIN_MS: i64 = 60 * 60 * 1000;
 /// The cooldown when a 429 names none.
 const DEFAULT_COOLDOWN_SECONDS: f64 = 60.0;
+/// How often a request the gateway was too busy to take is sent again, and how long that may take in all: a search
+/// has 30 seconds.
+const BUSY_RETRIES: u32 = 4;
+const BUSY_WITHIN: Duration = Duration::from_secs(20);
 /// What a usable session holds.
 const SESSION_FIELDS: [&str; 3] = ["session_id", "session_secret", "expires_at"];
 
@@ -140,13 +144,18 @@ struct Pending {
     created_ms: i64,
 }
 
+/// In the stored record: the gateway no longer takes this session, and wants a person at its page before it gives another.
+/// Kept there as it outlives the session in memory, which goes when a setting is saved or the app starts again: such an
+/// add-on said it was ready until its next song was refused.
+const LAPSED: &str = "lapsed";
+
 /// What lives in memory only.
 #[derive(Debug, Default)]
 struct State {
     pending: Option<Pending>,
     /// The grant the callback brought, until it is exchanged.
     grant: Option<String>,
-    /// The gateway asked for verification again (428).
+    /// The gateway asked for verification again (428). Also kept in the record ([`LAPSED`]).
     blocked: bool,
     /// Bumped by [`Session::clear`]: a flight that saw another one does not write back.
     generation: u64,
@@ -245,7 +254,7 @@ impl Session {
         let record = self.record();
         let state = self.state();
         json!({
-            "authenticated": usable(&record) && !state.blocked,
+            "authenticated": usable(&record) && !state.blocked && !lapsed(&record),
             "verification_required": state.pending.is_some(),
             "expires_at": field_or_empty(&record, "expires_at"),
             "session_id": field_or_empty(&record, "session_id"),
@@ -254,6 +263,24 @@ impl Session {
             "platform": self.config.platform,
             "auth_url": state.pending.as_ref().map(|pending| pending.url.clone()).unwrap_or_default(),
         })
+    }
+
+    /// Whether it was verified once and that has run out: never so before the first time, nor once it was forgotten
+    /// ([`Session::clear`]).
+    pub fn ran_out(&self) -> bool {
+        let record = self.record();
+        lapsed(&record)
+            || self.state().blocked
+            || (present(&record, "session_id") && !usable(&record))
+    }
+
+    /// The gateway takes this session no longer ([`LAPSED`]), until a bootstrap or a grant brings another.
+    fn lapse(&self) {
+        self.state().blocked = true;
+        let _records = lock(&self.records);
+        let mut record = self.store.read(&self.namespace, SESSION);
+        record.insert(LAPSED.into(), Value::Bool(true));
+        let _ = self.store.write(&self.namespace, SESSION, &record);
     }
 
     /// Forgets the session (keeps the install id): `{success: true}`.
@@ -431,6 +458,7 @@ impl Session {
         if SESSION_FIELDS.iter().all(|key| present(&body, key)) {
             let mut saved = record;
             saved.extend(body);
+            saved.remove(LAPSED);
             self.save(&saved)?;
             let mut state = self.state();
             state.pending = None;
@@ -516,6 +544,7 @@ impl Session {
             return Err("Session changed during authentication".to_string());
         }
         let mut saved = record;
+        saved.remove(LAPSED);
         for key in SESSION_FIELDS {
             if let Some(value) = issued.get(key) {
                 saved.insert(key.into(), value.clone());
@@ -556,7 +585,7 @@ impl Session {
     ) -> Result<Value, Fail> {
         self.rate_check()?;
         let mut record = self.record();
-        let blocked = self.state().blocked;
+        let blocked = self.state().blocked || lapsed(&record);
         if !usable(&record) || blocked {
             if !self.bootstrap()? {
                 return Ok(self.verification());
@@ -565,8 +594,24 @@ impl Session {
         }
         self.refresh(&record);
         record = self.record();
-        for attempt in 0..3 {
+        let mut waited = Duration::ZERO;
+        let mut busy_retries = 0;
+        let mut attempt = 0;
+        while attempt < 3 {
             let response = self.request(&record, method, path, body, headers)?;
+            if is_busy(&response) {
+                // The gateway took nothing yet, so the same request is safe to send again (Mornye 5.6 waits here in
+                // the host, and the extensions made for it leave it to the host).
+                let pause = busy_pause(&response, busy_retries);
+                if busy_retries >= BUSY_RETRIES || waited + pause > BUSY_WITHIN {
+                    return Err(Fail::RateLimited(self.remember_rate_limit(&response)));
+                }
+                busy_retries += 1;
+                waited += pause;
+                sleep(pause)?;
+                continue;
+            }
+            attempt += 1;
             let contract = body_object(&response).unwrap_or_default();
             let code = contract_code(&contract);
             let status = response.get("status").and_then(Value::as_i64).unwrap_or(0);
@@ -578,7 +623,7 @@ impl Session {
                 && code == "PROVIDER_UNAVAILABLE"
                 && retryable
                 && contract.get("retry_mode").and_then(Value::as_str) == Some("same_operation")
-                && attempt < 2
+                && attempt < 3
             {
                 let seconds = contract
                     .get("retry_after_seconds")
@@ -596,12 +641,11 @@ impl Session {
                 && origin == Some("gateway")
                 && code == "VERIFY_REQUIRED"
                 && action == Some("verify");
-            if (reset || verify) && attempt < 1 {
+            if (reset || verify) && attempt < 2 {
                 if reset {
                     self.clear();
-                } else {
-                    self.state().blocked = true;
                 }
+                self.lapse();
                 if !self.bootstrap()? {
                     return Ok(self.verification());
                 }
@@ -613,7 +657,8 @@ impl Session {
         Ok(json!({ "ok": false, "error": "Signed request failed" }))
     }
 
-    /// One signed request (sess.dart:551-575); a 429 starts the cooldown.
+    /// One signed request (sess.dart:551-575); a 429 starts the cooldown, unless the gateway only says it is busy
+    /// ([`is_busy`]).
     fn request(
         &self,
         record: &Map<String, Value>,
@@ -642,7 +687,7 @@ impl Session {
         let response =
             self.network
                 .json_response(url.as_str(), &method.to_uppercase(), body, &sent, false)?;
-        if response.get("status").and_then(Value::as_i64) == Some(429) {
+        if response.get("status").and_then(Value::as_i64) == Some(429) && !is_busy(&response) {
             return Err(Fail::RateLimited(self.remember_rate_limit(&response)));
         }
         Ok(response)
@@ -680,12 +725,13 @@ impl Session {
         let Some(next) = body_object(&response) else {
             return;
         };
+        // As it is now, not as it was when this was asked for: another request may have been refused since.
+        let mut saved = self.record();
         if generation != self.state().generation
-            || self.record().get("session_id") != record.get("session_id")
+            || saved.get("session_id") != record.get("session_id")
         {
             return;
         }
-        let mut saved = record.clone();
         for key in SESSION_FIELDS {
             if let Some(value) = next.get(key).filter(|value| !value.is_null()) {
                 saved.insert(key.into(), value.clone());
@@ -698,36 +744,7 @@ impl Session {
     /// date) and the body's `retry_after_seconds`, else 60 s; never shortened. The error to throw.
     fn remember_rate_limit(&self, response: &Value) -> String {
         let now = crate::now_ms();
-        let contract = body_object(response).unwrap_or_default();
-        let header = response
-            .get("headers")
-            .and_then(Value::as_object)
-            .and_then(|headers| {
-                headers
-                    .iter()
-                    .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
-                    .map(|(_, value)| text_of(value))
-            });
-        let header_seconds = header.as_deref().and_then(|raw| {
-            raw.trim()
-                .parse::<f64>()
-                .ok()
-                .or_else(|| parse_http_date(raw).map(|at| (at - now) as f64 / 1000.0))
-        });
-        let body_seconds = contract
-            .get("retry_after_seconds")
-            .and_then(|value| match value {
-                Value::Number(number) => number.as_f64(),
-                Value::String(text) => text.trim().parse::<f64>().ok(),
-                _ => None,
-            });
-        let seconds = [header_seconds, body_seconds]
-            .into_iter()
-            .flatten()
-            .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
-            .fold(None, |longest: Option<f64>, seconds| {
-                Some(longest.map_or(seconds, |longest| longest.max(seconds)))
-            })
+        let seconds = asked_wait(response, now)
             .unwrap_or(DEFAULT_COOLDOWN_SECONDS)
             .ceil();
         // Kept within range: a gateway's absurd delay must not overflow the clock.
@@ -770,6 +787,71 @@ pub fn rate_limit_message(seconds: u64) -> String {
     format!(
         "The add-on service is rate limiting requests (HTTP 429). Try again in {seconds} seconds."
     )
+}
+
+/// The seconds a 429 asks to wait: the longer of its `Retry-After` (seconds or an HTTP date) and its body's
+/// `retry_after_seconds`; `None` when it names neither.
+fn asked_wait(response: &Value, now: i64) -> Option<f64> {
+    let contract = body_object(response).unwrap_or_default();
+    let header = response
+        .get("headers")
+        .and_then(Value::as_object)
+        .and_then(|headers| {
+            headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
+                .map(|(_, value)| text_of(value))
+        });
+    let header_seconds = header.as_deref().and_then(|raw| {
+        raw.trim()
+            .parse::<f64>()
+            .ok()
+            .or_else(|| parse_http_date(raw).map(|at| (at - now) as f64 / 1000.0))
+    });
+    let body_seconds = contract
+        .get("retry_after_seconds")
+        .and_then(|value| match value {
+            Value::Number(number) => number.as_f64(),
+            Value::String(text) => text.trim().parse::<f64>().ok(),
+            _ => None,
+        });
+    [header_seconds, body_seconds]
+        .into_iter()
+        .flatten()
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .fold(None, |longest: Option<f64>, seconds| {
+            Some(longest.map_or(seconds, |longest| longest.max(seconds)))
+        })
+}
+
+/// Whether the gateway turned a request away before taking it, because it was busy (429 `V2_BUSY`, Mornye 5.6). Any
+/// other 429 is a limit on this person's requests, and starts the cooldown.
+fn is_busy(response: &Value) -> bool {
+    if response.get("status").and_then(Value::as_i64) != Some(429) {
+        return false;
+    }
+    let contract = body_object(response).unwrap_or_default();
+    let word = |key: &str| {
+        contract
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+    };
+    word("code") == "v2_busy"
+        && matches!(word("origin").as_str(), "" | "gateway")
+        && matches!(word("retry_mode").as_str(), "" | "same_operation")
+        && contract.get("retryable") != Some(&Value::Bool(false))
+}
+
+/// How long to wait before a request the gateway was too busy for goes again: what it asked for, and at least a
+/// quarter of a second, doubled each time.
+fn busy_pause(response: &Value, retries: u32) -> Duration {
+    let asked = asked_wait(response, crate::now_ms())
+        .unwrap_or(0.0)
+        .min(86_400.0);
+    Duration::from_secs_f64(asked).max(Duration::from_millis(250 << retries.min(4)))
 }
 
 /// The gateway's answer as a Mornye add-on reads it (sess.dart:95-131): the `http` answer plus `code`, `retryable`,
@@ -841,6 +923,10 @@ fn usable(record: &Map<String, Value>) -> bool {
             .get("expires_at")
             .and_then(expiry_ms)
             .is_some_and(|expires| expires > crate::now_ms())
+}
+
+fn lapsed(record: &Map<String, Value>) -> bool {
+    record.get(LAPSED) == Some(&Value::Bool(true))
 }
 
 fn present(record: &Map<String, Value>, key: &str) -> bool {
@@ -1292,6 +1378,16 @@ mod tests {
             }
         }
 
+        /// Another session over what this one stored.
+        fn again(&self) -> Session {
+            Session::new(
+                self.session.config.clone(),
+                "0123456789",
+                Arc::clone(&self.network),
+                Arc::clone(&self.store),
+            )
+        }
+
         /// A session the gateway issued earlier, ending `ends_in` ms from now.
         fn signed_in(&self, ends_in: i64) {
             let record = json!({
@@ -1600,6 +1696,50 @@ mod tests {
     }
 
     #[test]
+    fn that_it_ran_out_outlives_the_session_in_memory() {
+        let rig = Rig::new(json!({}), |seen| match seen.path() {
+            "/search" => Reply::json(
+                428,
+                &json!({"origin": "gateway", "code": "VERIFY_REQUIRED", "action": "verify"}),
+            ),
+            _ => challenging(seen),
+        });
+        // Never verified: it needs its page, but nothing ran out.
+        assert!(!rig.session.ran_out());
+        rig.signed_in(DAY_MS);
+        assert!(!rig.session.ran_out());
+        let search = |session: &Session| {
+            session
+                .signed_fetch("GET", "/search", "", &[], &no_sleep)
+                .unwrap()
+        };
+        assert_eq!(search(&rig.session)["needsVerification"], true);
+
+        // A setting was saved, or the app started again: another session over the same store.
+        let again = rig.again();
+        assert_eq!(again.status()["authenticated"], false);
+        assert!(again.ran_out());
+        // The gateway is not asked with the session it refused: straight to its page.
+        assert_eq!(search(&again)["needsVerification"], true);
+        assert_eq!(rig.requests_to("/search").len(), 1);
+
+        // Its page passed: a session again, and nothing says it ran out.
+        let state = again.state().pending.as_ref().unwrap().state.clone();
+        again
+            .callback(&callback(&state, Some(("grant", "fresh"))))
+            .unwrap();
+        let after = rig.again();
+        assert_eq!(after.status()["authenticated"], true);
+        assert!(!after.ran_out());
+
+        // Its own end passed, and then forgotten by the person: that is no running out.
+        rig.signed_in(-1000);
+        assert!(rig.again().ran_out());
+        after.clear();
+        assert!(!rig.again().ran_out());
+    }
+
+    #[test]
     fn an_invalid_session_is_replaced() {
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&calls);
@@ -1662,6 +1802,103 @@ mod tests {
             answer,
             json!({"ok": false, "error": "Extension operation cancelled"})
         );
+    }
+
+    /// A gateway that is busy for its first `times` answers, then takes the request.
+    fn busy_rig(times: usize, answer: Value) -> Rig {
+        let calls = AtomicUsize::new(0);
+        let rig = Rig::new(json!({}), move |_| {
+            if calls.fetch_add(1, Ordering::SeqCst) < times {
+                Reply::json(429, &answer)
+            } else {
+                Reply::json(200, &json!({"ticket_id": "t"}))
+            }
+        });
+        rig.signed_in(DAY_MS);
+        rig
+    }
+
+    #[test]
+    fn a_busy_gateway_is_waited_out() {
+        for (answer, expected) in [
+            (
+                json!({"code": "V2_BUSY", "origin": "gateway", "retryable": true, "retry_mode": "same_operation",
+                       "retry_after_seconds": 2}),
+                vec![Duration::from_secs(2); 3],
+            ),
+            // It says no more than that it is busy: short waits, each twice the one before.
+            (
+                json!({"code": "v2_busy"}),
+                [250, 500, 1000].map(Duration::from_millis).to_vec(),
+            ),
+        ] {
+            let rig = busy_rig(3, answer);
+            let waits = Mutex::new(Vec::new());
+            let sleep = |wait: Duration| -> Result<(), String> {
+                waits.lock().unwrap().push(wait);
+                Ok(())
+            };
+            let got = rig
+                .session
+                .signed_fetch("POST", "/tickets", "{}", &[], &sleep)
+                .unwrap();
+            assert_eq!(got["ok"], true);
+            assert_eq!(*waits.lock().unwrap(), expected);
+            assert_eq!(rig.requests_to("/tickets").len(), 4);
+            assert_eq!(rig.session.rate_limited_for(), None);
+        }
+    }
+
+    #[test]
+    fn a_gateway_that_stays_busy_starts_the_cooldown() {
+        // Busy every time: five requests at most.
+        let rig = busy_rig(usize::MAX, json!({"code": "V2_BUSY", "retry_after_seconds": 3}));
+        let failed = rig
+            .session
+            .signed_fetch("POST", "/tickets", "{}", &[], &no_sleep);
+        assert_eq!(failed, Err(rate_limit_message(3)));
+        assert_eq!(rig.requests_to("/tickets").len(), 5);
+        // It asks for longer than a request may wait: not sent again.
+        let rig = busy_rig(usize::MAX, json!({"code": "V2_BUSY", "retry_after_seconds": 90}));
+        let failed = rig
+            .session
+            .signed_fetch("POST", "/tickets", "{}", &[], &no_sleep);
+        assert_eq!(failed, Err(rate_limit_message(90)));
+        assert_eq!(rig.requests_to("/tickets").len(), 1);
+    }
+
+    #[test]
+    fn a_cancelled_wait_for_a_busy_gateway_ends_the_call() {
+        let rig = busy_rig(usize::MAX, json!({"code": "V2_BUSY"}));
+        let cancelled = |_: Duration| -> Result<(), String> {
+            Err("Extension operation cancelled".to_string())
+        };
+        let answer = rig
+            .session
+            .signed_fetch("POST", "/tickets", "{}", &[], &cancelled)
+            .unwrap();
+        assert_eq!(
+            answer,
+            json!({"ok": false, "error": "Extension operation cancelled"})
+        );
+        assert_eq!(rig.session.rate_limited_for(), None);
+    }
+
+    #[test]
+    fn another_429_is_never_sent_again() {
+        for answer in [
+            json!({"code": "RATE_LIMITED", "retry_after_seconds": 1}),
+            json!({"code": "V2_BUSY", "retryable": false, "retry_after_seconds": 1}),
+            json!({"code": "V2_BUSY", "origin": "provider", "retry_after_seconds": 1}),
+            json!({"code": "V2_BUSY", "retry_mode": "new_ticket", "retry_after_seconds": 1}),
+        ] {
+            let rig = busy_rig(usize::MAX, answer.clone());
+            let failed = rig
+                .session
+                .signed_fetch("POST", "/tickets", "{}", &[], &no_sleep);
+            assert_eq!(failed, Err(rate_limit_message(1)), "{answer}");
+            assert_eq!(rig.requests_to("/tickets").len(), 1, "{answer}");
+        }
     }
 
     #[test]

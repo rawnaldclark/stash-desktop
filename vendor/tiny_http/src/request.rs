@@ -74,6 +74,9 @@ pub struct Request {
 
     // If Some, a message must be sent after responding
     notify_when_responded: Option<Sender<()>>,
+
+    // closes the connection, for an answer that broke off
+    hang_up: Option<crate::util::HangUp>,
 }
 
 struct NotifyOnDrop<R> {
@@ -238,6 +241,7 @@ where
         body_length: content_length,
         must_send_continue: expects_continue,
         notify_when_responded: None,
+        hang_up: None,
     })
 }
 
@@ -448,15 +452,22 @@ impl Request {
 
         let do_not_send_body = self.method == Method::Head;
 
-        Self::ignore_client_closing_errors(response.raw_print(
+        let printed = Self::ignore_client_closing_errors(response.raw_print(
             writer.by_ref(),
             self.http_version.clone(),
             &self.headers,
             do_not_send_body,
             None,
-        ))?;
+        ));
+        let flushed = Self::ignore_client_closing_errors(writer.flush());
 
-        Self::ignore_client_closing_errors(writer.flush())
+        // The answer broke off (its body could not be read on): the client was told how much would come, and waits for
+        // the rest for as long as the connection is open.
+        if let (Err(_), Some(hang_up)) = (&printed, &self.hang_up) {
+            hang_up.now();
+        }
+
+        printed.and(flushed)
     }
 
     fn ignore_client_closing_errors(result: io::Result<()>) -> io::Result<()> {
@@ -467,6 +478,11 @@ impl Request {
             ErrorKind::ConnectionReset => Ok(()),
             _ => Err(err),
         })
+    }
+
+    pub(crate) fn with_hang_up(mut self, hang_up: crate::util::HangUp) -> Self {
+        self.hang_up = Some(hang_up);
+        self
     }
 
     pub(crate) fn with_notify_sender(mut self, sender: Sender<()>) -> Self {
