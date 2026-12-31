@@ -33,6 +33,7 @@
 	import Wash from '../lib/ui/Wash.svelte';
 	import { coverOf } from '../lib/ui/format';
 	import { hideBrokenPictures } from '../lib/ui/broken-pictures';
+	import { keepPlace } from '../lib/ui/keep-place';
 	import { NF } from '../lib/desktop/unfound.svelte';
 	import { DEFAULT_PALETTE, forScheme, loadPalette, paletteStyle, wordmarkInk, type Palette } from '../lib/ui/palette';
 	import { S, ui } from '../lib/ui/state.svelte';
@@ -75,7 +76,9 @@
 	});
 	let palette = $state<Palette>(DEFAULT_PALETTE);
 	let mainEl = $state<HTMLElement>();
-	// The scrolling column is <main>, not the window, so Kit's own scroll reset does not reach it: a new page starts at the top.
+	// The scrolling column is <main>, not the window, so Kit's own scroll reset does not reach it: Back and Forward land where the
+	// listener was (ui/keep-place.ts), and a new page starts at the top.
+	keepPlace(() => mainEl);
 	afterNavigate((nav) => {
 		if (nav.type !== 'popstate' && mainEl) mainEl.scrollTop = 0;
 		ui.waited(); // "Finding …" is over, or the listener has gone elsewhere

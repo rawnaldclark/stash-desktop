@@ -41,10 +41,6 @@
 	}
 
 	onMount(() => {
-		// Back from a tile's page: where the listener was among the tiles.
-		const el = main();
-		if (el && MT.at !== null) el.scrollTop = MT.at;
-		MT.at = null;
 		void MT.load();
 		return () => {
 			clearTimeout(timer);
@@ -52,7 +48,6 @@
 			MT.look([]);
 		};
 	});
-	const left = () => (MT.at = main()?.scrollTop ?? null);
 </script>
 
 {#snippet section(id: string, title: string, tiles: TubeTile[])}
@@ -62,7 +57,7 @@
 			{#each tiles as t (t.params)}
 				{@const covers = MT.covers[t.params] ?? []}
 				<li>
-					<a class="mt" href={moodHref(t)} style="--t:{tint(t.color)}" use:onscreen={t.params} onclick={left}>
+					<a class="mt" href={moodHref(t)} style="--t:{tint(t.color)}" use:onscreen={t.params}>
 						{#if covers[1]}<span class="mt-cv mt-back"><Cover artwork={[{ url: covers[1] }]} seed={t.title} /></span>{/if}
 						{#if covers[0]}<span class="mt-cv mt-front"><Cover artwork={[{ url: covers[0] }]} seed={t.title} /></span>{/if}
 						<b>{t.title}</b>

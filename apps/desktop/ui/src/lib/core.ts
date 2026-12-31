@@ -84,6 +84,23 @@ export const rawArt = (url: string | null | undefined): string | undefined => {
 	return undefined;
 };
 
+/**
+ * A picture's address as it may be kept for the next start: `artUrl` puts this run's port and key in it, and both are new then. A cover
+ * on a server is kept by its own address, a picture of the core's by its path; `artUrl` makes either one this run's again.
+ */
+export const keptArt = (url: string | null | undefined): string | undefined => {
+	const raw = rawArt(url);
+	if (raw || !url) return raw;
+	try {
+		const parsed = new URL(url, 'http://core.invalid');
+		if (!parsed.pathname.startsWith('/api/art/')) return url;
+		parsed.searchParams.delete('k');
+		return parsed.pathname + parsed.search;
+	} catch {
+		return undefined;
+	}
+};
+
 // ---- The library
 
 export type TrackRow = {

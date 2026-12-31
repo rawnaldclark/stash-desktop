@@ -4,6 +4,7 @@
  */
 import { fromStore, get } from 'svelte/store';
 import { blockedNow as blockedNowStore, blockedOf, library, likedKept as likedKeptStore, mode as modeStore, offline as offlineStore, player, sources as sourcesApi } from '../app';
+import { artUrl, keptArt } from '../core';
 import { LIB_REF, songIndex } from '../identity';
 import { hearted } from '../desktop/liked-origins';
 import type { Counts, Descriptor, FollowedArtist, HistoryEntry, LibraryItem, NewRelease, Playlist, PlaylistFolder, SourceStatus } from '../api';
@@ -344,6 +345,13 @@ export const recentId = (e: RecentEntry): string => (e.kind === 'query' ? `q:${e
 
 const str = (v: unknown, max = 300): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
 
+/** A song with its picture's address turned by `to`; without a picture when there is none left. */
+function withArt(item: LibraryItem, to: (url: string) => string | undefined): LibraryItem {
+	const art = Array.isArray(item.artwork) ? item.artwork[0] : undefined;
+	const url = str(art?.url, 4000) ? to(art.url) : undefined;
+	return { ...item, artwork: url ? [{ ...art, url }] : undefined };
+}
+
 function readRecent(): RecentEntry[] {
 	try {
 		const v = JSON.parse(LS.get(RECENT_KEY) ?? '[]');
@@ -352,7 +360,7 @@ function readRecent(): RecentEntry[] {
 		for (const e of v) {
 			if (typeof e !== 'object' || e === null) continue;
 			if (e.kind === 'query' && str(e.q)) out.push({ kind: 'query', q: e.q });
-			else if (e.kind === 'song' && e.item && str(e.item.key) && str(e.item.title) && str(e.item.artist) && typeof e.item.refs === 'object' && e.item.refs) out.push({ kind: 'song', item: e.item });
+			else if (e.kind === 'song' && e.item && str(e.item.key) && str(e.item.title) && str(e.item.artist) && typeof e.item.refs === 'object' && e.item.refs) out.push({ kind: 'song', item: withArt(e.item, (url) => artUrl(keptArt(url))) });
 		}
 		return out.slice(0, RECENT_MAX);
 	} catch {
@@ -362,7 +370,8 @@ function readRecent(): RecentEntry[] {
 export const loadRecent = (): RecentEntry[] => readRecent();
 
 function writeRecent(list: RecentEntry[]) {
-	LS.set(RECENT_KEY, JSON.stringify(list.slice(0, RECENT_MAX)));
+	const kept = list.slice(0, RECENT_MAX).map((e): RecentEntry => (e.kind === 'song' ? { kind: 'song', item: withArt(e.item, keptArt) } : e));
+	LS.set(RECENT_KEY, JSON.stringify(kept));
 }
 function pushRecent(e: RecentEntry) {
 	writeRecent([e, ...readRecent().filter((x) => recentId(x) !== recentId(e))]);
@@ -380,8 +389,8 @@ export function saveRecent(q: string) {
 	writeRecent([{ kind: 'query', q: t }, ...rest.filter((x) => recentId(x) !== `q:${a}`)]);
 }
 export function saveRecentSong(item: LibraryItem) {
-	// Keep it small: one picture, no history of where else it lives.
-	pushRecent({ kind: 'song', item: { ...item, artwork: item.artwork?.slice(0, 1) } });
+	// Kept small: one picture (`withArt`), by an address the next start can open too.
+	pushRecent({ kind: 'song', item });
 }
 export function removeRecent(e: RecentEntry) {
 	writeRecent(readRecent().filter((x) => recentId(x) !== recentId(e)));
