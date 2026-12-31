@@ -40,6 +40,7 @@
 	});
 
 	function back() {
+		ui.sheet = false; // or Back would close Up next and stay (ui/back.ts)
 		if (history.length > 1) history.back();
 		else void goto('/community?tab=sessions');
 	}

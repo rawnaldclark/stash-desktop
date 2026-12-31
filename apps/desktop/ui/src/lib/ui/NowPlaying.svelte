@@ -24,6 +24,7 @@
 	const asking = $derived(s.buffering ? (L.sources.find((a) => a.id === addonId)?.name ?? null) : null);
 
 	function close() {
+		ui.sheet = false; // or Back would close Up next and stay (ui/back.ts)
 		if (history.length > 1) history.back();
 		else void goto('/');
 	}
