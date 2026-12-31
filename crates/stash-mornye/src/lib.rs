@@ -17,7 +17,7 @@ pub const PRELUDE: &str = include_str!("prelude.js");
 
 /// The Mornye version this host is compatible with: what `utils.appVersion()` says, and the newest `minAppVersion`
 /// a package may ask for.
-pub const COMPAT_VERSION: &str = "5.3.0";
+pub const COMPAT_VERSION: &str = "5.6.0";
 pub mod auth;
 pub mod bytes;
 pub mod catalogue;

@@ -510,9 +510,10 @@ mod tests {
     #[test]
     fn the_compatibility_version_is_checked() {
         assert_eq!(
-            Manifest::read(with("minAppVersion", json!("5.3.1"))).unwrap_err(),
-            "This addon requires Morneye compatibility 5.3.1"
+            Manifest::read(with("minAppVersion", json!("5.6.1"))).unwrap_err(),
+            "This addon requires Morneye compatibility 5.6.1"
         );
+        assert!(Manifest::read(with("minAppVersion", json!("5.6.0"))).is_ok());
         assert!(Manifest::read(with("minAppVersion", json!("5.3.0"))).is_ok());
         assert!(Manifest::read(with("minAppVersion", json!("4.9.1"))).is_ok());
         assert!(Manifest::read(with("minAppVersion", json!(6))).is_err());
